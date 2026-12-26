@@ -13,7 +13,18 @@
 BOOLEAN PrepareNextFragment(PIPFRAGMENT_CONTEXT IFC);
 NTSTATUS IPSendFragment(PNDIS_PACKET NdisPacket,
 			PNEIGHBOR_CACHE_ENTRY NCE,
-			PIPFRAGMENT_CONTEXT IFC);
+			PIPFRAGMENT_CONTEXT IFC,
+			PBOOLEAN Waiting);
+
+static VOID IPReleaseFragment(PIPFRAGMENT_CONTEXT IFC)
+{
+    if (InterlockedDecrement(&IFC->RefCount) != 0)
+        return;
+
+    FreeNdisPacket(IFC->NdisPacket);
+    NBReleaseNeighbor(IFC->NCE);
+    ExFreePoolWithTag(IFC, IFC_TAG);
+}
 
 VOID IPSendComplete
 (PVOID Context, PNDIS_PACKET NdisPacket, NDIS_STATUS NdisStatus)
@@ -36,17 +47,20 @@ VOID IPSendComplete
 
 	IFC->Status = NdisStatus;
 	KeSetEvent(&IFC->Event, 0, FALSE);
+	IPReleaseFragment(IFC);
 }
 
 NTSTATUS IPSendFragment(
     PNDIS_PACKET NdisPacket,
     PNEIGHBOR_CACHE_ENTRY NCE,
-    PIPFRAGMENT_CONTEXT IFC)
+    PIPFRAGMENT_CONTEXT IFC,
+    PBOOLEAN Waiting)
 /*
  * FUNCTION: Sends an IP datagram fragment to a neighbor
  * ARGUMENTS:
  *     NdisPacket = Pointer to an NDIS packet containing fragment
  *     NCE        = Pointer to NCE for first hop to destination
+ *     Waiting    = Set if the fragment waits for the address of the neighbor
  * RETURNS:
  *     Status of operation
  * NOTES:
@@ -59,8 +73,12 @@ NTSTATUS IPSendFragment(
 
     /* NBQueuePacket returns a BOOLEAN, not a status: when it cannot queue
      * the fragment, IPSendComplete will never be called for it */
-    if (!NBQueuePacket(NCE, NdisPacket, IPSendComplete, IFC))
+    InterlockedIncrement(&IFC->RefCount);
+    if (!NBQueuePacket(NCE, NdisPacket, IPSendComplete, IFC, Waiting))
+    {
+        InterlockedDecrement(&IFC->RefCount);
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     return STATUS_SUCCESS;
 }
@@ -137,12 +155,61 @@ BOOLEAN PrepareNextFragment(
     }
 }
 
+static NDIS_STATUS CreateFragment(
+    PNEIGHBOR_CACHE_ENTRY NCE,
+    PVOID Header,
+    UINT HeaderSize,
+    UINT BufferSize,
+    PIPFRAGMENT_CONTEXT *Fragment)
+/*
+ * FUNCTION: Allocates a fragment context, and its buffer with the IP header
+ */
+{
+    PIPFRAGMENT_CONTEXT IFC;
+    NDIS_STATUS NdisStatus;
+    UINT Size;
+
+    IFC = ExAllocatePoolWithTag(NonPagedPool, sizeof(IPFRAGMENT_CONTEXT), IFC_TAG);
+    if (IFC == NULL)
+        return NDIS_STATUS_RESOURCES;
+
+    /* Allocate NDIS packet */
+    NdisStatus = AllocatePacketWithBuffer(&IFC->NdisPacket, NULL, BufferSize);
+    if (!NT_SUCCESS(NdisStatus))
+    {
+        ExFreePoolWithTag(IFC, IFC_TAG);
+        return NdisStatus;
+    }
+
+    /* The fragment can stay queued after the caller has released the NCE */
+    if (!NBAcquireNeighbor(NCE))
+    {
+        FreeNdisPacket(IFC->NdisPacket);
+        ExFreePoolWithTag(IFC, IFC_TAG);
+        return NDIS_STATUS_REQUEST_ABORTED;
+    }
+
+    IFC->RefCount = 1;
+    IFC->NCE = NCE;
+    /* Signalled once per fragment: each wait below consumes it, so the
+     * shared fragment buffer is never refilled while still queued */
+    KeInitializeEvent(&IFC->Event, SynchronizationEvent, FALSE);
+
+    GetDataPtr(IFC->NdisPacket, 0, (PCHAR *)&IFC->Header, &Size);
+    IFC->HeaderSize = HeaderSize;
+    IFC->Data = (PVOID)((ULONG_PTR)IFC->Header + HeaderSize);
+    RtlCopyMemory(IFC->Header, Header, HeaderSize);
+
+    *Fragment = IFC;
+    return NDIS_STATUS_SUCCESS;
+}
+
 NTSTATUS SendFragments(
     PIP_PACKET IPPacket,
     PNEIGHBOR_CACHE_ENTRY NCE,
     UINT PathMTU)
 /*
- * FUNCTION: Fragments and sends the first fragment of an IP datagram
+ * FUNCTION: Fragments and sends an IP datagram
  * ARGUMENTS:
  *     IPPacket  = Pointer to an IP packet
  *     NCE       = Pointer to NCE for first hop to destination
@@ -150,14 +217,17 @@ NTSTATUS SendFragments(
  * RETURNS:
  *     Status of operation
  * NOTES:
- *     IP datagram is larger than PathMTU when this is called
+ *     This waits until the adapter has sent the fragments, but not for the
+ *     address of the neighbor: that can take seconds, and lwIP's only thread
+ *     sends the segments of all connections. A datagram whose neighbor does
+ *     not answer is lost, like one that is lost on its way
  */
 {
-    PIPFRAGMENT_CONTEXT IFC;
+    PIPFRAGMENT_CONTEXT IFC, NextIFC;
     NDIS_STATUS NdisStatus;
-    PVOID Data;
     UINT BufferSize = PathMTU, InSize;
     PCHAR InData;
+    BOOLEAN Waiting;
 
     TI_DbgPrint(MAX_TRACE, ("Called. IPPacket (0x%X)  NCE (0x%X)  PathMTU (%d).\n",
         IPPacket, NCE, PathMTU));
@@ -168,48 +238,26 @@ NTSTATUS SendFragments(
 
     TI_DbgPrint(MAX_TRACE, ("Fragment buffer is %d bytes\n", BufferSize));
 
-    IFC = ExAllocatePoolWithTag(NonPagedPool, sizeof(IPFRAGMENT_CONTEXT), IFC_TAG);
-    if (IFC == NULL)
+    NdisStatus = CreateFragment(NCE, IPPacket->Header, IPPacket->HeaderSize, BufferSize, &IFC);
+    if (!NT_SUCCESS(NdisStatus))
     {
         IPPacket->Free(IPPacket);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    /* Allocate NDIS packet */
-    NdisStatus = AllocatePacketWithBuffer
-	( &IFC->NdisPacket, NULL, BufferSize );
-
-    if( !NT_SUCCESS(NdisStatus) ) {
-        IPPacket->Free(IPPacket);
-        ExFreePoolWithTag( IFC, IFC_TAG );
         return NdisStatus;
     }
 
-    GetDataPtr( IFC->NdisPacket, 0, (PCHAR *)&Data, &InSize );
-
-    IFC->Header       = ((PCHAR)Data);
     IFC->Datagram     = IPPacket->NdisPacket;
     IFC->DatagramData = ((PCHAR)IPPacket->Header) + IPPacket->HeaderSize;
-    IFC->HeaderSize   = IPPacket->HeaderSize;
     IFC->PathMTU      = PathMTU;
-    IFC->NCE          = NCE;
     IFC->Position     = 0;
     IFC->BytesLeft    = IPPacket->TotalSize - IPPacket->HeaderSize;
-    IFC->Data         = (PVOID)((ULONG_PTR)IFC->Header + IPPacket->HeaderSize);
-    /* Signalled once per fragment: each wait below consumes it, so the
-     * shared fragment buffer is never refilled while still queued */
-    KeInitializeEvent(&IFC->Event, SynchronizationEvent, FALSE);
-
-    TI_DbgPrint(MID_TRACE,("Copying header from %x to %x (%d)\n",
-			   IPPacket->Header, IFC->Header,
-			   IPPacket->HeaderSize));
-
-    RtlCopyMemory( IFC->Header, IPPacket->Header, IPPacket->HeaderSize );
 
     while (PrepareNextFragment(IFC))
     {
-        NdisStatus = IPSendFragment(IFC->NdisPacket, NCE, IFC);
-        if (NT_SUCCESS(NdisStatus))
+        NdisStatus = IPSendFragment(IFC->NdisPacket, NCE, IFC, &Waiting);
+        if (!NT_SUCCESS(NdisStatus))
+            break;
+
+        if (!Waiting)
         {
             KeWaitForSingleObject(&IFC->Event,
                                   Executive,
@@ -217,14 +265,27 @@ NTSTATUS SendFragments(
                                   FALSE,
                                   NULL);
             NdisStatus = IFC->Status;
+            if (!NT_SUCCESS(NdisStatus))
+                break;
         }
+        else if (IFC->BytesLeft > 0)
+        {
+            /* The queue keeps the buffer: the rest needs another one */
+            NdisStatus = CreateFragment(NCE, IPPacket->Header, IPPacket->HeaderSize, BufferSize, &NextIFC);
+            if (!NT_SUCCESS(NdisStatus))
+                break;
 
-        if (!NT_SUCCESS(NdisStatus))
-            break;
+            NextIFC->Datagram     = IFC->Datagram;
+            NextIFC->DatagramData = IFC->DatagramData;
+            NextIFC->PathMTU      = IFC->PathMTU;
+            NextIFC->Position     = IFC->Position;
+            NextIFC->BytesLeft    = IFC->BytesLeft;
+            IPReleaseFragment(IFC);
+            IFC = NextIFC;
+        }
     }
 
-    FreeNdisPacket(IFC->NdisPacket);
-    ExFreePoolWithTag(IFC, IFC_TAG);
+    IPReleaseFragment(IFC);
     IPPacket->Free(IPPacket);
 
     return NdisStatus;
