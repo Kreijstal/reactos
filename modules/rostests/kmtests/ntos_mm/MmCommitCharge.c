@@ -5,7 +5,6 @@
  */
 
 #include <kmt_test.h>
-#include <stdlib.h>
 
 /*
  * Pages a driver holds can't back memory that is promised to programs. When
@@ -16,6 +15,14 @@
 #define TEST_PAGES  4096
 /* What the rest of the system may charge or release meanwhile */
 #define NOISE       1024
+
+static
+BOOLEAN
+IsNoise(
+    _In_ LONG Pages)
+{
+    return (Pages > -NOISE) && (Pages < NOISE);
+}
 
 static
 LONG
@@ -36,8 +43,10 @@ QueryCommittedPages(VOID)
     return Pages;
 }
 
+#ifdef _WIN64
 /* Nonpaged pool grows with what drivers ask for. When they free it, the system
- * gets the memory back, except for what the pool keeps at hand. */
+ * gets the memory back, except for what the pool keeps at hand. The nonpaged
+ * pool of a 32-bit system may be smaller than this test needs. */
 static
 VOID
 TestNonPagedPool(VOID)
@@ -76,6 +85,8 @@ TestNonPagedPool(VOID)
     }
 }
 
+#endif
+
 START_TEST(MmCommitCharge)
 {
     PHYSICAL_ADDRESS Low, High, Skip;
@@ -88,7 +99,6 @@ START_TEST(MmCommitCharge)
     Skip.QuadPart = 0;
 
 #ifdef _WIN64
-    /* The nonpaged pool of a 32-bit system may be smaller than this */
     TestNonPagedPool();
 #endif
 
@@ -99,11 +109,11 @@ START_TEST(MmCommitCharge)
     {
         Pages = (LONG)(MmGetMdlByteCount(Mdl) / PAGE_SIZE);
         During = QueryCommittedPages();
-        ok(labs(During - Before - Pages) < NOISE, "%ld MDL pages charged as %ld\n", Pages, During - Before);
+        ok(IsNoise(During - Before - Pages), "%ld MDL pages charged as %ld\n", Pages, During - Before);
         MmFreePagesFromMdl(Mdl);
         ExFreePool(Mdl);
         After = QueryCommittedPages();
-        ok(labs(After - Before) < NOISE, "%ld pages left charged by the MDL\n", After - Before);
+        ok(IsNoise(After - Before), "%ld pages left charged by the MDL\n", After - Before);
     }
 
     /* Not cached, so that it does not come from pool */
@@ -113,8 +123,8 @@ START_TEST(MmCommitCharge)
     if (skip(Memory != NULL, "No contiguous memory\n"))
         return;
     During = QueryCommittedPages();
-    ok(labs(During - Before - TEST_PAGES) < NOISE, "%d contiguous pages charged as %ld\n", TEST_PAGES, During - Before);
+    ok(IsNoise(During - Before - TEST_PAGES), "%d contiguous pages charged as %ld\n", TEST_PAGES, During - Before);
     MmFreeContiguousMemorySpecifyCache(Memory, TEST_PAGES * PAGE_SIZE, MmNonCached);
     After = QueryCommittedPages();
-    ok(labs(After - Before) < NOISE, "%ld pages left charged by contiguous memory\n", After - Before);
+    ok(IsNoise(After - Before), "%ld pages left charged by contiguous memory\n", After - Before);
 }
