@@ -36,6 +36,46 @@ QueryCommittedPages(VOID)
     return Pages;
 }
 
+/* Nonpaged pool grows with what drivers ask for. When they free it, the system
+ * gets the memory back, except for what the pool keeps at hand. */
+static
+VOID
+TestNonPagedPool(VOID)
+{
+    const LONG BlockPages = 256, Kept = 4096;
+    PVOID *Block, *Blocks = NULL;
+    LONG Before, During, After, Round, Pages, i;
+
+    for (Round = 0; Round < 3; Round++)
+    {
+        Before = QueryCommittedPages();
+        for (Pages = 0; Pages < 64 * BlockPages; Pages += BlockPages)
+        {
+            Block = ExAllocatePoolWithTag(NonPagedPool, BlockPages * PAGE_SIZE, 'CmMK');
+            if (Block == NULL)
+                break;
+            /* It is all there */
+            for (i = 0; i < BlockPages; i++)
+                ((PUCHAR)Block)[i * PAGE_SIZE] = (UCHAR)i;
+            *Block = Blocks;
+            Blocks = Block;
+        }
+        During = QueryCommittedPages();
+        while (Blocks != NULL)
+        {
+            Block = Blocks;
+            Blocks = *Block;
+            ExFreePoolWithTag(Block, 'CmMK');
+        }
+        After = QueryCommittedPages();
+        ok(Pages == 64 * BlockPages, "Round %ld: only %ld pages of pool\n", Round, Pages);
+        /* The first pages may come from what the pool has */
+        ok(During - Before > Pages / 4, "Round %ld: %ld pages of pool charged as %ld\n", Round, Pages, During - Before);
+        ok(After - Before < Kept + NOISE, "Round %ld: %ld of %ld pages of pool are not given back\n",
+           Round, After - Before, During - Before);
+    }
+}
+
 START_TEST(MmCommitCharge)
 {
     PHYSICAL_ADDRESS Low, High, Skip;
@@ -46,6 +86,11 @@ START_TEST(MmCommitCharge)
     Low.QuadPart = 0;
     High.QuadPart = -1;
     Skip.QuadPart = 0;
+
+#ifdef _WIN64
+    /* The nonpaged pool of a 32-bit system may be smaller than this */
+    TestNonPagedPool();
+#endif
 
     Before = QueryCommittedPages();
     Mdl = MmAllocatePagesForMdl(Low, High, Skip, TEST_PAGES * PAGE_SIZE);
