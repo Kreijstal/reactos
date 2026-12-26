@@ -780,6 +780,83 @@ KiStackFaultHandler(
     KiSystemFatalException(EXCEPTION_STACK_FAULT, TrapFrame);
 }
 
+extern PVOID KeUserPopEntrySListFault;
+extern PVOID KeUserPopEntrySListResume;
+VOID NTAPI ExpInterlockedPopEntrySListFault(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListResume(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListFault8(VOID);
+VOID NTAPI ExpInterlockedPopEntrySListResume8(VOID);
+
+/*
+ * RtlInterlockedPopEntrySList reads the Next pointer of the first entry without
+ * owning it. Another processor may pop the entry and free its memory before
+ * that, and then the read faults. Restart the operation in this case. This can
+ * happen at DISPATCH_LEVEL, where a page fault is fatal otherwise.
+ *
+ * The header has changed if that is what happened. An unchanged header means
+ * that the entry is still on the list. Then it is either paged out or a bad
+ * pointer, and the memory manager deals with it.
+ */
+BOOLEAN
+NTAPI
+KiCheckForSListFault(
+    _Inout_ PKTRAP_FRAME TrapFrame)
+{
+    volatile SLIST_HEADER *ListHead;
+    ULONG64 Alignment, Region, Resume;
+
+    /* In the 16 byte variant r8 is the list head, rdx:rax the header as read */
+    ListHead = (volatile SLIST_HEADER *)TrapFrame->R8;
+
+    if (TrapFrame->SegCs & MODE_MASK)
+    {
+        if ((KeUserPopEntrySListFault == NULL) ||
+            (TrapFrame->Rip != (ULONG64)KeUserPopEntrySListFault))
+        {
+            return FALSE;
+        }
+
+        _SEH2_TRY
+        {
+            ProbeForRead((PVOID)ListHead, sizeof(*ListHead), sizeof(ULONG64));
+            Region = ListHead->Region;
+            Alignment = ListHead->Alignment;
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            _SEH2_YIELD(return FALSE);
+        }
+        _SEH2_END;
+        Resume = (ULONG64)KeUserPopEntrySListResume;
+    }
+    else if (TrapFrame->Rip == (ULONG64)ExpInterlockedPopEntrySListFault8)
+    {
+        /* Processors without cmpxchg16b: rcx is the list head, rax the header */
+        Alignment = ((volatile SLIST_HEADER *)TrapFrame->Rcx)->Alignment;
+        Region = TrapFrame->Rdx;
+        Resume = (ULONG64)ExpInterlockedPopEntrySListResume8;
+    }
+    else
+    {
+        if (TrapFrame->Rip != (ULONG64)ExpInterlockedPopEntrySListFault)
+            return FALSE;
+
+        Region = ListHead->Region;
+        Alignment = ListHead->Alignment;
+        Resume = (ULONG64)ExpInterlockedPopEntrySListResume;
+    }
+
+    if ((Alignment == TrapFrame->Rax) && (Region == TrapFrame->Rdx))
+        return FALSE;
+
+    /* The code at the resume label expects the header in rdx:rax */
+    TrapFrame->Rax = Alignment;
+    TrapFrame->Rdx = Region;
+    TrapFrame->Rip = Resume;
+    KeGetCurrentThread()->SListFaultCount++;
+    return TRUE;
+}
+
 /*
  * The page fault handler could not resolve a fault at the current IRQL
  * (a not-present page touched above APC_LEVEL). Nothing can wait or take
