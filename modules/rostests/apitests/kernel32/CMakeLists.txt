@@ -29,6 +29,7 @@ list(APPEND SOURCE
     FindFiles.c
     FLS.c
     FormatMessage.c
+    FullMemory.c
     GetComputerNameEx.c
     GetCPInfo.c
     GetCurrentDirectory.c
