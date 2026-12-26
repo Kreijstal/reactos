@@ -1004,6 +1004,34 @@ Test_ProcessCycleTime(void)
     Test_ProcessCycleTimeSwitching();
 }
 
+static
+void
+Test_ProcessDeviceMap(void)
+{
+    struct
+    {
+        PROCESS_DEVICEMAP_INFORMATION Info;
+        ULONG Guard[4];
+    } Buffer;
+    const ULONG QuerySize = RTL_FIELD_SIZE(PROCESS_DEVICEMAP_INFORMATION, Query);
+    PUCHAR Bytes = (PUCHAR)&Buffer;
+    NTSTATUS Status;
+    ULONG Length, i;
+
+    /* Only the bytes that the caller has room for are written */
+    RtlFillMemory(&Buffer, sizeof(Buffer), 0xA5);
+    Length = 0xdeadbeef;
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessDeviceMap,
+                                       &Buffer, QuerySize, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    ok_long(Length, QuerySize);
+    ok(Buffer.Info.Query.DriveMap != 0xA5A5A5A5, "No drive map\n");
+    for (i = QuerySize; i < sizeof(Buffer); i++)
+    {
+        ok(Bytes[i] == 0xA5, "Byte %lu behind a buffer of %lu was set to 0x%x\n", i, QuerySize, Bytes[i]);
+    }
+}
+
 START_TEST(NtQueryInformationProcess)
 {
     NTSTATUS Status;
@@ -1029,4 +1057,5 @@ START_TEST(NtQueryInformationProcess)
     Test_ProcessWx86Information();
     Test_ProcQueryAlignmentProbe();
     Test_ProcessCycleTime();
+    Test_ProcessDeviceMap();
 }
