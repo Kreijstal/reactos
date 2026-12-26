@@ -1836,12 +1836,75 @@ Quickie:
     return Status;
 }
 
+/*
+ * A key is found in the cache by a hash of its whole path, so the keys below a
+ * renamed key need new hashes. Goes down level by level, as the hash of a key
+ * starts with the one of its parent. The registry must be locked exclusively.
+ */
+static
+VOID
+CmpRehashSubKeys(IN PCM_KEY_CONTROL_BLOCK RenamedKcb)
+{
+    PCM_KEY_CONTROL_BLOCK Kcb, Ancestor;
+    PCM_NAME_CONTROL_BLOCK NameBlock;
+    PCM_KEY_HASH Entry, NextEntry;
+    ULONG Level, i, j, ConvKey, NameChars;
+    BOOLEAN Found = TRUE;
+
+    CMP_ASSERT_EXCLUSIVE_REGISTRY_LOCK();
+
+    for (Level = RenamedKcb->TotalLevels + 1; Found; Level++)
+    {
+        Found = FALSE;
+        for (i = 0; i < CmpHashTableSize; i++)
+        {
+            for (Entry = CmpCacheTable[i].Entry; Entry != NULL; Entry = NextEntry)
+            {
+                NextEntry = Entry->NextHash;
+                Kcb = CONTAINING_RECORD(Entry, CM_KEY_CONTROL_BLOCK, KeyHash);
+                if (Kcb->TotalLevels != Level)
+                    continue;
+
+                /* Is this key below the renamed one? */
+                Ancestor = Kcb->ParentKcb;
+                while (Ancestor && Ancestor->TotalLevels > RenamedKcb->TotalLevels)
+                    Ancestor = Ancestor->ParentKcb;
+                if (Ancestor != RenamedKcb)
+                    continue;
+
+                /* Then its subkeys are too */
+                Found = TRUE;
+
+                NameBlock = Kcb->NameBlock;
+                ConvKey = Kcb->ParentKcb->ConvKey;
+                NameChars = NameBlock->Compressed ? NameBlock->NameLength :
+                                                    NameBlock->NameLength / sizeof(WCHAR);
+                for (j = 0; j < NameChars; j++)
+                {
+                    ConvKey = COMPUTE_HASH_CHAR(ConvKey,
+                                                NameBlock->Compressed ?
+                                                (WCHAR)((PUCHAR)NameBlock->Name)[j] :
+                                                NameBlock->Name[j]);
+                }
+
+                /* We may have moved it already, to a bucket that comes later */
+                if (ConvKey == Kcb->ConvKey)
+                    continue;
+
+                CmpRemoveKeyHash(&Kcb->KeyHash);
+                Kcb->ConvKey = ConvKey;
+                CmpInsertKeyHash(&Kcb->KeyHash, FALSE);
+            }
+        }
+    }
+}
+
 NTSTATUS
 NTAPI
 CmRenameKey(IN PCM_KEY_BODY KeyBody,
             IN PUNICODE_STRING NewName)
 {
-    PCM_KEY_CONTROL_BLOCK Kcb, ParentKcb;
+    PCM_KEY_CONTROL_BLOCK Kcb, ParentKcb, FoundKcb;
     PCM_NAME_CONTROL_BLOCK NewNameBlock, OldNameBlock;
     PCM_KEY_NODE Node, NewNode, ParentNode, ChildNode;
     PHHIVE Hive;
@@ -1970,7 +2033,10 @@ CmRenameKey(IN PCM_KEY_BODY KeyBody,
     Kcb->KeyCell = NewCell;
     Kcb->NameBlock = NewNameBlock;
     NewNameBlock = NULL;
-    ASSERT(CmpInsertKeyHash(&Kcb->KeyHash, FALSE) == NULL);
+    FoundKcb = CmpInsertKeyHash(&Kcb->KeyHash, FALSE);
+    ASSERT(FoundKcb == NULL);
+    DBG_UNREFERENCED_LOCAL_VARIABLE(FoundKcb);
+    CmpRehashSubKeys(Kcb);
     CmpDereferenceNameControlBlockWithLock(OldNameBlock);
 
     HvFreeCell(Hive, Cell);

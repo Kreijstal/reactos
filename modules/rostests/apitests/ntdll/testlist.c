@@ -93,6 +93,7 @@ extern void func_NtWow64VirtualMemory64(void);
 extern void func_RtlWow64GetCpuAreaInfo(void);
 #endif
 extern void func_NtWriteFile(void);
+extern void func_NtRenameKey(void);
 extern void func_OpenClosedKey(void);
 extern void func_RegistryLazyFlush(void);
 extern void func_RtlAllocateHeap(void);
@@ -262,6 +263,7 @@ const struct test winetest_testlist[] =
     { "RtlWow64GetCpuAreaInfo",         func_RtlWow64GetCpuAreaInfo },
 #endif
     { "NtWriteFile",                    func_NtWriteFile },
+    { "NtRenameKey",                    func_NtRenameKey },
     { "OpenClosedKey",                  func_OpenClosedKey },
     { "RegistryLazyFlush",              func_RegistryLazyFlush },
     { "RtlAllocateHeap",                func_RtlAllocateHeap },
