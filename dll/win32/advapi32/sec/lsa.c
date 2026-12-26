@@ -1119,6 +1119,30 @@ LsaLookupSids(IN LSA_HANDLE PolicyHandle,
 
 
 /******************************************************************************
+ * LsaManageSidNameMapping
+ *
+ * lsasrv has no table for additional names, so nothing can be added to it.
+ *
+ * @unimplemented
+ */
+NTSTATUS
+WINAPI
+LsaManageSidNameMapping(
+    _In_ LSA_SID_NAME_MAPPING_OPERATION_TYPE OperationType,
+    _In_ PLSA_SID_NAME_MAPPING_OPERATION_INPUT OperationInput,
+    _Out_ PLSA_SID_NAME_MAPPING_OPERATION_OUTPUT *OperationOutput)
+{
+    FIXME("LsaManageSidNameMapping(%d %p %p) unimplemented\n",
+          OperationType, OperationInput, OperationOutput);
+
+    if (!OperationInput || !OperationOutput)
+        return STATUS_INVALID_PARAMETER;
+
+    *OperationOutput = NULL;
+    return STATUS_NOT_IMPLEMENTED;
+}
+
+/******************************************************************************
  * LsaNtStatusToWinError
  *
  * PARAMS
