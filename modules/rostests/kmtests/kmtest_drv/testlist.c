@@ -133,6 +133,7 @@ KMT_TESTFUNC Test_MmFaultPreempt;
 KMT_TESTFUNC Test_MmPageOutLocked;
 KMT_TESTFUNC Test_MmPagedPoolCommit;
 KMT_TESTFUNC Test_MmPagedPoolPageOut;
+KMT_TESTFUNC Test_MmCommitCharge;
 KMT_TESTFUNC Test_MmMdl;
 KMT_TESTFUNC Test_MmSection;
 KMT_TESTFUNC Test_MmSystemViewUnmap;
@@ -365,6 +366,7 @@ const KMT_TEST TestList[] =
     { "MmPageOutLocked",                    Test_MmPageOutLocked },
     { "MmPagedPoolCommit",                  Test_MmPagedPoolCommit },
     { "-MmPagedPoolPageOut",                Test_MmPagedPoolPageOut },   // Fills more paged pool than RAM
+    { "MmCommitCharge",                     Test_MmCommitCharge },
     { "MmMdl",                              Test_MmMdl },
     { "MmSection",                          Test_MmSection },
     { "MmSystemViewUnmap",                  Test_MmSystemViewUnmap },

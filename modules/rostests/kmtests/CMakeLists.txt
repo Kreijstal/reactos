@@ -188,6 +188,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_mm/MmCygwinSectionStress.c
     ntos_mm/MmFaultHighIrql.c
     ntos_mm/MmFaultPreempt.c
+    ntos_mm/MmCommitCharge.c
     ntos_mm/MmMdl.c
     ntos_mm/MmPageOutLocked.c
     ntos_mm/MmPagedPool.c

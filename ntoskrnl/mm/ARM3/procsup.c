@@ -286,6 +286,7 @@ MmDeleteKernelStack(IN PVOID StackBase,
     ULONG i;
     KIRQL OldIrql;
     PSLIST_ENTRY SListEntry;
+    PFN_COUNT PagesFreed = 0;
 
     //
     // This should be the guard page, so decrement by one
@@ -341,6 +342,7 @@ MmDeleteKernelStack(IN PVOID StackBase,
 
             /* And now delete the actual stack page */
             MiDecrementShareCount(Pfn1, PageFrameNumber);
+            PagesFreed++;
         }
 
         //
@@ -356,6 +358,7 @@ MmDeleteKernelStack(IN PVOID StackBase,
 
     /* Release the PFN lock */
     MiReleasePfnLock(OldIrql);
+    MiReleaseCommitment(PagesFreed);
 
     //
     // Release the PTEs
@@ -470,6 +473,9 @@ MmCreateKernelStack(IN BOOLEAN GuiStack,
     //
     MiReleasePfnLock(OldIrql);
 
+    /* Stacks stay in memory (MmDeleteKernelStack gives the charge back) */
+    MiChargeCommitment(StackPages, MiCommitForce);
+
     //
     // Return the stack address
     //
@@ -521,6 +527,7 @@ MmGrowKernelStackEx(IN PVOID StackPointer,
     //
     // Calculate the number of new pages
     //
+    MiChargeCommitment(LimitPte - NewLimitPte, MiCommitForce);
     LimitPte--;
 
     /* Setup the temporary invalid PTE */

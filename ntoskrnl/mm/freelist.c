@@ -42,9 +42,18 @@ PMMPFN LastUserLRUPfn;
 BOOLEAN
 NTAPI
 MiChargeCommitment(_In_ SIZE_T QuotaCharge,
-                   _In_ BOOLEAN Force)
+                   _In_ MI_COMMIT_CHARGE_TYPE Type)
 {
-    SIZE_T OldCommit, NewCommit;
+    SIZE_T OldCommit, NewCommit, Limit;
+
+    /* Programs are refused first: when one of them takes all that is left, the
+     * kernel and the processes the system can't run without still have to be
+     * able to allocate, or the system goes down instead of the program. */
+    Limit = MmTotalCommitLimit;
+    if ((Type == MiCommitUser) && !PsGetCurrentProcess()->BreakOnTermination)
+    {
+        Limit -= min(MI_SYSTEM_COMMIT_RESERVE, Limit / 32);
+    }
 
     do
     {
@@ -56,7 +65,7 @@ MiChargeCommitment(_In_ SIZE_T QuotaCharge,
          * path is left trying to satisfy pages that do not exist anywhere.
          * Before the limit has been computed there is nothing to check against,
          * and refusing everything would simply prevent the system from booting. */
-        if (!Force && (MmTotalCommitLimit != 0) && (NewCommit > MmTotalCommitLimit))
+        if ((Type != MiCommitForce) && (Limit != 0) && (NewCommit > Limit))
         {
             return FALSE;
         }
@@ -571,6 +580,10 @@ MiAllocatePagesForMdl(IN PHYSICAL_ADDRESS LowAddress,
         ExFreePoolWithTag(Mdl, TAG_MDL);
         return NULL;
     }
+
+    /* No commitment can be backed by these pages while the caller has them.
+     * The floors above decide what a driver gets, not the commit limit. */
+    MiChargeCommitment(PagesFound, MiCommitForce);
 
     //
     // Write out how many pages we found

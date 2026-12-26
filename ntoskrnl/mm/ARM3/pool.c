@@ -483,7 +483,7 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
         Charged = !(PoolType & MI_POOL_UNCHARGED);
         if (Charged)
         {
-            if (!MiChargeCommitment(SizeInPages, FALSE))
+            if (!MiChargeCommitment(SizeInPages, MiCommitSystem))
             {
                 DPRINT1("Paged pool allocation of %lu pages exceeds the commit limit\n", SizeInPages);
                 return NULL;
@@ -897,6 +897,11 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
 
         return NULL;
     }
+
+    /* The pages back no commitment any more. They stay in the pool when they
+     * are freed, so the charge does too. It is never refused: the pager needs
+     * pool to write pages out. */
+    MiChargeCommitment(SizeInPages, MiCommitForce);
 
     //
     // Loop the pages

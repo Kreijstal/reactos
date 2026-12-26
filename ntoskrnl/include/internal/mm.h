@@ -1004,11 +1004,21 @@ MmDeleteKernelStack(PVOID Stack,
 // happily promises more memory than exists and only discovers the shortfall in
 // the fault path, where there is nothing left to do but thrash.
 //
+typedef enum _MI_COMMIT_CHARGE_TYPE
+{
+    MiCommitUser,   /* For a program: leaves MI_SYSTEM_COMMIT_RESERVE */
+    MiCommitSystem, /* For the kernel: up to the limit */
+    MiCommitForce   /* Never refused */
+} MI_COMMIT_CHARGE_TYPE;
+
+/* Pages of the commit limit that programs can't have (16 MB) */
+#define MI_SYSTEM_COMMIT_RESERVE ((SIZE_T)(16 * 1024 * 1024) >> PAGE_SHIFT)
+
 BOOLEAN
 NTAPI
 MiChargeCommitment(
     _In_ SIZE_T QuotaCharge,
-    _In_ BOOLEAN Force
+    _In_ MI_COMMIT_CHARGE_TYPE Type
 );
 
 VOID

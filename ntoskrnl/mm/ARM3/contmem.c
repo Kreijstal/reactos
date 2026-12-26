@@ -370,6 +370,9 @@ MiFindContiguousMemory(IN PFN_NUMBER LowestPfn,
                                  CacheType);
     if (!Page) return NULL;
 
+    /* No commitment can be backed by these pages until they are freed */
+    MiChargeCommitment(SizeInPages, MiCommitForce);
+
     //
     // We'll just piggyback on the I/O memory mapper
     //
@@ -582,6 +585,7 @@ MiFreeContiguousMemory(IN PVOID BaseAddress)
     // Release the PFN lock
     //
     MiReleasePfnLock(OldIrql);
+    MiReleaseCommitment(PageCount);
 }
 
 /* PUBLIC FUNCTIONS ***********************************************************/
