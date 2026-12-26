@@ -60,6 +60,8 @@ NtfsShutdown(PNTFS_IRP_CONTEXT IrpContext)
             continue;
         Vcb = DeviceObject->DeviceExtension;
         ASSERT(Vcb->Identifier.Type == NTFS_TYPE_VCB);
+        if (Vcb->Flags & VCB_VOLUME_FREED)
+            continue;
         ExAcquireResourceExclusiveLite(&Vcb->IoResource, TRUE);
         if (Vcb->Flags & (VCB_VOLUME_DISMOUNTED | VCB_DEVICE_REMOVED | VCB_QUERY_REMOVE_PENDING))
         {

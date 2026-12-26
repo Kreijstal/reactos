@@ -164,6 +164,7 @@ KMT_TESTFUNC Test_NtfsMappedDirty;
 KMT_TESTFUNC Test_NtfsModWrite;
 KMT_TESTFUNC Test_NtfsPageOutGap;
 KMT_TESTFUNC Test_NtfsMountRace;
+KMT_TESTFUNC Test_NtfsVolumeFree;
 KMT_TESTFUNC Test_NtfsAllocation;
 KMT_TESTFUNC Test_NtfsTimes;
 KMT_TESTFUNC Test_NtfsRename;
@@ -395,6 +396,7 @@ const KMT_TEST TestList[] =
     { "NtfsModWrite",                        Test_NtfsModWrite },
     { "NtfsPageOutGap",                      Test_NtfsPageOutGap },
     { "NtfsMountRace",                       Test_NtfsMountRace },
+    { "NtfsVolumeFree",                      Test_NtfsVolumeFree },
     { "NtfsAllocation",                      Test_NtfsAllocation },
     { "NtfsTimes",                           Test_NtfsTimes },
     { "NtfsRename",                          Test_NtfsRename },

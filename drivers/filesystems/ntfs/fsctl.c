@@ -678,6 +678,8 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     Vcb->Vpb = NewDeviceObject->Vpb;
 
     Vcb->StorageDevice = DeviceToMount;
+    ObReferenceObject(DeviceToMount);
+    Vcb->RealDevice = DeviceToMount;
     Vcb->StorageDevice->Vpb->DeviceObject = NewDeviceObject;
     Vcb->StorageDevice->Vpb->RealDevice = Vcb->StorageDevice;
     Vcb->StorageDevice->Vpb->Flags |= VPB_MOUNTED;
@@ -729,6 +731,8 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     Fcb->Vcb = Vcb;
 
     Fcb->Flags = FCB_IS_VOLUME_STREAM;
+    Vcb->StreamFcb = Fcb;
+    Vcb->VolumeStreamOpen = TRUE;
 
     Status = NtfsDeviceIoControl(Vcb->StorageDevice, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0,
                                   &VolumeLength, &LengthSize, FALSE);
@@ -814,6 +818,8 @@ ByeBye:
 
         if (Fcb)
             NtfsDestroyFCB(Fcb);
+        if (Vcb != NULL)
+            Vcb->StreamFcb = NULL;
 
         if (Ccb)
             ExFreePool(Ccb);
@@ -862,6 +868,9 @@ ByeBye:
             ExDeleteNPagedLookasideList(&Vcb->FileRecLookasideList);
         }
 
+        if (Vcb != NULL && Vcb->RealDevice != NULL)
+            ObDereferenceObject(Vcb->RealDevice);
+
         if (NewDeviceObject)
             IoDeleteDevice(NewDeviceObject);
     }
@@ -869,6 +878,148 @@ ByeBye:
     DPRINT("NtfsMountVolume() done (Status: %lx)\n", Status);
 
     return Status;
+}
+
+
+/* Frees all a volume has but its device object. Nobody uses it any more. */
+static
+VOID
+NtfsFreeVolume(PNTFS_VCB Vcb)
+{
+    NtfsLfsDestroyWriter(Vcb->LfsWriter);
+    Vcb->LfsWriter = NULL;
+
+    NtfsDestroyAllFCBs(Vcb);
+    NtfsUninitializeFcbHash(Vcb);
+
+    FsRtlNotifyUninitializeSync(&Vcb->NotifySync);
+    NtfsFreeVolumeBitmap(Vcb);
+    NtfsUninitializeSecurity(Vcb);
+
+    if (Vcb->UpCaseTable != NULL)
+        ExFreePoolWithTag(Vcb->UpCaseTable, TAG_NTFS);
+    if (Vcb->SpareVpb != NULL)
+        ExFreePoolWithTag(Vcb->SpareVpb, TAG_VPB);
+    if (Vcb->MFTContext != NULL)
+        ReleaseAttributeContext(Vcb->MFTContext);
+    if (Vcb->MasterFileTable != NULL)
+        ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Vcb->MasterFileTable);
+    ExDeleteNPagedLookasideList(&Vcb->FileRecLookasideList);
+
+    ExDeleteResourceLite(&Vcb->UsnResource);
+    ExDeleteResourceLite(&Vcb->MftRecordResource);
+    ExDeleteResourceLite(&Vcb->MftContextResource);
+    ExDeleteResourceLite(&Vcb->MftAllocationResource);
+    ExDeleteResourceLite(&Vcb->BitmapResource);
+    ExDeleteResourceLite(&Vcb->QuotaResource);
+    ExDeleteResourceLite(&Vcb->IndexResource);
+    ExDeleteResourceLite(&Vcb->DirResource);
+    ExDeleteResourceLite(&Vcb->PagingResource);
+    ExDeleteResourceLite(&Vcb->IoResource);
+}
+
+
+/* Frees the volume if it is dismounted or its device is gone, and nobody uses
+ * it any more. The caller holds the global resource exclusively. */
+static
+BOOLEAN
+NtfsTryFreeVolume(PDEVICE_OBJECT DeviceObject)
+{
+    PNTFS_VCB Vcb = DeviceObject->DeviceExtension;
+    LARGE_INTEGER Zero = {{0}};
+    PFILE_OBJECT Stream;
+    PVPB OldVpb = NULL;
+    KIRQL OldIrql;
+
+    if (!(Vcb->Flags & (VCB_DEVICE_REMOVED | VCB_VOLUME_DISMOUNTED)) ||
+        (Vcb->Flags & VCB_VOLUME_FREED) ||
+        Vcb->ActiveRequests != 0 ||
+        Vcb->FileObjectCount != 0 ||
+        NtfsHasReferencedFCBs(Vcb))
+    {
+        return FALSE;
+    }
+
+    /* A dismounted volume keeps its stream for the handles that were left.
+     * The close of the stream brings us here again. */
+    Stream = Vcb->StreamFileObject;
+    if (Stream != NULL)
+    {
+        /* An open under way still counts on the VPB */
+        if (Vcb->Vpb->ReferenceCount > 1)
+            return FALSE;
+
+        Vcb->StreamFileObject = NULL;
+        Vcb->StreamFcb->FileObject = NULL;
+        CcPurgeCacheSection(Stream->SectionObjectPointer, NULL, 0, FALSE);
+        CcUninitializeCacheMap(Stream, &Zero, NULL);
+        ObDereferenceObject(Stream);
+        return FALSE;
+    }
+
+    /* The reference of a file object on the VPB goes before its close gets
+     * here, that of a failed open after its request: look at both. PnP finds
+     * the volume through the VPB, under this lock. */
+    IoAcquireVpbSpinLock(&OldIrql);
+    if (Vcb->VolumeStreamOpen ||
+        Vcb->Vpb->ReferenceCount != 0 ||
+        Vcb->ActiveRequests != 0 ||
+        Vcb->FileObjectCount != 0)
+    {
+        IoReleaseVpbSpinLock(OldIrql);
+        return FALSE;
+    }
+    if (Vcb->Vpb->DeviceObject == DeviceObject)
+        Vcb->Vpb->DeviceObject = NULL;
+    if (Vcb->RealDevice->Vpb != Vcb->Vpb)
+        OldVpb = Vcb->Vpb;
+    DeviceObject->Vpb = NULL;
+    Vcb->Flags |= VCB_VOLUME_FREED;
+    IoReleaseVpbSpinLock(OldIrql);
+
+    NtfsFreeVolume(Vcb);
+    if (OldVpb != NULL)
+        ExFreePool(OldVpb);
+    ObDereferenceObject(Vcb->RealDevice);
+    IoDeleteDevice(DeviceObject);
+    return TRUE;
+}
+
+
+VOID
+NTAPI
+NtfsFreeDeadVolumes(PVOID Context)
+{
+    PDEVICE_OBJECT DeviceObject, NextDevice;
+
+    UNREFERENCED_PARAMETER(Context);
+
+    /* From here on a finished request may have to queue us again */
+    InterlockedExchange(&NtfsGlobalData->FreeVolumesQueued, 0);
+
+    /* Mount and shutdown hold this too: the list of devices stands still */
+    FsRtlEnterFileSystem();
+    ExAcquireResourceExclusiveLite(&NtfsGlobalData->Resource, TRUE);
+    for (DeviceObject = NtfsGlobalData->DriverObject->DeviceObject;
+         DeviceObject != NULL;
+         DeviceObject = NextDevice)
+    {
+        NextDevice = DeviceObject->NextDevice;
+        if (DeviceObject != NtfsGlobalData->DeviceObject)
+            NtfsTryFreeVolume(DeviceObject);
+    }
+    ExReleaseResourceLite(&NtfsGlobalData->Resource);
+    FsRtlExitFileSystem();
+}
+
+
+/* The last close of a volume can come from Cc or Mm with any locks held, so
+ * freeing it is left to a worker. */
+VOID
+NtfsQueueFreeDeadVolumes(VOID)
+{
+    if (InterlockedExchange(&NtfsGlobalData->FreeVolumesQueued, 1) == 0)
+        ExQueueWorkItem(&NtfsGlobalData->FreeVolumesItem, DelayedWorkQueue);
 }
 
 
@@ -1294,6 +1445,9 @@ NtfsDismountVolume(PDEVICE_EXTENSION DeviceExt,
         NewVpb->RealDevice = OldVpb->RealDevice;
         NewVpb->Flags = OldVpb->Flags & VPB_REMOVE_PENDING;
         OldVpb->RealDevice->Vpb = NewVpb;
+
+        /* The old one stays until NtfsFreeVolume frees it */
+        OldVpb->Flags |= VPB_PERSISTENT;
     }
     IoReleaseVpbSpinLock(SavedIrql);
 
@@ -2554,6 +2708,8 @@ NtfsFileSystemControl(PNTFS_IRP_CONTEXT IrpContext)
             else
                 Status = NtfsMountVolume(DeviceObject, Irp);
             ExReleaseResourceLite(&NtfsGlobalData->Resource);
+            /* An open that failed may have been the last to use a volume */
+            NtfsQueueFreeDeadVolumes();
             break;
 
         case IRP_MN_VERIFY_VOLUME:

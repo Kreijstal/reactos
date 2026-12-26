@@ -268,6 +268,15 @@ typedef struct
 
     ULONG FileObjectCount;
 
+    /* What keeps a dismounted or removed volume from being freed, besides the
+     * file objects (NtfsFreeDeadVolumes): requests under way, and the file
+     * object of the volume stream, which Mm may keep for a while. */
+    LONG ActiveRequests;
+    BOOLEAN VolumeStreamOpen;
+    struct _FCB *StreamFcb;
+    /* Referenced: a removed device can be deleted before the volume is */
+    PDEVICE_OBJECT RealDevice;
+
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION, NTFS_VCB, *PNTFS_VCB;
 
 #define VCB_VOLUME_LOCKED       0x0001
@@ -277,6 +286,8 @@ typedef struct
 #define VCB_DEVICE_REMOVED       0x0008
 #define VCB_VOLUME_READ_ONLY     0x0010
 #define VCB_VOLUME_CORRUPT       0x0020
+/* The volume is freed, its device object is all that is left */
+#define VCB_VOLUME_FREED         0x0040
 
 /* A final file-object cleanup can run attached to the system process when
  * closing a kernel handle. Retain every process that submitted locks through
@@ -357,6 +368,8 @@ typedef struct
     NPAGED_LOOKASIDE_LIST FileLockLookasideList;
     BOOLEAN EnableWriteSupport;
     BOOLEAN ShutdownStarted;
+    WORK_QUEUE_ITEM FreeVolumesItem;
+    LONG FreeVolumesQueued;
 } NTFS_GLOBAL_DATA, *PNTFS_GLOBAL_DATA;
 
 
@@ -1307,6 +1320,11 @@ NtfsNotifyDirectoryDeleted(PNTFS_FCB Fcb);
 NTSTATUS
 NtfsPnp(PNTFS_IRP_CONTEXT IrpContext);
 
+WORKER_THREAD_ROUTINE NtfsFreeDeadVolumes;
+
+VOID
+NtfsQueueFreeDeadVolumes(VOID);
+
 NTSTATUS
 NtfsEjectMedia(PNTFS_IRP_CONTEXT IrpContext);
 
@@ -1705,6 +1723,12 @@ NtfsCreateFCB(PCWSTR FileName,
 
 VOID
 NtfsDestroyFCB(PNTFS_FCB Fcb);
+
+BOOLEAN
+NtfsHasReferencedFCBs(PNTFS_VCB Vcb);
+
+VOID
+NtfsDestroyAllFCBs(PNTFS_VCB Vcb);
 
 VOID
 NtfsReleasePagingFile(PNTFS_FCB Fcb);

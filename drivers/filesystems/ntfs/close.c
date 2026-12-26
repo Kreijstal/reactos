@@ -84,6 +84,10 @@ NtfsCloseFile(PDEVICE_EXTENSION DeviceExt,
          * MM keeps the stream file object alive until its sections are gone. */
         NtfsReleaseFCB(DeviceExt, Fcb);
     }
+    else if (Fcb == DeviceExt->StreamFcb)
+    {
+        DeviceExt->VolumeStreamOpen = FALSE;
+    }
 
     while (Ccb->LockOwners != NULL)
     {
