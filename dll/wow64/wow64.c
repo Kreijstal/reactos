@@ -44,6 +44,8 @@ static WCHAR Kernel32Path[MAX_PATH];
 
 PVOID NtDll32LdrpRoutine = NULL;
 PVOID NtDll32KiUserExceptionDispatcher = NULL;
+PVOID NtDll32PopEntrySListFault = NULL;
+PVOID NtDll32PopEntrySListResume = NULL;
 
 #ifndef _M_ARM64
 void SetupFs(ULONG_PTR segSelector);
@@ -2411,6 +2413,17 @@ Wow64InitProcess(PCONTEXT pContext)
         DPRINT1("WOW64: couldn't find KiUserExceptionDispatcher in 32-bit ntdll.dll: 0x%08lx\n",
                 Status);
         return Status;
+    }
+
+    /* For Wow64RestartPopEntrySList, which does nothing without them */
+    if (!NT_SUCCESS(Wow64FindDllExport(NtDll32,
+                                       "ExpInterlockedPopEntrySListFault",
+                                       &NtDll32PopEntrySListFault)) ||
+        !NT_SUCCESS(Wow64FindDllExport(NtDll32,
+                                       "ExpInterlockedPopEntrySListResume",
+                                       &NtDll32PopEntrySListResume)))
+    {
+        NtDll32PopEntrySListFault = NULL;
     }
     
 #endif
