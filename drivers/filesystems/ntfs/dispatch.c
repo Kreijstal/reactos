@@ -129,6 +129,9 @@ NtfsDispatch(PNTFS_IRP_CONTEXT IrpContext)
     PVOID LogWriter = NULL;
     BOOLEAN TopLevel;
     BOOLEAN QuotaExclusive;
+    BOOLEAN Finished = FALSE;
+    BOOLEAN Dead;
+    PDEVICE_OBJECT DeviceObject = IrpContext->DeviceObject;
 
     TRACE_(NTFS, "NtfsDispatch()\n");
 
@@ -398,11 +401,23 @@ Complete:
     else
     {
         ExFreeToNPagedLookasideList(&NtfsGlobalData->IrpContextLookasideList, IrpContext);
+        Finished = TRUE;
     }
 
     /* Cc and Mm set their own top level IRP around paging I/O, leave theirs alone */
     if (TopLevel)
         IoSetTopLevelIrp(NULL);
+
+    /* The volume can be freed as soon as this request is no longer counted.
+     * Nothing may touch it from there on. */
+    if (Finished && DeviceObject != NtfsGlobalData->DeviceObject)
+    {
+        Vcb = DeviceObject->DeviceExtension;
+        Dead = BooleanFlagOn(Vcb->Flags, VCB_DEVICE_REMOVED | VCB_VOLUME_DISMOUNTED);
+        InterlockedDecrement(&Vcb->ActiveRequests);
+        if (Dead)
+            NtfsQueueFreeDeadVolumes();
+    }
 
     FsRtlExitFileSystem();
 
@@ -433,6 +448,9 @@ NtfsFsdDispatch(PDEVICE_OBJECT DeviceObject,
                 PIRP Irp)
 {
     PNTFS_IRP_CONTEXT IrpContext = NULL;
+    PNTFS_VCB Vcb;
+    BOOLEAN Freed;
+    KIRQL OldIrql;
     NTSTATUS Status;
 
     TRACE_(NTFS, "NtfsFsdDispatch()\n");
@@ -446,6 +464,32 @@ NtfsFsdDispatch(PDEVICE_OBJECT DeviceObject,
     }
     else
     {
+        /* Counted until NtfsDispatch is done with it, also when it goes through
+         * the queue. All but PnP come with a file object or a reference on the
+         * VPB, which keep the volume. PnP only looked it up: it may be freed
+         * by now (NtfsTryFreeVolume). */
+        if (DeviceObject != NtfsGlobalData->DeviceObject)
+        {
+            Vcb = DeviceObject->DeviceExtension;
+            IoAcquireVpbSpinLock(&OldIrql);
+            Freed = BooleanFlagOn(Vcb->Flags, VCB_VOLUME_FREED);
+            if (!Freed)
+                InterlockedIncrement(&Vcb->ActiveRequests);
+            IoReleaseVpbSpinLock(OldIrql);
+            if (Freed)
+            {
+                /* As NtfsPnp answers once the device is gone */
+                Status = (IrpContext->MajorFunction == IRP_MJ_PNP &&
+                          (IrpContext->MinorFunction == IRP_MN_REMOVE_DEVICE ||
+                           IrpContext->MinorFunction == IRP_MN_CANCEL_REMOVE_DEVICE)) ?
+                         STATUS_SUCCESS : STATUS_DEVICE_REMOVED;
+                ExFreeToNPagedLookasideList(&NtfsGlobalData->IrpContextLookasideList, IrpContext);
+                Irp->IoStatus.Status = Status;
+                Irp->IoStatus.Information = 0;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                return Status;
+            }
+        }
         Status = NtfsDispatch(IrpContext);
     }
 

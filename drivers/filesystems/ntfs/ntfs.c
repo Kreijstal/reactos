@@ -222,6 +222,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject,
     NtfsGlobalData->Identifier.Size = sizeof(NTFS_GLOBAL_DATA);
 
     ExInitializeResourceLite(&NtfsGlobalData->Resource);
+    ExInitializeWorkItem(&NtfsGlobalData->FreeVolumesItem, NtfsFreeDeadVolumes, NULL);
 
     NtfsGlobalData->EnableWriteSupport = FALSE;
 

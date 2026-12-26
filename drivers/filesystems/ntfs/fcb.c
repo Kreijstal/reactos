@@ -495,6 +495,57 @@ NtfsDestroyFCB(PNTFS_FCB Fcb)
 }
 
 
+/* Whether anybody still uses a file of the volume */
+BOOLEAN
+NtfsHasReferencedFCBs(PNTFS_VCB Vcb)
+{
+    PLIST_ENTRY Entry;
+    PNTFS_FCB Fcb;
+    KIRQL OldIrql;
+    BOOLEAN Referenced = FALSE;
+
+    KeAcquireSpinLock(&Vcb->FcbListLock, &OldIrql);
+    for (Entry = Vcb->FcbListHead.Flink; Entry != &Vcb->FcbListHead && !Referenced; Entry = Entry->Flink)
+    {
+        Fcb = CONTAINING_RECORD(Entry, NTFS_FCB, FcbListEntry);
+        /* The volume's own FCBs are not counted, see NtfsReleaseFCB */
+        if (!(Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM)))
+            Referenced = (Fcb->RefCount != 0);
+    }
+    KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
+    return Referenced;
+}
+
+
+/* Frees the FCBs that stay for the life of the volume: directories without a
+ * reference, and the volume's own. Nobody else may use the volume any more. */
+VOID
+NtfsDestroyAllFCBs(PNTFS_VCB Vcb)
+{
+    PNTFS_FCB Fcb;
+
+    while (!IsListEmpty(&Vcb->FcbListHead))
+    {
+        Fcb = CONTAINING_RECORD(RemoveHeadList(&Vcb->FcbListHead), NTFS_FCB, FcbListEntry);
+        InitializeListHead(&Fcb->FcbListEntry);
+        NtfsRemoveFCBFromHash(Fcb);
+        if (Fcb == Vcb->VolumeFcb)
+            Vcb->VolumeFcb = NULL;
+        if (Fcb == Vcb->StreamFcb)
+            Vcb->StreamFcb = NULL;
+        NtfsDestroyFCB(Fcb);
+    }
+
+    if (Vcb->VolumeFcb != NULL)
+        NtfsDestroyFCB(Vcb->VolumeFcb);
+    Vcb->VolumeFcb = NULL;
+
+    if (Vcb->StreamFcb != NULL)
+        NtfsDestroyFCB(Vcb->StreamFcb);
+    Vcb->StreamFcb = NULL;
+}
+
+
 BOOLEAN
 NtfsFCBIsDirectory(PNTFS_FCB Fcb)
 {
