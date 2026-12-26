@@ -5219,6 +5219,46 @@ BasepFindProcThreadAttribute(IN LPPROC_THREAD_ATTRIBUTE_LIST AttributeList,
     return NULL;
 }
 
+/* Apply the attributes of AttributeList to a thread that has not run yet */
+NTSTATUS
+BasepApplyThreadAttributeList(
+    _In_ HANDLE ThreadHandle,
+    _In_ LPPROC_THREAD_ATTRIBUTE_LIST AttributeList)
+{
+    struct _PROC_THREAD_ATTRIBUTE_LIST *List = (struct _PROC_THREAD_ATTRIBUTE_LIST *)AttributeList;
+    PROCESSOR_NUMBER ProcessorNumber;
+    NTSTATUS Status = STATUS_SUCCESS;
+    DWORD i;
+
+    for (i = 0; i < List->Count && NT_SUCCESS(Status); i++)
+    {
+        switch (List->Attributes[i].Attribute)
+        {
+            case PROC_THREAD_ATTRIBUTE_GROUP_AFFINITY:
+                Status = NtSetInformationThread(ThreadHandle,
+                                                ThreadGroupInformation,
+                                                List->Attributes[i].Value,
+                                                sizeof(GROUP_AFFINITY));
+                break;
+
+            case PROC_THREAD_ATTRIBUTE_IDEAL_PROCESSOR:
+                /* The kernel returns the previous one in the same buffer */
+                ProcessorNumber = *(PPROCESSOR_NUMBER)List->Attributes[i].Value;
+                Status = NtSetInformationThread(ThreadHandle,
+                                                ThreadIdealProcessorEx,
+                                                &ProcessorNumber,
+                                                sizeof(ProcessorNumber));
+                break;
+
+            default:
+                /* The others are only for processes */
+                Status = STATUS_INVALID_PARAMETER;
+                break;
+        }
+    }
+    return Status;
+}
+
 /*
  * @implemented
  */
@@ -5267,6 +5307,9 @@ BaseValidateProcThreadAttribute(IN DWORD_PTR Attribute,
             break;
         case ProcThreadAttributeJobList:
             if ((Size / sizeof(HANDLE)) * sizeof(HANDLE) != Size) return ERROR_BAD_LENGTH;
+            break;
+        case ProcThreadAttributeGroupAffinity:
+            if (Size != sizeof(GROUP_AFFINITY)) return ERROR_BAD_LENGTH;
             break;
         case ProcThreadAttributeIdealProcessor:
             if (Size != sizeof(PROCESSOR_NUMBER)) return ERROR_BAD_LENGTH;

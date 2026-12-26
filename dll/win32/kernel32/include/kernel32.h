@@ -233,6 +233,11 @@ BaseCreateStack(
     _In_opt_ SIZE_T StackReserve,
     _Out_ PINITIAL_TEB InitialTeb);
 
+NTSTATUS
+BasepApplyThreadAttributeList(
+    _In_ HANDLE ThreadHandle,
+    _In_ LPPROC_THREAD_ATTRIBUTE_LIST AttributeList);
+
 VOID
 WINAPI
 BaseFreeThreadStack(

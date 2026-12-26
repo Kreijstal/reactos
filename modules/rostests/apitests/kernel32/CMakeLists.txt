@@ -11,6 +11,7 @@ list(APPEND SOURCE
     CreateProcess.c
     CreateProcessDos.c
     CreateProcessWow64.c
+    CreateRemoteThreadEx.c
     AppContainerPath.c
     CdRomMedia.c
     CommitTwice.c
