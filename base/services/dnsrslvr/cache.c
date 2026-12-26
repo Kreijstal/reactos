@@ -304,6 +304,30 @@ DnsIntCacheRemoveEntryItem(PRESOLVER_CACHE_ENTRY CacheEntry)
     HeapFree(GetProcessHeap(), 0, CacheEntry);
 }
 
+/* Caller must hold DnsCacheLock. The difference is right even if the tick
+ * count wrapped around since the entry was added. */
+static
+VOID
+DnsIntCachePurgeExpired(
+    _In_ DWORD NowMs)
+{
+    PLIST_ENTRY Entry, NextEntry;
+    PRESOLVER_CACHE_ENTRY CacheEntry;
+
+    Entry = DnsCache.RecordList.Flink;
+    while (Entry != &DnsCache.RecordList)
+    {
+        NextEntry = Entry->Flink;
+        CacheEntry = CONTAINING_RECORD(Entry, RESOLVER_CACHE_ENTRY, CacheLink);
+        if (!CacheEntry->bHostsFileEntry &&
+            NowMs - CacheEntry->AddedTickMs >= CacheEntry->LifetimeMs)
+        {
+            DnsIntCacheRemoveEntryItem(CacheEntry);
+        }
+        Entry = NextEntry;
+    }
+}
+
 DNS_STATUS
 DnsIntCacheFlush(
     _In_ ULONG ulFlags)
@@ -403,6 +427,8 @@ DnsIntCacheGetEntryByName(
     DNS_STATUS Status = DNS_INFO_NO_RECORDS;
     PRESOLVER_CACHE_ENTRY CacheEntry;
     PLIST_ENTRY NextEntry;
+    PDNS_RECORDW Current;
+    DWORD NowMs, TtlLeft;
 
     DPRINT("DnsIntCacheGetEntryByName(%S %hu 0x%lx %p)\n",
            Name, wType, dwFlags, Record);
@@ -413,6 +439,9 @@ DnsIntCacheGetEntryByName(
     /* Lock the cache */
     DnsCacheLock();
 
+    NowMs = GetTickCount();
+    DnsIntCachePurgeExpired(NowMs);
+
     /* Match the Id with all the entries in the List */
     NextEntry = DnsCache.RecordList.Flink;
     while (NextEntry != &DnsCache.RecordList)
@@ -420,11 +449,25 @@ DnsIntCacheGetEntryByName(
         /* Get the Current Entry */
         CacheEntry = CONTAINING_RECORD(NextEntry, RESOLVER_CACHE_ENTRY, CacheLink);
 
-        /* Check if this is the Catalog Entry ID we want */
-        if (_wcsicmp(CacheEntry->Record->pName, Name) == 0)
+        /* Check if this is the name and the type we want */
+        if (_wcsicmp(CacheEntry->Record->pName, Name) == 0 &&
+            (wType == DNS_TYPE_ANY || CacheEntry->Record->wType == wType))
         {
             /* Copy the entry and return it */
             *Record = DnsRecordSetCopyEx(CacheEntry->Record, DnsCharSetUnicode, DnsCharSetUnicode);
+            if (*Record == NULL)
+            {
+                Status = ERROR_OUTOFMEMORY;
+                break;
+            }
+
+            /* Tell how long the answer is still valid */
+            if (!CacheEntry->bHostsFileEntry)
+            {
+                TtlLeft = (CacheEntry->LifetimeMs - (NowMs - CacheEntry->AddedTickMs) + 999) / 1000;
+                for (Current = *Record; Current; Current = Current->pNext)
+                    Current->dwTtl = TtlLeft;
+            }
             Status = ERROR_SUCCESS;
             break;
         }
@@ -481,7 +524,10 @@ DnsIntCacheAddEntry(
     _In_ PDNS_RECORDW Record,
     _In_ BOOL bHostsFileEntry)
 {
-    PRESOLVER_CACHE_ENTRY Entry;
+    PRESOLVER_CACHE_ENTRY Entry, CacheEntry;
+    PLIST_ENTRY Link, NextLink;
+    PDNS_RECORDW Current;
+    DWORD Ttl = CACHE_MAX_TTL;
 
     DPRINT("DnsIntCacheAddEntry(%p %u)\n",
            Record, bHostsFileEntry);
@@ -489,16 +535,46 @@ DnsIntCacheAddEntry(
     DPRINT("Name: %S\n", Record->pName);
     DPRINT("TTL: %lu\n", Record->dwTtl);
 
-    /* Lock the cache */
-    DnsCacheLock();
+    /* The answer is valid as long as all of its records are */
+    for (Current = Record; Current; Current = Current->pNext)
+        Ttl = min(Ttl, Current->dwTtl);
+    if (!bHostsFileEntry && Ttl == 0)
+        return;
 
-    /* Match the Id with all the entries in the List */
     Entry = (PRESOLVER_CACHE_ENTRY)HeapAlloc(GetProcessHeap(), 0, sizeof(*Entry));
     if (!Entry)
         return;
 
     Entry->bHostsFileEntry = bHostsFileEntry;
+    Entry->LifetimeMs = Ttl * 1000;
     Entry->Record = DnsRecordSetCopyEx(Record, DnsCharSetUnicode, DnsCharSetUnicode);
+    if (!Entry->Record)
+    {
+        HeapFree(GetProcessHeap(), 0, Entry);
+        return;
+    }
+
+    /* Lock the cache */
+    DnsCacheLock();
+
+    Entry->AddedTickMs = GetTickCount();
+    if (!bHostsFileEntry)
+    {
+        DnsIntCachePurgeExpired(Entry->AddedTickMs);
+
+        /* Replace the answer that someone else got to the same question */
+        for (Link = DnsCache.RecordList.Flink; Link != &DnsCache.RecordList; Link = NextLink)
+        {
+            NextLink = Link->Flink;
+            CacheEntry = CONTAINING_RECORD(Link, RESOLVER_CACHE_ENTRY, CacheLink);
+            if (!CacheEntry->bHostsFileEntry &&
+                CacheEntry->Record->wType == Record->wType &&
+                _wcsicmp(CacheEntry->Record->pName, Record->pName) == 0)
+            {
+                DnsIntCacheRemoveEntryItem(CacheEntry);
+            }
+        }
+    }
 
     /* Insert it to our List */
     InsertTailList(&DnsCache.RecordList, &Entry->CacheLink);
@@ -517,6 +593,7 @@ DnsIntCacheGetEntries(
 
     /* Lock the cache */
     DnsCacheLock();
+    DnsIntCachePurgeExpired(GetTickCount());
 
     *ppCacheEntries = NULL;
 
@@ -534,14 +611,13 @@ DnsIntCacheGetEntries(
 
         pNewEntry = midl_user_allocate(sizeof(DNS_CACHE_ENTRY));
         if (pNewEntry == NULL)
-        {
-            return ERROR_OUTOFMEMORY;
-        }
+            goto OutOfMemory;
 
         pNewEntry->pszName = midl_user_allocate((wcslen(CacheEntry->Record->pName) + 1) * sizeof(WCHAR));
         if (pNewEntry->pszName == NULL)
         {
-            return ERROR_OUTOFMEMORY;
+            midl_user_free(pNewEntry);
+            goto OutOfMemory;
         }
 
         wcscpy(pNewEntry->pszName, CacheEntry->Record->pName);
@@ -562,4 +638,16 @@ DnsIntCacheGetEntries(
     DnsCacheUnlock();
 
     return ERROR_SUCCESS;
+
+OutOfMemory:
+    DnsCacheUnlock();
+
+    while (*ppCacheEntries)
+    {
+        pNewEntry = *ppCacheEntries;
+        *ppCacheEntries = pNewEntry->pNext;
+        midl_user_free(pNewEntry->pszName);
+        midl_user_free(pNewEntry);
+    }
+    return ERROR_OUTOFMEMORY;
 }

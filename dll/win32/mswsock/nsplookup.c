@@ -529,7 +529,7 @@ NSP_GetHostByNameHeapAllocW(_In_ PWSHANDLEINTERN data,
     //ASSERT(dp->wType == DNS_TYPE_A);
     //ASSERT(dp->wDataLength == sizeof(DNS_A_DATA));
     curr = dp;
-    while ((curr->pNext != NULL) || (curr->wType != DNS_TYPE_A))
+    while ((curr != NULL) && (curr->wType != DNS_TYPE_A))
     {
         if (curr->wType == DNS_TYPE_CNAME)
         {
@@ -538,7 +538,7 @@ NSP_GetHostByNameHeapAllocW(_In_ PWSHANDLEINTERN data,
         curr = curr->pNext;
     }
 
-    if (curr->wType != DNS_TYPE_A)
+    if (curr == NULL)
     {
         result = WSASERVICE_NOT_FOUND;
         goto cleanup;

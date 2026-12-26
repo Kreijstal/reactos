@@ -272,14 +272,21 @@ typedef struct {
   DWORD dwAltitude;
 } DNS_LOC_DATA, *PDNS_LOC_DATA;
 
+/* The names in a record are strings, which RPC has to be told */
+#if defined(__midl) || defined(__WIDL__)
+#define DNS_NAME_STRING [unique][string]
+#else
+#define DNS_NAME_STRING
+#endif
+
 typedef struct {
   LPSTR pNameMailbox;
   LPSTR pNameErrorsMailbox;
 } DNS_MINFO_DATAA, *PDNS_MINFO_DATAA;
 
 typedef struct {
-  LPWSTR pNameMailbox;
-  LPWSTR pNameErrorsMailbox;
+  DNS_NAME_STRING LPWSTR pNameMailbox;
+  DNS_NAME_STRING LPWSTR pNameErrorsMailbox;
 } DNS_MINFO_DATAW, *PDNS_MINFO_DATAW;
 
 typedef struct {
@@ -289,7 +296,7 @@ typedef struct {
 } DNS_MX_DATAA, *PDNS_MX_DATAA;
 
 typedef struct {
-  LPWSTR pNameExchange;
+  DNS_NAME_STRING LPWSTR pNameExchange;
   WORD wPreference;
   WORD Pad;
 } DNS_MX_DATAW, *PDNS_MX_DATAW;
@@ -306,7 +313,7 @@ typedef struct {
 } DNS_NXT_DATAA, *PDNS_NXT_DATAA;
 
 typedef struct {
-  LPWSTR pNameNext;
+  DNS_NAME_STRING LPWSTR pNameNext;
   WORD wNumTypes;
   WORD wTypes[1];
 } DNS_NXT_DATAW, *PDNS_NXT_DATAW;
@@ -316,7 +323,7 @@ typedef struct {
 } DNS_PTR_DATAA, *PDNS_PTR_DATAA;
 
 typedef struct {
-  LPWSTR pNameHost;
+  DNS_NAME_STRING LPWSTR pNameHost;
 } DNS_PTR_DATAW, *PDNS_PTR_DATAW;
 
 typedef struct {
@@ -356,8 +363,8 @@ typedef struct {
 } DNS_SOA_DATAA, *PDNS_SOA_DATAA;
 
 typedef struct {
-  LPWSTR pNamePrimaryServer;
-  LPWSTR pNameAdministrator;
+  DNS_NAME_STRING LPWSTR pNamePrimaryServer;
+  DNS_NAME_STRING LPWSTR pNameAdministrator;
   DWORD dwSerialNo;
   DWORD dwRefresh;
   DWORD dwRetry;
@@ -374,7 +381,7 @@ typedef struct {
 } DNS_SRV_DATAA, *PDNS_SRV_DATAA;
 
 typedef struct {
-  LPWSTR pNameTarget;
+  DNS_NAME_STRING LPWSTR pNameTarget;
   WORD wPriority;
   WORD wWeight;
   WORD wPort;
