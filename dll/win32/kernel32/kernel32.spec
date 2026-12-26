@@ -369,6 +369,7 @@
 @ stdcall -version=0x601+ GetActiveProcessorGroupCount()
 @ stdcall -version=0x600+ GetApplicationRecoveryCallback(ptr ptr ptr ptr ptr)
 @ stdcall -version=0x600+ GetApplicationRestartSettings(ptr ptr ptr ptr)
+@ stdcall -version=0x602+ GetAppContainerNamedObjectPath(ptr ptr long ptr ptr)
 @ stdcall GetAtomNameA(long ptr long)
 @ stdcall GetAtomNameW(long ptr long)
 @ stdcall GetBinaryType(str ptr) GetBinaryTypeA

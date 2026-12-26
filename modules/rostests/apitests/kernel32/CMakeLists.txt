@@ -11,6 +11,7 @@ list(APPEND SOURCE
     CreateProcess.c
     CreateProcessDos.c
     CreateProcessWow64.c
+    AppContainerPath.c
     CdRomMedia.c
     DefaultActCtx.c
     DeviceIoControl.c

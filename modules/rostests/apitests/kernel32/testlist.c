@@ -3,6 +3,7 @@
 #include <apitest.h>
 
 extern void func_ActCtxWithXmlNamespaces(void);
+extern void func_AppContainerPath(void);
 extern void func_CdRomMedia(void);
 extern void func_ConditionVariable(void);
 extern void func_ConsoleCP(void);
@@ -101,6 +102,7 @@ extern void func_XState(void);
 const struct test winetest_testlist[] =
 {
     { "ActCtxWithXmlNamespaces",     func_ActCtxWithXmlNamespaces },
+    { "AppContainerPath",            func_AppContainerPath },
     { "CdRomMedia",                  func_CdRomMedia },
     { "ConditionVariable",           func_ConditionVariable },
     { "ConsoleCP",                   func_ConsoleCP },
