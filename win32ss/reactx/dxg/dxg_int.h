@@ -9,6 +9,10 @@
 #define DDHMG_HANDLE_LIMIT 0x200000
 #define DDHMG_HTOI(DdHandle) ((DWORD_PTR)DdHandle & (DDHMG_HANDLE_LIMIT-1))
 
+/* The upper 11 bits of a handle are the type of the object and a counter */
+#define DDHMG_UNIQUE_INCREMENT 0x10
+#define DDHMG_UNIQUE_MASK 0x7F0
+
 #include <windef.h>
 #include <winerror.h>
 #include <wingdi.h>
@@ -195,7 +199,10 @@ DWORD NTAPI DxDdGetDriverInfo(HANDLE DdHandle, PDD_GETDRIVERINFODATA drvInfoData
 BOOL NTAPI DxDdQueryDirectDrawObject(HANDLE DdHandle, DD_HALINFO* pDdHalInfo, DWORD* pCallBackFlags, LPD3DNTHAL_CALLBACKS pd3dNtHalCallbacks, 
                                      LPD3DNTHAL_GLOBALDRIVERDATA pd3dNtGlobalDriverData, PDD_D3DBUFCALLBACKS pd3dBufCallbacks, LPDDSURFACEDESC pTextureFormats,
                                      DWORD* p8, VIDEOMEMORY* p9, DWORD* pdwNumFourCC, DWORD* pdwFourCC);
-DWORD NTAPI DxDdReenableDirectDrawObject(HANDLE DdHandle, PVOID p2);
+DWORD NTAPI DxDdReenableDirectDrawObject(HANDLE DdHandle, BOOL *pubNewMode);
+DWORD NTAPI DxDdDeleteDirectDrawObject(HANDLE DdHandle);
+DWORD NTAPI DxDdDeleteSurfaceObject(HANDLE hSurface);
+DWORD NTAPI DxDdCloseProcess(HANDLE ProcessId);
 DWORD NTAPI DxDdCanCreateSurface(HANDLE DdHandle, PDD_CANCREATESURFACEDATA SurfaceData);
 DWORD NTAPI DxDdCanCreateD3DBuffer(HANDLE DdHandle, PDD_CANCREATESURFACEDATA SurfaceData);
 DWORD NTAPI DxDdCreateD3DBuffer(HANDLE hDirectDrawLocal, PEDD_SURFACE pDdSurfList, DDSURFACEDESC2 *a3, DD_SURFACE_GLOBAL *pDdSurfGlob, DD_SURFACE_LOCAL *pDdSurfLoc,
@@ -211,6 +218,8 @@ BOOL FASTCALL VerifyObjectOwner(PDD_ENTRY pEntry);
 BOOL FASTCALL DdHmgCreate(VOID);
 BOOL FASTCALL DdHmgDestroy(VOID);
 PVOID FASTCALL DdHmgLock(HANDLE DdHandle, UCHAR ObjectType, BOOLEAN LockOwned);
+VOID FASTCALL DdHmgRemove(HANDLE DdHandle);
+VOID FASTCALL DdFreeObject(PVOID pObject);
 PVOID FASTCALL DdHmgAlloc(ULONG objSize, CHAR objType, BOOLEAN objLock);
 PEDD_SURFACE NTAPI intDdCreateNewSurfaceObject(PEDD_DIRECTDRAW_LOCAL peDdL, HANDLE hDirectDrawLocal, 
                                                PDD_SURFACE_GLOBAL pDdSurfGlob, PDD_SURFACE_LOCAL pDdSurfLoc, PDD_SURFACE_MORE pDdSurfMore);

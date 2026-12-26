@@ -67,6 +67,7 @@ extern void func_LargeFont(void);
 extern void func_LcdBrightness(void);
 extern void func_MaskBlt(void);
 extern void func_MultiDisplayDC(void);
+extern void func_DirectDrawObjects(void);
 extern void func_NtGdiAddFontResource(void);
 extern void func_NtGdiFontProbe(void);
 extern void func_NtGdiProbe(void);
@@ -159,6 +160,7 @@ const struct test winetest_testlist[] =
     { "LcdBrightness", func_LcdBrightness },
     { "MaskBlt", func_MaskBlt },
     { "MultiDisplayDC", func_MultiDisplayDC },
+    { "DirectDrawObjects", func_DirectDrawObjects },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
     { "NtGdiFontProbe", func_NtGdiFontProbe },
     { "NtGdiProbe", func_NtGdiProbe },
