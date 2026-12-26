@@ -5,6 +5,7 @@
 extern void func_ActCtxWithXmlNamespaces(void);
 extern void func_AppContainerPath(void);
 extern void func_CdRomMedia(void);
+extern void func_CommitTwice(void);
 extern void func_ConditionVariable(void);
 extern void func_ConsoleCP(void);
 extern void func_ConsoleFont(void);
@@ -105,6 +106,7 @@ const struct test winetest_testlist[] =
     { "ActCtxWithXmlNamespaces",     func_ActCtxWithXmlNamespaces },
     { "AppContainerPath",            func_AppContainerPath },
     { "CdRomMedia",                  func_CdRomMedia },
+    { "CommitTwice",                 func_CommitTwice },
     { "ConditionVariable",           func_ConditionVariable },
     { "ConsoleCP",                   func_ConsoleCP },
     { "ConsoleFont",                  func_ConsoleFont },
