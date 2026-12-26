@@ -781,6 +781,40 @@ typedef struct
 
 #ifdef __REACTOS__
 
+typedef struct
+{
+    ULONG PagedPoolLimit;
+    ULONG NonPagedPoolLimit;
+    ULONG MinimumWorkingSetSize;
+    ULONG MaximumWorkingSetSize;
+    ULONG PagefileLimit;
+    LARGE_INTEGER TimeLimit;
+    ULONG WorkingSetLimit;
+    ULONG Reserved2;
+    ULONG Reserved3;
+    ULONG Reserved4;
+    ULONG Flags;
+    ULONG CpuRateLimit;
+} QUOTA_LIMITS_EX32;
+
+typedef struct
+{
+    ULONG HandleValue;
+    ULONG HandleCount;
+    ULONG PointerCount;
+    ULONG GrantedAccess;
+    ULONG ObjectTypeIndex;
+    ULONG HandleAttributes;
+    ULONG Reserved;
+} PROCESS_HANDLE_TABLE_ENTRY_INFO32;
+
+typedef struct
+{
+    ULONG NumberOfHandles;
+    ULONG Reserved;
+    PROCESS_HANDLE_TABLE_ENTRY_INFO32 Handles[1];
+} PROCESS_HANDLE_SNAPSHOT_INFORMATION32;
+
 typedef struct _CPTABLEINFO32 
 {
     USHORT CodePage;
