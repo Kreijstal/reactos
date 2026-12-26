@@ -6456,6 +6456,29 @@ MmMakeSegmentDirty(
 }
 
 /*
+ * The volume of the file is gone and does not come back: no later write can
+ * succeed. A page that stayed dirty would never leave the memory, and would
+ * keep the file, the volume and its device with it.
+ */
+static
+BOOLEAN
+MiIsWriteLost(
+    _In_ NTSTATUS Status)
+{
+    switch (Status)
+    {
+        case STATUS_FILE_INVALID:
+        case STATUS_VOLUME_DISMOUNTED:
+        case STATUS_DEVICE_REMOVED:
+        case STATUS_DEVICE_DOES_NOT_EXIST:
+        case STATUS_NO_SUCH_DEVICE:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
+/*
  * Flush a run of up to MM_FLUSH_BATCH_PAGES consecutive dirty pages from a
  * data section in a single multi-page write IRP. Returns the number of pages
  * actually included in the run via *PagesFlushed and the IRP status via
@@ -6594,7 +6617,7 @@ MiFlushDirtySegmentRun(
         Entry = MmGetPageEntrySectionSegment(Segment, &PageOff);
         ASSERT(PFN_FROM_SSE(Entry) == Pages[i]);
 
-        if (!NT_SUCCESS(Status) || Held[i])
+        if ((!NT_SUCCESS(Status) && !MiIsWriteLost(Status)) || Held[i])
             DirtyAgain = TRUE;
         else
             DirtyAgain = IS_DIRTY_SSE(Entry);
@@ -6693,7 +6716,11 @@ MmFlushSegment(
             if (!NT_SUCCESS(RunStatus))
             {
                 Status = RunStatus;
-                break;
+                if (!MiIsWriteLost(RunStatus))
+                    break;
+
+                /* Nothing of the rest gets written either: give it up as well */
+                continue;
             }
 
             if (Iosb)
@@ -6901,7 +6928,7 @@ MmCheckDirtySegment(
             {
                 Iosb->Status = Status;
             }
-            DirtyAgain = TRUE;
+            DirtyAgain = !MiIsWriteLost(Status) || IS_DIRTY_SSE(Entry);
         }
         else
         {

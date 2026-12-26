@@ -2124,7 +2124,8 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
     if (refCount != 0 && (DeviceNode->Flags & DNF_DEVICE_GONE) &&
         !PiDeviceStackHasOpenHandles(DeviceObject))
     {
-        DPRINT1("Leaking device %wZ, refCount = %d\n", &DeviceNode->InstancePath, (INT32)refCount);
+        /* Not a leak: the caller and the file system may only be about to let go */
+        DPRINT("%wZ is still referenced, refCount = %d\n", &DeviceNode->InstancePath, (INT32)refCount);
     }
 }
 

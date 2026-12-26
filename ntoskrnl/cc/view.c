@@ -376,6 +376,37 @@ CcRosDeleteFileCache (
     return STATUS_SUCCESS;
 }
 
+/*
+ * Catches up on the purge that CcUninitializeCacheMap could not do. The lock of
+ * the file keeps out who opens or extends it meanwhile. The caller holds an
+ * open count of the cache map, but no lock.
+ */
+static
+VOID
+CcRosPurgeTruncatedPages(
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap)
+{
+    PFILE_OBJECT FileObject = SharedCacheMap->FileObject;
+    LARGE_INTEGER PurgeStart;
+    BOOLEAN Purge;
+    KIRQL OldIrql;
+
+    FsRtlAcquireFileExclusive(FileObject);
+
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+    Purge = BooleanFlagOn(SharedCacheMap->Flags, SHARED_CACHE_MAP_TRUNCATE_REQUIRED) &&
+            SharedCacheMap->OpenCount == 1;
+    if (Purge)
+        SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_TRUNCATE_REQUIRED;
+    PurgeStart.QuadPart = ROUND_TO_PAGES(SharedCacheMap->FileSize.QuadPart);
+    KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+
+    if (Purge)
+        CcPurgeCacheSection(FileObject->SectionObjectPointer, &PurgeStart, 0, FALSE);
+
+    FsRtlReleaseFile(FileObject);
+}
+
 NTSTATUS
 CcRosFlushDirtyPages (
     ULONG Target,
@@ -630,6 +661,16 @@ CcRosFlushDirtyPages (
          * The refcount is decremented atomically. So this is OK. */
         CcRosVacbDecRefCount(current);
         OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+
+        /* Only the lazy writer may wait for the file: the balancer would wait
+         * for a thread that waits for memory */
+        if (CalledFromLazy && SharedCacheMap->OpenCount == 1 &&
+            (SharedCacheMap->Flags & SHARED_CACHE_MAP_TRUNCATE_REQUIRED))
+        {
+            KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+            CcRosPurgeTruncatedPages(SharedCacheMap);
+            OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+        }
 
         SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_IN_LAZYWRITE;
 
@@ -1617,6 +1658,24 @@ CcRosReleaseFileCache (
     {
         SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
 
+        /* The last user does the purge that failed in CcUninitializeCacheMap,
+         * whose caller has the file locked */
+        if (FileObject->PrivateCacheMap != NULL && SharedCacheMap->OpenCount == 1 &&
+            (SharedCacheMap->Flags & SHARED_CACHE_MAP_TRUNCATE_REQUIRED))
+        {
+            LARGE_INTEGER PurgeStart;
+            BOOLEAN Purged;
+
+            PurgeStart.QuadPart = ROUND_TO_PAGES(SharedCacheMap->FileSize.QuadPart);
+            KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+            Purged = CcPurgeCacheSection(FileObject->SectionObjectPointer, &PurgeStart, 0, FALSE);
+            OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+
+            /* If the lazy writer came in between, it still has to do it */
+            if (Purged)
+                SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_TRUNCATE_REQUIRED;
+        }
+
         /* Closing the handle, so kill the private cache map
          * Before you event try to remove it from FO, always
          * lock the master lock, to be sure not to race
@@ -1778,6 +1837,9 @@ CcRosInitializeFileCache (
 
         FileObject->PrivateCacheMap = PrivateMap;
         SharedCacheMap->OpenCount++;
+
+        /* The file is in use again, its pages stay */
+        SharedCacheMap->Flags &= ~SHARED_CACHE_MAP_TRUNCATE_REQUIRED;
     }
 
     KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);

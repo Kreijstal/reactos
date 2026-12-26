@@ -361,7 +361,16 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             (FileObject->PrivateCacheMap != NULL ||
              FileObject->SectionObjectPointer->SharedCacheMap != NULL))
         {
-            CcUninitializeCacheMap(FileObject, DeletePending ? &Fcb->RFCB.FileSize : NULL, NULL);
+            PLARGE_INTEGER TruncateSize = NULL;
+            LARGE_INTEGER Zero = {{0}};
+
+            /* What the cache still has for a device that is gone can not be
+             * written any more, and would keep the volume and the device */
+            if (DeletePending)
+                TruncateSize = &Fcb->RFCB.FileSize;
+            else if (DeviceExt->Flags & VCB_DEVICE_REMOVED)
+                TruncateSize = &Zero;
+            CcUninitializeCacheMap(FileObject, TruncateSize, NULL);
         }
 
         /* Only once the cache map is gone. Freeing the record while a section still refers to

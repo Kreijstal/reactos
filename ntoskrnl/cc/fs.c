@@ -423,6 +423,8 @@ CcUninitializeCacheMap (
     if (TruncateSize != NULL &&
         FileObject->SectionObjectPointer->SharedCacheMap != NULL)
     {
+        LARGE_INTEGER PurgeStart;
+
         SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
         KeAcquireSpinLock(&SharedCacheMap->CacheMapLock, &OldIrql);
         if (SharedCacheMap->FileSize.QuadPart > TruncateSize->QuadPart)
@@ -430,10 +432,22 @@ CcUninitializeCacheMap (
             SharedCacheMap->FileSize = *TruncateSize;
         }
         KeReleaseSpinLock(&SharedCacheMap->CacheMapLock, OldIrql);
-        CcPurgeCacheSection(FileObject->SectionObjectPointer,
-                            TruncateSize,
-                            0,
-                            FALSE);
+
+        /* The page with the end of the file stays */
+        PurgeStart.QuadPart = ROUND_TO_PAGES(TruncateSize->QuadPart);
+        if (!CcPurgeCacheSection(FileObject->SectionObjectPointer,
+                                 &PurgeStart,
+                                 0,
+                                 FALSE))
+        {
+            /* Somebody uses the pages, most likely the lazy writer. As on
+             * Windows, they go with the last user of the cache map. */
+            OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
+            SharedCacheMap = FileObject->SectionObjectPointer->SharedCacheMap;
+            if (SharedCacheMap != NULL)
+                SharedCacheMap->Flags |= SHARED_CACHE_MAP_TRUNCATE_REQUIRED;
+            KeReleaseQueuedSpinLock(LockQueueMasterLock, OldIrql);
+        }
     }
 
     Status = CcRosReleaseFileCache(FileObject);

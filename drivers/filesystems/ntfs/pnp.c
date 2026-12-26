@@ -86,6 +86,7 @@ static
 VOID
 NtfsMarkDeviceRemoved(PNTFS_VCB Vcb)
 {
+    LARGE_INTEGER Zero = {{0}};
     PFILE_OBJECT Stream;
     PNTFS_FCB Fcb;
     KIRQL OldIrql;
@@ -120,7 +121,9 @@ NtfsMarkDeviceRemoved(PNTFS_VCB Vcb)
     {
         Fcb = Stream->FsContext;
         CcPurgeCacheSection(Stream->SectionObjectPointer, NULL, 0, FALSE);
-        CcUninitializeCacheMap(Stream, NULL, NULL);
+        /* The purge fails while the lazy writer is busy with the stream. With a
+         * truncate size, the last user of the cache map makes up for it. */
+        CcUninitializeCacheMap(Stream, &Zero, NULL);
         Vcb->StreamFileObject = NULL;
         Fcb->FileObject = NULL;
         ObDereferenceObject(Stream);

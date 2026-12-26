@@ -568,6 +568,7 @@ NtfsReleaseFCB(PNTFS_VCB Vcb,
      * run synchronously inside CcUninitializeCacheMap and free the FCB. */
     if (Fcb->RefCount == 1 && Fcb->FileObject != NULL)
     {
+        LARGE_INTEGER Zero = {{0}};
         NTSTATUS Status;
 
         CacheFile = Fcb->FileObject;
@@ -593,7 +594,9 @@ NtfsReleaseFCB(PNTFS_VCB Vcb,
         Fcb->FileObject = NULL;
         Fcb->Flags &= ~FCB_CACHE_INITIALIZED;
         KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
-        CcUninitializeCacheMap(CacheFile, NULL, NULL);
+        /* A purge that failed above, as the lazy writer was busy with the file,
+         * is made up for by the last user of the cache map */
+        CcUninitializeCacheMap(CacheFile, (Vcb->Flags & VCB_DEVICE_REMOVED) ? &Zero : NULL, NULL);
         return;
     }
 
