@@ -37,6 +37,7 @@ typedef struct NEIGHBOR_CACHE_ENTRY {
     PVOID LinkAddress;                  /* Pointer to link address */
     IP_ADDRESS Address;                 /* IP address of neighbor */
     LIST_ENTRY PacketQueue;             /* Packet queue */
+    UINT WaitingPackets;                /* Packets queued since the address is unknown */
 } NEIGHBOR_CACHE_ENTRY, *PNEIGHBOR_CACHE_ENTRY;
 
 /* NCE states */
@@ -46,6 +47,10 @@ typedef struct NEIGHBOR_CACHE_ENTRY {
 
 /* Timeout for incomplete NCE ARP requests */
 #define ARP_INCOMPLETE_TIMEOUT 3
+
+/* Number of packets that may wait for the address of a neighbor: more than the
+ * fragments of the largest datagram on Ethernet */
+#define NB_MAX_WAITING_PACKETS 128
 
 /* Number of seconds between ARP transmissions */
 #define ARP_RATE 900
@@ -115,7 +120,8 @@ BOOLEAN NBQueuePacket(
     PNEIGHBOR_CACHE_ENTRY NCE,
     PNDIS_PACKET NdisPacket,
     PNEIGHBOR_PACKET_COMPLETE PacketComplete,
-    PVOID PacketContext);
+    PVOID PacketContext,
+    PBOOLEAN Waiting);
 
 VOID NBRemoveNeighbor(
     PNEIGHBOR_CACHE_ENTRY NCE);

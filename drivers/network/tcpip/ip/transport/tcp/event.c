@@ -299,6 +299,11 @@ TCPFinEventHandler(void *arg, const err_t err)
    if (err == ERR_RST)
        FlushConnectQueue(Connection, STATUS_CONNECTION_REFUSED);
 
+   /* Only the timers of lwIP abort a connection that still has its error
+    * handler: nobody answered the connect */
+   if (err == ERR_ABRT)
+       FlushConnectQueue(Connection, STATUS_IO_TIMEOUT);
+
    /* Complete all outstanding requests now */
    FlushAllQueues(Connection, Status);
 

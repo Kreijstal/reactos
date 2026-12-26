@@ -125,6 +125,8 @@ VOID NBFlushPacketQueue( PNEIGHBOR_CACHE_ENTRY NCE,
 
     while( !IsListEmpty(&NCE->PacketQueue) ) {
         PacketEntry = RemoveHeadList(&NCE->PacketQueue);
+        if (NCE->WaitingPackets > 0)
+            NCE->WaitingPackets--;
 	Packet = CONTAINING_RECORD
 	    ( PacketEntry, NEIGHBOR_PACKET, Next );
 
@@ -428,6 +430,7 @@ PNEIGHBOR_CACHE_ENTRY NBAddNeighbor(
   NCE->EventTimer = EventTimer;
   NCE->EventCount = 0;
   InitializeListHead( &NCE->PacketQueue );
+  NCE->WaitingPackets = 0;
 
   TI_DbgPrint(MID_TRACE,("NCE: %x\n", NCE));
 
@@ -486,6 +489,8 @@ VOID NBUpdateNeighbor(
     RtlCopyMemory(NCE->LinkAddress, LinkAddress, NCE->LinkAddressLength);
     NCE->State = State;
     NCE->EventCount = 0;
+    if (!(State & NUD_INCOMPLETE))
+        NCE->WaitingPackets = 0;
 
     TcpipReleaseSpinLock(&NeighborCache[HashValue].Lock, OldIrql);
 
@@ -639,12 +644,15 @@ BOOLEAN NBQueuePacket(
   PNEIGHBOR_CACHE_ENTRY NCE,
   PNDIS_PACKET NdisPacket,
   PNEIGHBOR_PACKET_COMPLETE PacketComplete,
-  PVOID PacketContext)
+  PVOID PacketContext,
+  PBOOLEAN Waiting)
 /*
  * FUNCTION: Queues a packet on an NCE for later transmission
  * ARGUMENTS:
  *   NCE        = Pointer to NCE to queue packet on
  *   NdisPacket = Pointer to NDIS packet to queue
+ *   Waiting    = Set if the packet has to wait for the address of the neighbor,
+ *                which can take seconds
  * RETURNS:
  *   TRUE if the packet was successfully queued, FALSE if not
  * NOTES:
@@ -652,7 +660,7 @@ BOOLEAN NBQueuePacket(
  */
 {
   KIRQL OldIrql;
-  PNEIGHBOR_PACKET Packet;
+  PNEIGHBOR_PACKET Packet, Oldest = NULL;
   UINT HashValue;
 
   TI_DbgPrint
@@ -664,8 +672,6 @@ BOOLEAN NBQueuePacket(
   Packet = ExAllocatePoolWithTag( NonPagedPool, sizeof(NEIGHBOR_PACKET),
                                   NEIGHBOR_PACKET_TAG );
   if( !Packet ) return FALSE;
-
-  /* FIXME: Should we limit the number of queued packets? */
 
   HashValue  = *(PULONG)(&NCE->Address.Address);
   HashValue ^= HashValue >> 16;
@@ -689,9 +695,23 @@ BOOLEAN NBQueuePacket(
   Packet->Packet = NdisPacket;
   InsertTailList( &NCE->PacketQueue, &Packet->Next );
 
+  *Waiting = (NCE->State & NUD_INCOMPLETE) != 0;
+  if (*Waiting && ++NCE->WaitingPackets > NB_MAX_WAITING_PACKETS)
+  {
+      /* Nobody waits for these: the oldest one makes room */
+      Oldest = CONTAINING_RECORD(RemoveHeadList(&NCE->PacketQueue), NEIGHBOR_PACKET, Next);
+      NCE->WaitingPackets--;
+  }
+
   TcpipReleaseSpinLock(&NeighborCache[HashValue].Lock, OldIrql);
 
-  if( !(NCE->State & NUD_INCOMPLETE) ) {
+  if (Oldest)
+  {
+      Oldest->Complete(Oldest->Context, Oldest->Packet, NDIS_STATUS_RESOURCES);
+      ExFreePoolWithTag(Oldest, NEIGHBOR_PACKET_TAG);
+  }
+
+  if( !*Waiting ) {
       DPRINT("TCPIP-NB:   NCE complete, calling NBSendPackets now\n");
       NBSendPackets( NCE );
   } else {
