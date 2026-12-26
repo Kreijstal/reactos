@@ -779,15 +779,27 @@ MiBalancerThread(PVOID Unused)
                  * all others, so without a pause none of them could end that:
                  * a shutdown waited forever for a worker thread of the same
                  * processor. While it is not urgent, leave them as much time
-                 * as the pass took. */
-                if (MmAvailablePages <= AvailableAtStart &&
-                    MmAvailablePages >= MmPagerHardReserve)
+                 * as the pass took, but look every 10 ms whether it has become
+                 * urgent: a pass that waits for a slow disk takes seconds, and
+                 * a copy uses up what is left in less. Twice the hard reserve
+                 * is where MmThrottleForPager stops the first ones. */
+                if (MmAvailablePages <= AvailableAtStart)
                 {
-                    LARGE_INTEGER Delay;
+                    ULONGLONG PassTime = KeQueryInterruptTime() - PassStart;
+                    ULONGLONG PauseStart = KeQueryInterruptTime();
 
-                    Delay.QuadPart = KeQueryInterruptTime() - PassStart;
-                    Delay.QuadPart = -max(Delay.QuadPart, 10 * 1000 * 10); /* 10ms */
-                    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                    while (MmAvailablePages >= MmPagerHardReserve)
+                    {
+                        LARGE_INTEGER Delay;
+
+                        Delay.QuadPart = -10 * 1000 * 10; /* 10ms */
+                        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                        if ((MmAvailablePages < 2 * MmPagerHardReserve) ||
+                            (KeQueryInterruptTime() - PauseStart >= PassTime))
+                        {
+                            break;
+                        }
+                    }
                 }
 
                 /* No pages left to swap! */
