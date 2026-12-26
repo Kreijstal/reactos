@@ -18,6 +18,7 @@ list(APPEND SOURCE
     SetupDiSetClassInstallParams.c
     SetupInstallServicesFromInfSectionEx.c
     ServiceStartDelete.c
+    StartedDeviceService.c
     StorageControllers.c
     SwDevice.c
     UsbControllerRestart.c

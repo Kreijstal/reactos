@@ -20,6 +20,7 @@ extern void func_SetupDiInstallDevice(void);
 extern void func_SetupDiSetClassInstallParams(void);
 extern void func_SetupInstallServicesFromInfSectionEx(void);
 extern void func_ServiceStartDelete(void);
+extern void func_StartedDeviceService(void);
 extern void func_StorageControllers(void);
 extern void func_SwDevice(void);
 extern void func_UsbControllerRestart(void);
@@ -44,6 +45,7 @@ const struct test winetest_testlist[] =
     { "SetupDiSetClassInstallParams", func_SetupDiSetClassInstallParams },
     { "SetupInstallServicesFromInfSectionEx", func_SetupInstallServicesFromInfSectionEx },
     { "ServiceStartDelete", func_ServiceStartDelete },
+    { "StartedDeviceService", func_StartedDeviceService },
     { "StorageControllers", func_StorageControllers },
     { "SwDevice", func_SwDevice },
     { "UsbControllerRestart", func_UsbControllerRestart },
