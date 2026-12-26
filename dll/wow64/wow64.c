@@ -452,6 +452,21 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
     return wow64_params;
 }
 
+/* The checks a query or set information call makes on its buffer, in their order */
+static
+NTSTATUS
+Wow64CheckBuffer(PVOID Information,
+                 ULONG Length,
+                 ULONG ExpectedLength,
+                 ULONG Alignment)
+{
+    if (Length != ExpectedLength)
+        return STATUS_INFO_LENGTH_MISMATCH;
+    if ((ULONG_PTR)Information & (Alignment - 1))
+        return STATUS_DATATYPE_MISALIGNMENT;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
 {
     HANDLE handle = get_handle( &args );
@@ -462,10 +477,13 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
 
     NTSTATUS status;
 
+    /* As natively, a fixed-size class checks the length first, then the
+       alignment, and says nothing about the length it wants */
     switch (class)
     {
     case ProcessBasicInformation:  /* PROCESS_BASIC_INFORMATION */
-        if (len == sizeof(PROCESS_BASIC_INFORMATION32))
+        status = Wow64CheckBuffer( ptr, len, sizeof(PROCESS_BASIC_INFORMATION32), sizeof(ULONG) );
+        if (!status)
         {
             PROCESS_BASIC_INFORMATION info;
             PROCESS_BASIC_INFORMATION32 *info32 = ptr;
@@ -483,10 +501,8 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
                 info32->InheritedFromUniqueProcessId = info.InheritedFromUniqueProcessId;
                 if (retlen) *retlen = sizeof(*info32);
             }
-            return status;
         }
-        if (retlen) *retlen = sizeof(PROCESS_BASIC_INFORMATION32);
-        return STATUS_INFO_LENGTH_MISMATCH;
+        return status;
 
     case ProcessIoCounters:  /* IO_COUNTERS */
     case ProcessTimes:  /* KERNEL_USER_TIMES */
@@ -501,12 +517,47 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
 #ifdef __REACTOS__
     case ProcessDeviceMap:
     case ProcessBreakOnTermination:
+    case ProcessPriorityBoost:  /* ULONG */
+    case ProcessWx86Information:  /* ULONG */
+    case ProcessLUIDDeviceMapsEnabled:  /* ULONG */
+    case ProcessIoPriority:  /* IO_PRIORITY_HINT */
+    case ProcessPagePriority:  /* PAGE_PRIORITY_INFORMATION */
+    case ProcessAffinityUpdateMode:  /* ULONG */
+    case ProcessMemoryAllocationMode:  /* ULONG */
+    case ProcessMitigationPolicy:  /* PROCESS_MITIGATION_POLICY_INFORMATION */
+    case ProcessHandleTable:  /* ULONGs */
+    case ProcessPowerThrottlingState:  /* PROCESS_POWER_THROTTLING_STATE */
+    case ProcessLdtInformation:  /* PROCESS_LDT_INFORMATION */
 #endif
-        /* FIXME: check buffer alignment */
         return NtQueryInformationProcess( handle, class, ptr, len, retlen );
 
     case ProcessQuotaLimits:  /* QUOTA_LIMITS */
-        if (len == sizeof(QUOTA_LIMITS32))
+        if (len == sizeof(QUOTA_LIMITS_EX32))
+        {
+            QUOTA_LIMITS_EX info;
+            QUOTA_LIMITS_EX32 *info32 = ptr;
+
+            status = Wow64CheckBuffer( ptr, len, len, sizeof(ULONG) );
+            if (!status && !(status = NtQueryInformationProcess( handle, class, &info, sizeof(info), NULL )))
+            {
+                info32->PagedPoolLimit        = info.PagedPoolLimit;
+                info32->NonPagedPoolLimit     = info.NonPagedPoolLimit;
+                info32->MinimumWorkingSetSize = info.MinimumWorkingSetSize;
+                info32->MaximumWorkingSetSize = info.MaximumWorkingSetSize;
+                info32->PagefileLimit         = info.PagefileLimit;
+                info32->TimeLimit             = info.TimeLimit;
+                info32->WorkingSetLimit       = 0;
+                info32->Reserved2             = 0;
+                info32->Reserved3             = 0;
+                info32->Reserved4             = 0;
+                info32->Flags                 = info.Flags;
+                info32->CpuRateLimit          = info.CpuRateLimit.RateData;
+                if (retlen) *retlen = len;
+            }
+            return status;
+        }
+        status = Wow64CheckBuffer( ptr, len, sizeof(QUOTA_LIMITS32), sizeof(ULONG) );
+        if (!status)
         {
             QUOTA_LIMITS info;
             QUOTA_LIMITS32 *info32 = ptr;
@@ -521,10 +572,8 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
                 info32->TimeLimit             = info.TimeLimit;
                 if (retlen) *retlen = len;
             }
-            return status;
         }
-        if (retlen) *retlen = sizeof(QUOTA_LIMITS32);
-        return STATUS_INFO_LENGTH_MISMATCH;
+        return status;
 
     case ProcessVmCounters:  /* VM_COUNTERS_EX */
         if (len == sizeof(VM_COUNTERS32) || len == sizeof(VM_COUNTERS_EX32))
@@ -532,21 +581,22 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
             VM_COUNTERS_EX info;
             VM_COUNTERS_EX32 *info32 = ptr;
 
-            if (!(status = NtQueryInformationProcess( handle, class, &info, sizeof(info), NULL )))
+            status = Wow64CheckBuffer( ptr, len, len, sizeof(ULONG) );
+            if (!status && !(status = NtQueryInformationProcess( handle, class, &info, sizeof(info), NULL )))
             {
                 put_vm_counters( info32, &info, len );
                 if (retlen) *retlen = len;
             }
             return status;
         }
-        if (retlen) *retlen = sizeof(VM_COUNTERS32);
         return STATUS_INFO_LENGTH_MISMATCH;
 
     case ProcessDebugPort:  /* ULONG_PTR */
     case ProcessAffinityMask:  /* ULONG_PTR */
     case ProcessWow64Information:  /* ULONG_PTR */
     case ProcessDebugObjectHandle:  /* HANDLE */
-        if (len == sizeof(ULONG))
+        status = Wow64CheckBuffer( ptr, len, sizeof(ULONG), sizeof(ULONG) );
+        if (!status)
         {
             ULONG_PTR data;
 
@@ -560,16 +610,20 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
                 *(ULONG *)ptr = 0;
                 if (retlen) *retlen = sizeof(ULONG);
             }
-            return status;
         }
-        return STATUS_INFO_LENGTH_MISMATCH;
+        return status;
 
     case ProcessImageFileName:
     case ProcessImageFileNameWin32:  /* UNICODE_STRING + string */
         {
-            ULONG retsize, size = len + sizeof(UNICODE_STRING) - sizeof(UNICODE_STRING32);
+            ULONG retsize = 0, size = len + sizeof(UNICODE_STRING) - sizeof(UNICODE_STRING32);
             UNICODE_STRING *str = Wow64AllocateTemp( size );
             UNICODE_STRING32 *str32 = ptr;
+
+            if (!str)
+                return STATUS_NO_MEMORY;
+            if ((ULONG_PTR)ptr & (sizeof(ULONG) - 1))
+                return STATUS_DATATYPE_MISALIGNMENT;
 
             if (!(status = NtQueryInformationProcess( handle, class, str, size, &retsize )))
             {
@@ -578,12 +632,13 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
                 str32->Buffer = PtrToUlong( str32 + 1 );
                 memcpy( str32 + 1, str->Buffer, str->MaximumLength );
             }
-            if (retlen) *retlen = retsize + sizeof(UNICODE_STRING32) - sizeof(UNICODE_STRING);
+            if (retlen && retsize) *retlen = retsize + sizeof(UNICODE_STRING32) - sizeof(UNICODE_STRING);
             return status;
         }
 
     case ProcessImageInformation:  /* SECTION_IMAGE_INFORMATION */
-        if (len == sizeof(SECTION_IMAGE_INFORMATION32))
+        status = Wow64CheckBuffer( ptr, len, sizeof(SECTION_IMAGE_INFORMATION32), sizeof(ULONG) );
+        if (!status)
         {
             SECTION_IMAGE_INFORMATION info;
             SECTION_IMAGE_INFORMATION32 *info32 = ptr;
@@ -593,11 +648,51 @@ NTSTATUS WINAPI wow64_NtQueryInformationProcess( UINT *args )
                 put_section_image_info( info32, &info );
                 if (retlen) *retlen = sizeof(*info32);
             }
+        }
+        return status;
+
+#ifdef __REACTOS__
+    case ProcessHandleInformation:  /* PROCESS_HANDLE_SNAPSHOT_INFORMATION */
+        {
+            const ULONG header = FIELD_OFFSET( PROCESS_HANDLE_SNAPSHOT_INFORMATION, Handles );
+            const ULONG header32 = FIELD_OFFSET( PROCESS_HANDLE_SNAPSHOT_INFORMATION32, Handles );
+            PROCESS_HANDLE_SNAPSHOT_INFORMATION *info;
+            PROCESS_HANDLE_SNAPSHOT_INFORMATION32 *info32 = ptr;
+            ULONG i, count = 0, size = 0, retsize = 0;
+
+            if ((ULONG_PTR)ptr & (sizeof(ULONG) - 1))
+                return STATUS_DATATYPE_MISALIGNMENT;
+
+            /* As many handles as the 32-bit buffer has room for. A process
+               cannot have more than 2^24. */
+            if (len >= header32)
+            {
+                count = min( (len - header32) / sizeof(info32->Handles[0]), 1 << 24 );
+                size = header + count * sizeof(info->Handles[0]);
+            }
+            if (!(info = Wow64AllocateTemp( max( size, header ))))
+                return STATUS_NO_MEMORY;
+
+            if (!(status = NtQueryInformationProcess( handle, class, info, size, &retsize )))
+            {
+                info32->NumberOfHandles = info->NumberOfHandles;
+                info32->Reserved = 0;
+                for (i = 0; i < info->NumberOfHandles; i++)
+                {
+                    info32->Handles[i].HandleValue = HandleToULong( info->Handles[i].HandleValue );
+                    info32->Handles[i].HandleCount = info->Handles[i].HandleCount;
+                    info32->Handles[i].PointerCount = info->Handles[i].PointerCount;
+                    info32->Handles[i].GrantedAccess = info->Handles[i].GrantedAccess;
+                    info32->Handles[i].ObjectTypeIndex = info->Handles[i].ObjectTypeIndex;
+                    info32->Handles[i].HandleAttributes = info->Handles[i].HandleAttributes;
+                    info32->Handles[i].Reserved = info->Handles[i].Reserved;
+                }
+            }
+            if (retlen && retsize >= header)
+                *retlen = header32 + (retsize - header) / sizeof(info->Handles[0]) * sizeof(info32->Handles[0]);
             return status;
         }
-        if (retlen) *retlen = sizeof(SECTION_IMAGE_INFORMATION32);
-        return STATUS_INFO_LENGTH_MISMATCH;
-#ifndef __REACTOS__
+#else
     case ProcessWineLdtCopy:
         return STATUS_NOT_IMPLEMENTED;
 #endif
@@ -1407,21 +1502,6 @@ wow64_NtSetContextThread(UINT *pArgs)
 
 #endif
 
-/* The checks a set information call makes on its buffer, in their order */
-static
-NTSTATUS
-Wow64CheckSetBuffer(PVOID Information,
-                    ULONG Length,
-                    ULONG ExpectedLength,
-                    ULONG Alignment)
-{
-    if (Length != ExpectedLength)
-        return STATUS_INFO_LENGTH_MISMATCH;
-    if ((ULONG_PTR)Information & (Alignment - 1))
-        return STATUS_DATATYPE_MISALIGNMENT;
-    return STATUS_SUCCESS;
-}
-
 /**********************************************************************
  * NtSetInformationProcess
  *
@@ -1464,6 +1544,8 @@ wow64_NtSetInformationProcess(UINT* pArgs)
         case ProcessIoPortHandlers:  /* kernel mode only */
         case ProcessWorkingSetWatch:  /* PROCESS_WS_WATCH_INFORMATION */
         case ProcessHandleTracing:  /* PROCESS_HANDLE_TRACING_ENABLE(_EX) */
+        case ProcessMitigationPolicy:  /* PROCESS_MITIGATION_POLICY_INFORMATION */
+        case ProcessPowerThrottlingState:  /* PROCESS_POWER_THROTTLING_STATE */
             return NtSetInformationProcess(Handle, Class, Information, Length);
 
         /*
@@ -1476,7 +1558,7 @@ wow64_NtSetInformationProcess(UINT* pArgs)
         {
             KAFFINITY Affinity;
 
-            Status = Wow64CheckSetBuffer(Information, Length, sizeof(ULONG), sizeof(ULONG));
+            Status = Wow64CheckBuffer(Information, Length, sizeof(ULONG), sizeof(ULONG));
             if (!NT_SUCCESS(Status))
                 return Status;
             Affinity = *(PULONG)Information;
@@ -1488,7 +1570,7 @@ wow64_NtSetInformationProcess(UINT* pArgs)
         {
             HANDLE Value;
 
-            Status = Wow64CheckSetBuffer(Information, Length, sizeof(ULONG), sizeof(ULONG));
+            Status = Wow64CheckBuffer(Information, Length, sizeof(ULONG), sizeof(ULONG));
             if (!NT_SUCCESS(Status))
                 return Status;
             Value = UlongToHandle(*(PULONG)Information);
@@ -1499,7 +1581,7 @@ wow64_NtSetInformationProcess(UINT* pArgs)
         {
             PROCESS_ACCESS_TOKEN Token;
 
-            Status = Wow64CheckSetBuffer(Information, Length, 2 * sizeof(ULONG), sizeof(ULONG));
+            Status = Wow64CheckBuffer(Information, Length, 2 * sizeof(ULONG), sizeof(ULONG));
             if (!NT_SUCCESS(Status))
                 return Status;
             Token.Token = UlongToHandle(((PULONG)Information)[0]);
@@ -1512,7 +1594,7 @@ wow64_NtSetInformationProcess(UINT* pArgs)
             QUOTA_LIMITS32 *Limits32 = Information;
             QUOTA_LIMITS Limits;
 
-            Status = Wow64CheckSetBuffer(Information, Length, sizeof(*Limits32), sizeof(ULONG));
+            Status = Wow64CheckBuffer(Information, Length, sizeof(*Limits32), sizeof(ULONG));
             if (!NT_SUCCESS(Status))
                 return Status;
             RtlZeroMemory(&Limits, sizeof(Limits));

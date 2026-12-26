@@ -1032,6 +1032,65 @@ Test_ProcessDeviceMap(void)
     }
 }
 
+/* All handles of the process, in the layout of the caller */
+static
+void
+Test_ProcessHandleInformation(void)
+{
+    PROCESS_HANDLE_SNAPSHOT_INFORMATION *Snapshot;
+    ULONG Size = 0x10000, Length = 0, Found = 0;
+    HANDLE Event, Copy = NULL;
+    NTSTATUS Status;
+    ULONG_PTR i;
+
+    if (GetNTVersion() < _WIN32_WINNT_WIN8)
+    {
+        skip("ProcessHandleInformation is new in Windows 8\n");
+        return;
+    }
+
+    Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    DuplicateHandle(GetCurrentProcess(), Event, GetCurrentProcess(), &Copy, SYNCHRONIZE, FALSE, 0);
+    Snapshot = malloc(Size);
+    if (!Event || !Copy || !Snapshot)
+    {
+        skip("No event or no memory\n");
+        goto Exit;
+    }
+
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessHandleInformation, Snapshot, Size, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        goto Exit;
+
+    ok(Snapshot->NumberOfHandles != 0 &&
+       FIELD_OFFSET(PROCESS_HANDLE_SNAPSHOT_INFORMATION, Handles[Snapshot->NumberOfHandles]) <= Length,
+       "%Iu handles in %lu bytes\n", Snapshot->NumberOfHandles, Length);
+    for (i = 0; i < Snapshot->NumberOfHandles && i < Size / sizeof(Snapshot->Handles[0]) - 1; i++)
+    {
+        if (Snapshot->Handles[i].HandleValue == Event)
+            ok_hex(Snapshot->Handles[i].GrantedAccess, EVENT_ALL_ACCESS);
+        else if (Snapshot->Handles[i].HandleValue == Copy)
+            ok_hex(Snapshot->Handles[i].GrantedAccess, SYNCHRONIZE);
+        else
+            continue;
+        ok(Snapshot->Handles[i].HandleCount == 2, "HandleCount %Iu\n", Snapshot->Handles[i].HandleCount);
+        Found++;
+    }
+    ok_long(Found, 2);
+
+    /* Too small: the length for all of them */
+    Status = NtQueryInformationProcess(NtCurrentProcess(), ProcessHandleInformation,
+                                       Snapshot, sizeof(*Snapshot), &Length);
+    ok_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+    ok(Length > sizeof(*Snapshot), "Length %lu\n", Length);
+
+Exit:
+    free(Snapshot);
+    CloseHandle(Copy);
+    CloseHandle(Event);
+}
+
 START_TEST(NtQueryInformationProcess)
 {
     NTSTATUS Status;
@@ -1058,4 +1117,5 @@ START_TEST(NtQueryInformationProcess)
     Test_ProcQueryAlignmentProbe();
     Test_ProcessCycleTime();
     Test_ProcessDeviceMap();
+    Test_ProcessHandleInformation();
 }

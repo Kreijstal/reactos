@@ -116,7 +116,6 @@ QuerySetProcessValidator(
                 case ProcessTlsInformation:
                 case ProcessCycleTime:
                 case ProcessPagePriority:
-                case ProcessInstrumentationCallback:
                 case ProcessThreadStackAllocation:
                 case ProcessWorkingSetWatchEx:
                 case ProcessImageFileMapping:
@@ -125,6 +124,22 @@ QuerySetProcessValidator(
                 {
                     if (GetNTVersion() < _WIN32_WINNT_VISTA)
                         SpecialStatus = STATUS_INVALID_INFO_CLASS;
+                    break;
+                }
+
+                /* This one can only be set */
+                case ProcessInstrumentationCallback:
+                {
+                    SpecialStatus = STATUS_INVALID_INFO_CLASS;
+                    break;
+                }
+
+                /* All handles of the process do not fit into the small buffer */
+                case ProcessHandleInformation:
+                case ProcessHandleTable:
+                {
+                    if (ExpectedStatus == STATUS_ACCESS_VIOLATION)
+                        SpecialStatus = STATUS_INFO_LENGTH_MISMATCH;
                     break;
                 }
 
@@ -191,6 +206,8 @@ QuerySetProcessValidator(
                 case ProcessIoCounters:
                 case ProcessVmCounters:
                 case ProcessTimes:
+                case ProcessHandleInformation:
+                case ProcessHandleTable:
                 case ProcessDebugPort:
                 case ProcessPooledUsageAndLimits:
                 case ProcessHandleCount:
