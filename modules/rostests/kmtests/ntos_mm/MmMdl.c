@@ -297,6 +297,7 @@ VOID
 TestMmAllocatePagesForMdlLowMemory(VOID)
 {
     const ULONG SmallSize = 1024 * 1024;
+    const ULONG BlockSize = 1024 * 1024;
     NTSTATUS Status;
     SYSTEM_BASIC_INFORMATION BasicInfo;
     PHYSICAL_ADDRESS LowAddress;
@@ -304,8 +305,7 @@ TestMmAllocatePagesForMdlLowMemory(VOID)
     PHYSICAL_ADDRESS SkipBytes;
     PMDL LargeMdl;
     PMDL SmallMdls[8];
-    PVOID Base = NULL;
-    SIZE_T Size, Offset;
+    PVOID *Block, *Blocks = NULL;
     ULONG Target, Before, Low, After, i;
 
     LowAddress.QuadPart = 0;
@@ -323,32 +323,19 @@ TestMmAllocatePagesForMdlLowMemory(VOID)
         return;
     Target = BasicInfo.NumberOfPhysicalPages / 11;
 
-    /* One half goes to an MDL, because the commit limit keeps private memory
-     * from filling all of RAM, and the rest to private memory */
+    /* One half goes to an MDL and the rest to nonpaged pool. Private memory
+     * can't fill RAM: the commit limit counts the pages of the MDL, too. */
     Before = GetAvailablePages();
     LargeMdl = MmAllocatePagesForMdl(LowAddress, HighAddress, SkipBytes, (SIZE_T)(Before / 2) * PAGE_SIZE);
     ok(LargeMdl != NULL, "No large MDL\n");
 
-    Low = GetAvailablePages();
-    Size = (Low > Target) ? (SIZE_T)(Low - Target) * PAGE_SIZE : PAGE_SIZE;
-    Status = ZwAllocateVirtualMemory(NtCurrentProcess(),
-                                     &Base,
-                                     0,
-                                     &Size,
-                                     MEM_RESERVE | MEM_COMMIT,
-                                     PAGE_READWRITE);
-    if (NT_SUCCESS(Status))
+    while (GetAvailablePages() > Target)
     {
-        _SEH2_TRY
-        {
-            for (Offset = 0; Offset < Size; Offset += PAGE_SIZE)
-                *(volatile UCHAR *)((PUCHAR)Base + Offset) = 1;
-        }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            Status = _SEH2_GetExceptionCode();
-        }
-        _SEH2_END;
+        Block = ExAllocatePoolWithTag(NonPagedPool, BlockSize, 'ldMK');
+        if (Block == NULL)
+            break;
+        *Block = Blocks;
+        Blocks = Block;
     }
     Low = GetAvailablePages();
 
@@ -359,10 +346,11 @@ TestMmAllocatePagesForMdlLowMemory(VOID)
     After = GetAvailablePages();
 
     /* Give the memory back before reporting, which needs some itself */
-    if (Base != NULL)
+    while (Blocks != NULL)
     {
-        Size = 0;
-        ZwFreeVirtualMemory(NtCurrentProcess(), &Base, &Size, MEM_RELEASE);
+        Block = Blocks;
+        Blocks = *Block;
+        ExFreePoolWithTag(Block, 'ldMK');
     }
     if (LargeMdl != NULL)
     {
@@ -372,7 +360,10 @@ TestMmAllocatePagesForMdlLowMemory(VOID)
 
     trace("%lu pages of RAM, available: %lu, %lu when low, %lu after the small requests\n",
           BasicInfo.NumberOfPhysicalPages, Before, Low, After);
-    ok_eq_hex(Status, STATUS_SUCCESS);
+#ifdef _WIN64
+    /* The nonpaged pool of a 32-bit system may be too small for this */
+    ok(Low <= Target, "Memory is not low: %lu pages available, wanted %lu\n", Low, Target);
+#endif
     ok(After >= 128, "Only %lu pages left available\n", After);
 
     /* With a paging file, the pager may have made room meanwhile. The requests
