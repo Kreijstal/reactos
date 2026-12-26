@@ -1216,12 +1216,13 @@ LdrShutdownProcess(VOID)
         DPRINT1("\n");
     }
 
-    /* Run the FLS callbacks of this thread before the DLLs are told */
-    LdrpRundownThreadFls();
-
-    /* Set the shutdown variables */
+    /* Set the shutdown variables. The other threads are gone already, so the
+     * callbacks below must not wait for what they owned. */
     LdrpShutdownThreadId = NtCurrentTeb()->RealClientId.UniqueThread;
     LdrpShutdownInProgress = TRUE;
+
+    /* Run the FLS callbacks of this thread before the DLLs are told */
+    LdrpRundownThreadFls();
 
     /* Enter the Loader Lock */
     RtlEnterCriticalSection(&LdrpLoaderLock);

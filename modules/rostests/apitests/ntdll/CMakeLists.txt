@@ -172,6 +172,7 @@ list(APPEND SOURCE
     StackOverflow.c
     SListPopFault.c
     SystemInfo.c
+    WaitOnAddressShutdown.c
     UserModeException.c
     UserStackGuardPage.c
     Timer.c
