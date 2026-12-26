@@ -1826,6 +1826,8 @@ PiIrpSendRemoveCheckVpb(
             if (isMounted)
             {
                 targetDevice = vpbDevObj->Vpb->DeviceObject;
+                /* The file system frees the volume once nobody uses it */
+                ObReferenceObject(targetDevice);
             }
 
             IoReleaseVpbSpinLock(oldIrql);
@@ -1847,7 +1849,10 @@ PiIrpSendRemoveCheckVpb(
     PVOID info;
     IO_STACK_LOCATION stack = {.MajorFunction = IRP_MJ_PNP, .MinorFunction = MinorFunction};
 
-    return IopSynchronousCall(targetDevice, &stack, &info);
+    NTSTATUS status = IopSynchronousCall(targetDevice, &stack, &info);
+    if (targetDevice != DeviceObject)
+        ObDereferenceObject(targetDevice);
+    return status;
 }
 
 /**
