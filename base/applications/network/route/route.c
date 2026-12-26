@@ -551,6 +551,15 @@ ConvertAddCmdLine(
                 return FALSE;
             RowToAdd->dwForwardMetric1 = _wtoi(argv[i]);
         }
+        else if (!_wcsicmp(argv[i], L"if"))
+        {
+            i++;
+            if (i >= argc)
+                return FALSE;
+            RowToAdd->dwForwardIfIndex = wcstoul(argv[i], NULL, 0);
+            if (RowToAdd->dwForwardIfIndex == 0)
+                return FALSE;
+        }
         else
         {
             wcstombs(addr, argv[i], 16);
@@ -669,8 +678,10 @@ AddRoute(
     if (flags & DELETE_FLAG)
         DeleteCustomRoutes();
 
-    /* The interface is the one that the gateway is reached through */
-    Error = GetBestInterface(RowToAdd.dwForwardNextHop, &RowToAdd.dwForwardIfIndex);
+    /* Without "if", the interface is the one that the gateway is reached through */
+    Error = ERROR_SUCCESS;
+    if (RowToAdd.dwForwardIfIndex == 0)
+        Error = GetBestInterface(RowToAdd.dwForwardNextHop, &RowToAdd.dwForwardIfIndex);
     if (Error == ERROR_SUCCESS)
         Error = CreateIpForwardEntry(&RowToAdd);
 

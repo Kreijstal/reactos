@@ -617,7 +617,7 @@ void setup_adapter( PDHCP_ADAPTER Adapter, struct client_lease *new_lease ) {
 
         Adapter->RouterMib.dwForwardDest = 0; /* Default route */
         Adapter->RouterMib.dwForwardMask = 0;
-        Adapter->RouterMib.dwForwardMetric1 = 1;
+        Adapter->RouterMib.dwForwardMetric1 = 0; /* The one of the interface */
         Adapter->RouterMib.dwForwardIfIndex = Adapter->IfMib.dwIndex;
 
         if( Adapter->RouterMib.dwForwardNextHop ) {
@@ -1279,7 +1279,7 @@ state_panic(void *ipp)
             {
                 Adapter->RouterMib.dwForwardDest = 0; /* Default route */
                 Adapter->RouterMib.dwForwardMask = 0;
-                Adapter->RouterMib.dwForwardMetric1 = 1;
+                Adapter->RouterMib.dwForwardMetric1 = 0; /* The one of the interface */
                 Adapter->RouterMib.dwForwardIfIndex = Adapter->IfMib.dwIndex;
 
                 if (Adapter->RouterMib.dwForwardNextHop)

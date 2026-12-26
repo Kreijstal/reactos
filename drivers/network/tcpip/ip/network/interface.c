@@ -289,9 +289,14 @@ PIP_INTERFACE FindOnLinkInterface(PIP_ADDRESS Address)
  *     Address = Pointer to address to check
  * RETURNS:
  *     Pointer to interface if address is on-link, NULL if not
+ * NOTES:
+ *     Of several interfaces this is the one with the longest prefix, and then
+ *     the one with the lowest metric (a cable before Wi-Fi)
  */
 {
     KIRQL OldIrql;
+    PIP_INTERFACE Best = NULL;
+    UINT Length, Metric, BestLength = 0, BestMetric = 0;
     IF_LIST_ITER(CurrentIF);
 
     TI_DbgPrint(DEBUG_ROUTER, ("Called. Address (0x%X)\n", Address));
@@ -303,17 +308,25 @@ PIP_INTERFACE FindOnLinkInterface(PIP_ADDRESS Address)
     TcpipAcquireSpinLock(&InterfaceListLock, &OldIrql);
 
     ForEachInterface(CurrentIF) {
+        Length = AddrCountPrefixBits(&CurrentIF->Netmask);
+        Metric = ProcessAutoMetric(CurrentIF);
         if (IsOnLinkInterface(Address, CurrentIF) &&
+            (Best == NULL ||
+             Length > BestLength ||
+             (Length == BestLength && Metric < BestMetric)) &&
             ExAcquireRundownProtection(&CurrentIF->Rundown))
         {
-            TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
-            return CurrentIF;
+            if (Best != NULL)
+                ReleaseInterface(Best);
+            Best = CurrentIF;
+            BestLength = Length;
+            BestMetric = Metric;
         }
     } EndFor(CurrentIF);
 
     TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
 
-    return NULL;
+    return Best;
 }
 
 VOID GetInterfaceConnectionStatus(PIP_INTERFACE Interface, PULONG Result)

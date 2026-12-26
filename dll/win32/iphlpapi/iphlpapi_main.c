@@ -1500,7 +1500,9 @@ DWORD WINAPI GetBestRoute(DWORD dwDestAddr, DWORD dwSourceAddr, PMIB_IPFORWARDRO
         {
             hostMaskSize = 32;
         }
-        if (hostMaskSize < minMaskSize) {
+        if (hostMaskSize < minMaskSize ||
+            (hostMaskSize == minMaskSize &&
+             table->table[ndx].dwForwardMetric1 < table->table[matchedNdx].dwForwardMetric1)) {
           minMaskSize = hostMaskSize;
           matchedNdx = ndx;
         }
