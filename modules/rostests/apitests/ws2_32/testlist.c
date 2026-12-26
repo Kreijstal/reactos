@@ -20,6 +20,7 @@ extern void func_getaddrinfo(void);
 extern void func_gethostname(void);
 extern void func_GetHostNameW(void);
 extern void func_getnameinfo(void);
+extern void func_getprotobyname(void);
 extern void func_getservbyname(void);
 extern void func_getservbyport(void);
 extern void func_ioctlsocket(void);
@@ -65,6 +66,7 @@ const struct test winetest_testlist[] =
     { "gethostname", func_gethostname },
     { "GetHostNameW", func_GetHostNameW },
     { "getnameinfo", func_getnameinfo },
+    { "getprotobyname", func_getprotobyname },
     { "getservbyname", func_getservbyname },
     { "getservbyport", func_getservbyport },
     { "ioctlsocket", func_ioctlsocket },

@@ -96,7 +96,7 @@ GetProtoOpenNetworkDatabase(PCHAR Name)
     /* Return a handle to the file */
     ret = CreateFile(ExpandedPath,
                       FILE_READ_ACCESS,
-                      0,
+                      FILE_SHARE_READ,
                       NULL,
                       OPEN_EXISTING,
                       FILE_ATTRIBUTE_NORMAL,
