@@ -158,8 +158,11 @@ R_ResolverQuery(
                     DPRINT("DNS query successful!\n");
                     DnsIntCacheAddEntry(*ppResultRecords, FALSE);
                 }
-                else
+                else if (Status == DNS_ERROR_RCODE_NAME_ERROR ||
+                         Status == DNS_INFO_NO_RECORDS)
                 {
+                    /* Only remember what the server said about the name. A
+                     * timeout or a broken server says nothing about it. */
                     DnsIntNegativeCacheInsert(pszName, wType, Status);
                 }
             }

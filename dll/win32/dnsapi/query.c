@@ -649,6 +649,45 @@ CheckForCurrentHostname(CONST CHAR * Name, PFIXED_INFO network_info)
 }
 
 
+/* What the answer to a query says, if it has no records */
+static
+DNS_STATUS
+DnsIntTranslateAnswerStatus(adns_status Status)
+{
+    switch (Status)
+    {
+        case adns_s_nxdomain:
+            return DNS_ERROR_RCODE_NAME_ERROR;
+
+        case adns_s_ok:
+        case adns_s_nodata:
+            return DNS_INFO_NO_RECORDS;
+
+        case adns_s_nomemory:
+            return ERROR_OUTOFMEMORY;
+
+        case adns_s_timeout:
+            return ERROR_TIMEOUT;
+
+        case adns_s_rcodeformaterror:
+            return DNS_ERROR_RCODE_FORMAT_ERROR;
+
+        case adns_s_rcodenotimplemented:
+            return DNS_ERROR_RCODE_NOT_IMPLEMENTED;
+
+        case adns_s_rcoderefused:
+            return DNS_ERROR_RCODE_REFUSED;
+
+        case adns_s_querydomainwrong:
+        case adns_s_querydomaininvalid:
+        case adns_s_querydomaintoolong:
+            return ERROR_INVALID_NAME;
+
+        default:
+            return DNS_ERROR_RCODE_SERVER_FAILURE;
+    }
+}
+
 DNS_STATUS
 WINAPI
 Query_Main(LPCWSTR Name,
@@ -710,12 +749,14 @@ Query_Main(LPCWSTR Name,
         network_info = (PFIXED_INFO)RtlAllocateHeap(RtlGetProcessHeap(), 0, (size_t)network_info_blen);
         if (NULL == network_info)
         {
+            RtlFreeHeap(RtlGetProcessHeap(), 0, AnsiName);
             return ERROR_OUTOFMEMORY;
         }
 
         network_info_result = GetNetworkParams(network_info, &network_info_blen);
         if (network_info_result != ERROR_SUCCESS)
         {
+            RtlFreeHeap(RtlGetProcessHeap(), 0, AnsiName);
             RtlFreeHeap(RtlGetProcessHeap(), 0, network_info);
             return network_info_result;
         }
@@ -788,7 +829,7 @@ Query_Main(LPCWSTR Name,
             /* There are no servers to query so bail out */
             adns_finish(astate);
             RtlFreeHeap(RtlGetProcessHeap(), 0, AnsiName);
-            return ERROR_FILE_NOT_FOUND;
+            return DNS_ERROR_NO_DNS_SERVERS;
         }
 
         /*
@@ -823,7 +864,7 @@ Query_Main(LPCWSTR Name,
                 return DnsIntTranslateAdnsToDNS_STATUS(adns_error);
             }
 
-            if (answer && answer->rrs.addr)
+            if (answer && answer->status == adns_s_ok && answer->rrs.addr)
             {
                 if (CurrentName != AnsiName)
                     RtlFreeHeap(RtlGetProcessHeap(), 0, CurrentName);
@@ -833,6 +874,7 @@ Query_Main(LPCWSTR Name,
 
                 if (NULL == *QueryResultSet)
                 {
+                    free(answer);
                     adns_finish(astate);
                     return ERROR_OUTOFMEMORY;
                 }
@@ -844,6 +886,7 @@ Query_Main(LPCWSTR Name,
                 (*QueryResultSet)->Flags.S.CharSet = DnsCharSetUnicode;
                 (*QueryResultSet)->Data.A.IpAddress = answer->rrs.addr->addr.inet.sin_addr.s_addr;
 
+                free(answer);
                 adns_finish(astate);
 
                 (*QueryResultSet)->pName = (LPSTR)xstrsave(Name);
@@ -853,19 +896,24 @@ Query_Main(LPCWSTR Name,
 
             if (NULL == answer || adns_s_prohibitedcname != answer->status || NULL == answer->cname)
             {
+                DNS_STATUS Status = answer ? DnsIntTranslateAnswerStatus(answer->status)
+                                           : ERROR_OUTOFMEMORY;
+
+                free(answer);
                 adns_finish(astate);
 
                 if (CurrentName != AnsiName)
                     RtlFreeHeap(RtlGetProcessHeap(), 0, CurrentName);
 
                 RtlFreeHeap(RtlGetProcessHeap(), 0, AnsiName);
-                return ERROR_FILE_NOT_FOUND;
+                return Status;
             }
 
             if (CurrentName != AnsiName)
                 RtlFreeHeap(RtlGetProcessHeap(), 0, CurrentName);
 
             CurrentName = (LPSTR)xstrsaveA(answer->cname);
+            free(answer);
 
             if (!CurrentName)
             {
@@ -878,7 +926,7 @@ Query_Main(LPCWSTR Name,
         adns_finish(astate);
         RtlFreeHeap(RtlGetProcessHeap(), 0, AnsiName);
         RtlFreeHeap(RtlGetProcessHeap(), 0, CurrentName);
-        return ERROR_FILE_NOT_FOUND;
+        return DNS_ERROR_RCODE_SERVER_FAILURE;
 
     default:
         return ERROR_OUTOFMEMORY; /* XXX arty: find a better error code. */

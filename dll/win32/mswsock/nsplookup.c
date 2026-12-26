@@ -508,7 +508,21 @@ NSP_GetHostByNameHeapAllocW(_In_ PWSHANDLEINTERN data,
 
     if ((dns_status != 0) || (dp == NULL))
     {
-        result = WSAHOST_NOT_FOUND;
+        switch (dns_status)
+        {
+            case ERROR_TIMEOUT:
+            case DNS_ERROR_RCODE_SERVER_FAILURE:
+                result = WSATRY_AGAIN;
+                break;
+
+            case DNS_INFO_NO_RECORDS:
+                result = WSANO_DATA;
+                break;
+
+            default:
+                result = WSAHOST_NOT_FOUND;
+                break;
+        }
         goto cleanup;
     }
 
