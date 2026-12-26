@@ -1390,12 +1390,19 @@ CmpCompareSubkeys(
             return FALSE;
         }
 
-        /* Go to the next subkey hash */
+        /* Go to the parent key and its hash */
+        CurrentKcb = CurrentKcb->ParentKcb;
         HashStackIndex--;
+        if (CurrentKcb == NULL)
+        {
+            /* The path has more levels than the key */
+            *ParentKcb = NULL;
+            return FALSE;
+        }
     }
 
-    /* All the subkeys match */
-    *ParentKcb = CurrentKcb->ParentKcb;
+    /* All the subkeys match, this is the key that the path starts at */
+    *ParentKcb = CurrentKcb;
     return TRUE;
 }
 

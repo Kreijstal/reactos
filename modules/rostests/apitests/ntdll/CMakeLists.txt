@@ -106,6 +106,7 @@ list(APPEND SOURCE
     NtWriteFile.c
     NtRenameKey.c
     OpenClosedKey.c
+    OpenDeepKey.c
     RegistryLazyFlush.c
     SectionFaultWait.c
     probelib.c
