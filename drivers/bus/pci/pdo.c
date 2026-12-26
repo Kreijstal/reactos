@@ -388,6 +388,33 @@ PdoQueryCapabilities(
     return STATUS_SUCCESS;
 }
 
+/*
+ * Whether a function can stop decoding while its BARs are sized. Host bridges
+ * and legacy bridges have an ordinary header, but the system needs what they
+ * decode at any time. An interrupt that gets lost meanwhile may never come
+ * again: without a read of its register C the RTC sends no other one, and the
+ * clock stops for good.
+ */
+static BOOLEAN
+PciCanDisableDecodes(
+    _In_ ULONG Bus,
+    _In_ ULONG Slot)
+{
+    PCI_COMMON_HEADER Header;
+    ULONG Size;
+
+    Size = HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, &Header, 0,
+                                 FIELD_OFFSET(PCI_COMMON_HEADER, u));
+    if (Size != FIELD_OFFSET(PCI_COMMON_HEADER, u))
+        return FALSE;
+
+    /* The devices behind a bridge would be cut off */
+    if (PCI_CONFIGURATION_TYPE(&Header) != PCI_DEVICE_TYPE)
+        return FALSE;
+
+    return (Header.BaseClass != PCI_CLASS_BRIDGE_DEV);
+}
+
 /* Reads a BAR and what it reads back after all ones were written to it */
 static BOOLEAN
 PciReadBar(
@@ -398,7 +425,6 @@ PciReadBar(
     _Out_ PULONG NewValue)
 {
     USHORT Command = 0, Disabled;
-    UCHAR HeaderType = 0;
     BOOLEAN Success = FALSE;
     ULONG Size;
     ULONG AllOnes;
@@ -413,11 +439,9 @@ PciReadBar(
     /*
      * The register holds no valid address while it is sized, and half of a
      * 64-bit one is sized at a time: the device must not decode what comes out,
-     * as on Windows. A bridge goes on, or the devices behind it would be cut off.
+     * as on Windows. Bridges go on.
      */
-    HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, &HeaderType,
-                          FIELD_OFFSET(PCI_COMMON_CONFIG, HeaderType), sizeof(HeaderType));
-    if ((HeaderType & ~PCI_MULTIFUNCTION) == PCI_DEVICE_TYPE)
+    if (PciCanDisableDecodes(Bus, Slot))
     {
         HalGetBusDataByOffset(PCIConfiguration, Bus, Slot, &Command,
                               FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
