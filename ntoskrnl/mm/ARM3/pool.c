@@ -37,6 +37,13 @@ ULONG MiNonPagedPoolSListMaximum = 4;
 SLIST_HEADER MiPagedPoolSListHead;
 ULONG MiPagedPoolSListMaximum = 8;
 
+/* Free pages of the nonpaged pool expansion, protected by the nonpaged pool lock,
+ * and how many of them the pool keeps for the next allocations */
+PFN_COUNT MiFreeExpansionPoolPages;
+PFN_COUNT MiMaximumFreeExpansionPoolPages;
+#define MI_MIN_FREE_EXPANSION_POOL_PAGES 256
+#define MI_MAX_FREE_EXPANSION_POOL_PAGES 4096
+
 /* PRIVATE FUNCTIONS **********************************************************/
 
 VOID
@@ -101,6 +108,62 @@ MiUnProtectFreeNonPagedPool(IN PVOID VirtualAddress,
 
     /* Return if any pages were unprotected */
     return UnprotectedPages ? TRUE : FALSE;
+}
+
+FORCEINLINE
+BOOLEAN
+MiIsExpansionPoolAddress(
+    _In_ PVOID VirtualAddress)
+{
+    return (VirtualAddress >= MmNonPagedPoolExpansionStart) &&
+           (VirtualAddress < MmNonPagedPoolEnd);
+}
+
+/*
+ * Gives the pages of a nonpaged pool expansion allocation back to the system,
+ * with their addresses and their commitment. The caller holds the nonpaged pool
+ * lock, so that nobody looks at the PTEs as the neighbours of another block, and
+ * this function releases it.
+ */
+static
+VOID
+MiReleaseExpansionPool(
+    _In_ PMMPTE StartPte,
+    _In_ PFN_COUNT NumberOfPages,
+    _In_ KIRQL OldIrql)
+{
+    PMMPTE PointerPte = StartPte;
+    PFN_NUMBER PageFrameIndex;
+    PFN_COUNT i;
+    PMMPFN Pfn1;
+
+    MiAcquirePfnLockAtDpcLevel();
+    for (i = 0; i < NumberOfPages; i++, PointerPte++)
+    {
+        ASSERT(PointerPte->u.Hard.Valid == 1);
+        PageFrameIndex = PFN_FROM_PTE(PointerPte);
+        Pfn1 = MiGetPfnEntry(PageFrameIndex);
+        ASSERT(Pfn1->u2.ShareCount == 1);
+        ASSERT(Pfn1->u3.e1.PrototypePte == 0);
+
+        MI_ERASE_PTE(PointerPte);
+
+        Pfn1->u3.e1.StartOfAllocation = 0;
+        Pfn1->u3.e1.EndOfAllocation = 0;
+        Pfn1->u4.VerifierAllocation = 0;
+        Pfn1->OriginalPte.u.Long = 0;
+
+        /* A page that is still locked for I/O is freed when it is unlocked */
+        MI_SET_PFN_DELETED(Pfn1);
+        MiDecrementShareCount(Pfn1, PageFrameIndex);
+    }
+    MiReleasePfnLockFromDpcLevel();
+    KeReleaseQueuedSpinLock(LockQueueMmNonPagedPoolLock, OldIrql);
+
+    MiReleaseCommitment(NumberOfPages);
+
+    /* This flushes the TLB before the addresses are used again */
+    MiReleaseSystemPtes(StartPte, NumberOfPages, NonPagedPoolExpansion);
 }
 
 FORCEINLINE
@@ -313,6 +376,11 @@ MiInitializeNonPagedPool(VOID)
         MiNonPagedPoolSListMaximum = 0;
         MiPagedPoolSListMaximum = 0;
     }
+
+    /* One page of 512, 8 MB with 4 GB of memory */
+    MiMaximumFreeExpansionPoolPages = (PFN_COUNT)min(max(MmNumberOfPhysicalPages / 512,
+                                                         MI_MIN_FREE_EXPANSION_POOL_PAGES),
+                                                     MI_MAX_FREE_EXPANSION_POOL_PAGES);
 
     //
     // We keep 4 lists of free pages (4 lists help avoid contention)
@@ -763,6 +831,11 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
                 //
                 BaseVa = (PVOID)((ULONG_PTR)FreeEntry +
                                  ((ULONG_PTR)FreeEntry->Size << PAGE_SHIFT));
+                if (MiIsExpansionPoolAddress(BaseVa))
+                {
+                    ASSERT(MiFreeExpansionPoolPages >= SizeInPages);
+                    MiFreeExpansionPoolPages -= SizeInPages;
+                }
 
                 /* Remove the item from the list, depending if pool is protected */
                 if (MmProtectFreedNonPagedPool)
@@ -898,9 +971,9 @@ MiAllocatePoolPages(IN POOL_TYPE PoolType,
         return NULL;
     }
 
-    /* The pages back no commitment any more. They stay in the pool when they
-     * are freed, so the charge does too. It is never refused: the pager needs
-     * pool to write pages out. */
+    /* The pages back no commitment any more, until MiReleaseExpansionPool gives
+     * them back. The charge is never refused: the pager needs pool to write pages
+     * out. */
     MiChargeCommitment(SizeInPages, MiCommitForce);
 
     //
@@ -1111,6 +1184,19 @@ MiFreePoolPages(IN PVOID StartingVa)
     // Acquire the nonpaged pool lock
     //
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMmNonPagedPoolLock);
+
+    if (MiIsExpansionPoolAddress(StartingVa))
+    {
+        /* Keep a few pages for the next allocations. More would be lost to the
+         * rest of the system. Protected pool stays, to catch who still uses it. */
+        if (!MmProtectFreedNonPagedPool &&
+            (MiFreeExpansionPoolPages + NumberOfPages > MiMaximumFreeExpansionPoolPages))
+        {
+            MiReleaseExpansionPool(StartPte, NumberOfPages, OldIrql);
+            return NumberOfPages;
+        }
+        MiFreeExpansionPoolPages += NumberOfPages;
+    }
 
     //
     // Mark the first and last PTEs as not part of an allocation anymore
