@@ -321,7 +321,9 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Inte
  * RETURNS:
  *     Pointer to NCE for router, NULL if none was found
  * NOTES:
- *     If found the NCE is acquired
+ *     If found the NCE is acquired. The route with the longest prefix is taken,
+ *     of several ones the one with the lowest metric. A router that does not
+ *     answer loses against one with the same metric only
  */
 {
     KIRQL OldIrql;
@@ -329,7 +331,8 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Inte
     PLIST_ENTRY NextEntry;
     PFIB_ENTRY Current;
     UCHAR State;
-    UINT Length, BestLength = 0, MaskLength;
+    UINT MaskLength, BestLength = 0, BestMetric = 0;
+    BOOLEAN Answers, BestAnswers = FALSE;
     PNEIGHBOR_CACHE_ENTRY NCE, BestNCE = NULL;
 
     TI_DbgPrint(DEBUG_ROUTER, ("Called. Destination (0x%X)\n", Destination));
@@ -351,20 +354,26 @@ PNEIGHBOR_CACHE_ENTRY RouterGetRoute(PIP_ADDRESS Destination, PIP_INTERFACE Inte
             continue;
         }
 
-	Length = CommonPrefixLength(Destination, &Current->NetworkAddress);
 	MaskLength = AddrCountPrefixBits(&Current->Netmask);
+	Answers = !(State & (NUD_STALE | NUD_INCOMPLETE));
 
-	TI_DbgPrint(DEBUG_ROUTER,("This-Route: %s (Sharing %d bits)\n",
-				  A2S(&NCE->Address), Length));
+	TI_DbgPrint(DEBUG_ROUTER,("This-Route: %s (%d bits, metric %d)\n",
+				  A2S(&NCE->Address), MaskLength, Current->Metric));
 
-	if(Length >= MaskLength && (Length > BestLength || !BestNCE) &&
-           ((!(State & NUD_STALE) && !(State & NUD_INCOMPLETE)) || !BestNCE) &&
+	if(CommonPrefixLength(Destination, &Current->NetworkAddress) >= MaskLength &&
+           (!BestNCE ||
+            MaskLength > BestLength ||
+            (MaskLength == BestLength &&
+             (Current->Metric < BestMetric ||
+              (Current->Metric == BestMetric && Answers && !BestAnswers)))) &&
            NBAcquireNeighbor(NCE)) {
 	    /* This seems to be a better router */
 	    if (BestNCE)
 	        NBReleaseNeighbor(BestNCE);
 	    BestNCE    = NCE;
-	    BestLength = Length;
+	    BestLength = MaskLength;
+	    BestMetric = Current->Metric;
+	    BestAnswers = Answers;
 	    TI_DbgPrint(DEBUG_ROUTER,("Route selected\n"));
 	}
 

@@ -317,7 +317,7 @@ VOID IPAddInterfaceRoute( PIP_INTERFACE IF ) {
 
     AddrWidenAddress( &NetworkAddress, &IF->Unicast, &IF->Netmask );
 
-    if (!RouterAddRoute(&NetworkAddress, &IF->Netmask, NCE, 1)) {
+    if (!RouterAddRoute(&NetworkAddress, &IF->Netmask, NCE, ProcessAutoMetric(IF))) {
 	TI_DbgPrint(MIN_TRACE, ("Could not add route due to insufficient resources.\n"));
     }
     NBReleaseNeighbor(NCE);

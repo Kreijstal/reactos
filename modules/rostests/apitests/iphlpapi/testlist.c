@@ -20,6 +20,7 @@ extern void func_NotifyIpInterfaceChange(void);
 extern void func_PersistentRoutes(void);
 extern void func_RenewAddress(void);
 extern void func_RouteChange(void);
+extern void func_RouteChoice(void);
 extern void func_RenewCancel(void);
 extern void func_RouteMetric(void);
 extern void func_RouteTool(void);
@@ -46,6 +47,7 @@ const struct test winetest_testlist[] =
     { "PersistentRoutes",           func_PersistentRoutes },
     { "RenewAddress",               func_RenewAddress },
     { "RouteChange",                func_RouteChange },
+    { "RouteChoice",                func_RouteChoice },
     { "RenewCancel",                func_RenewCancel },
     { "RouteMetric",                func_RouteMetric },
     { "RouteTool",                  func_RouteTool },

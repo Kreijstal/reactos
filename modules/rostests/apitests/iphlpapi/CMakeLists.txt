@@ -19,6 +19,7 @@ list(APPEND SOURCE
     PersistentRoutes.c
     RenewAddress.c
     RouteChange.c
+    RouteChoice.c
     RenewCancel.c
     RouteMetric.c
     RouteTool.c
