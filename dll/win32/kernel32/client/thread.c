@@ -165,13 +165,15 @@ CreateThread(IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
  */
 HANDLE
 WINAPI
-CreateRemoteThread(IN HANDLE hProcess,
-                   IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
-                   IN DWORD dwStackSize,
-                   IN LPTHREAD_START_ROUTINE lpStartAddress,
-                   IN LPVOID lpParameter,
-                   IN DWORD dwCreationFlags,
-                   OUT LPDWORD lpThreadId)
+CreateRemoteThreadEx(
+    _In_ HANDLE hProcess,
+    _In_opt_ LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    _In_ SIZE_T dwStackSize,
+    _In_ LPTHREAD_START_ROUTINE lpStartAddress,
+    _In_opt_ LPVOID lpParameter,
+    _In_ DWORD dwCreationFlags,
+    _In_opt_ LPPROC_THREAD_ATTRIBUTE_LIST lpAttributeList,
+    _Out_opt_ LPDWORD lpThreadId)
 {
     NTSTATUS Status;
     INITIAL_TEB InitialTeb;
@@ -189,7 +191,7 @@ CreateRemoteThread(IN HANDLE hProcess,
     ULONG ReturnLength;
     SIZE_T ReturnSize;
 
-    DPRINT("CreateRemoteThread: hProcess: %p dwStackSize: %lu lpStartAddress"
+    DPRINT("CreateRemoteThreadEx: hProcess: %p dwStackSize: %Iu lpStartAddress"
            ": %p lpParameter: %p, dwCreationFlags: %lx\n", hProcess,
            dwStackSize, lpStartAddress, lpParameter, dwCreationFlags);
 
@@ -239,6 +241,14 @@ CreateRemoteThread(IN HANDLE hProcess,
         BaseFreeThreadStack(hProcess, &InitialTeb);
         BaseSetLastNTError(Status);
         return NULL;
+    }
+
+    /* The thread is still suspended, apply what the caller wants for it */
+    if (lpAttributeList)
+    {
+        Status = BasepApplyThreadAttributeList(hThread, lpAttributeList);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
     }
 
     /* Are we in the same process? */
@@ -367,6 +377,29 @@ Quit:
 
     /* Return handle to thread */
     return hThread;
+}
+
+/*
+ * @implemented
+ */
+HANDLE
+WINAPI
+CreateRemoteThread(IN HANDLE hProcess,
+                   IN LPSECURITY_ATTRIBUTES lpThreadAttributes,
+                   IN DWORD dwStackSize,
+                   IN LPTHREAD_START_ROUTINE lpStartAddress,
+                   IN LPVOID lpParameter,
+                   IN DWORD dwCreationFlags,
+                   OUT LPDWORD lpThreadId)
+{
+    return CreateRemoteThreadEx(hProcess,
+                                lpThreadAttributes,
+                                dwStackSize,
+                                lpStartAddress,
+                                lpParameter,
+                                dwCreationFlags,
+                                NULL,
+                                lpThreadId);
 }
 
 /*
