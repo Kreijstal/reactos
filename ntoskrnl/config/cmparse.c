@@ -1637,6 +1637,24 @@ CmpLookInCache(
                             break;
                         }
 
+                        /*
+                         * Nobody has this key open, so referencing it takes it
+                         * off the delayed close list, which needs its lock held
+                         * exclusively. We hold the locks of other KCBs too, so
+                         * we must not wait for it: a thread that locks the same
+                         * KCBs in order would wait for us forever. Let go of all
+                         * locks and take them exclusively, in order.
+                         */
+                        if ((CurrentKcb->RefCount == 0 || !CurrentKcb->DelayedCloseIndex) &&
+                            !CmpIsKcbLockedExclusive(CurrentKcb) &&
+                            !CmpTryToConvertKcbSharedToExclusive(CurrentKcb))
+                        {
+                            ASSERT(!LockKcbsExclusive);
+                            CmpUnLockKcbArray(LockedKcbs);
+                            CmpDereferenceKeyControlBlock(*Kcb);
+                            return STATUS_RETRY;
+                        }
+
                         /* We finally found the key in cache, acknowledge it */
                         KeyFoundInCache = TRUE;
 

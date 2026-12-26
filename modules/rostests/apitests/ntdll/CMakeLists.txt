@@ -104,6 +104,7 @@ list(APPEND SOURCE
     NtUnloadDriver.c
     NtWow64VirtualMemory64.c
     NtWriteFile.c
+    OpenClosedKey.c
     RegistryLazyFlush.c
     SectionFaultWait.c
     probelib.c
