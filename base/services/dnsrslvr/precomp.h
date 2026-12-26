@@ -29,6 +29,10 @@ typedef struct _RESOLVER_CACHE_ENTRY
     LIST_ENTRY CacheLink;
     BOOL bHostsFileEntry;
     PDNS_RECORDW Record;
+    /* GetTickCount() value when the entry was added, and how long it is valid
+     * from then on. Entries of the hosts file do not expire. */
+    DWORD AddedTickMs;
+    DWORD LifetimeMs;
 } RESOLVER_CACHE_ENTRY, *PRESOLVER_CACHE_ENTRY;
 
 typedef struct _RESOLVER_CACHE
@@ -65,6 +69,10 @@ typedef struct _RESOLVER_NEG_CACHE
     ULONG EntryCount;
     CRITICAL_SECTION Lock;
 } RESOLVER_NEG_CACHE, *PRESOLVER_NEG_CACHE;
+
+/* The longest time an answer is remembered, in seconds. One day matches the
+ * default of MaxCacheTtl on Windows. */
+#define CACHE_MAX_TTL          86400
 
 /*
  * TTL for negative entries, in milliseconds. 900 s matches the documented

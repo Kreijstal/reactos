@@ -12,6 +12,7 @@
 #include <winreg.h>
 #include <iphlpapi.h>
 #include <strsafe.h>
+#include <time.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -152,37 +153,6 @@ CreateRecordForIpAddress(
  * Reserved             -- Response as it appears on the wire.  Optional.
  */
 
-static PCHAR
-DnsWToC(const WCHAR *WideString)
-{
-    PCHAR AnsiString;
-    int AnsiLen = WideCharToMultiByte(CP_ACP,
-                                      0,
-                                      WideString,
-                                      -1,
-                                      NULL,
-                                      0,
-                                      NULL,
-                                      0);
-    if (AnsiLen == 0)
-        return NULL;
-    AnsiString = RtlAllocateHeap(RtlGetProcessHeap(), 0, AnsiLen);
-    if (AnsiString == NULL)
-    {
-        return NULL;
-    }
-    WideCharToMultiByte(CP_ACP,
-                        0,
-                        WideString,
-                        -1,
-                        AnsiString,
-                        AnsiLen,
-                        NULL,
-                        0);
-
-    return AnsiString;
-}
-
 static PWCHAR
 DnsCToW(const CHAR *NarrowString)
 {
@@ -208,37 +178,6 @@ DnsCToW(const CHAR *NarrowString)
                         WideLen);
 
     return WideString;
-}
-
-static PCHAR
-DnsWToUTF8(const WCHAR *WideString)
-{
-    PCHAR AnsiString;
-    int AnsiLen = WideCharToMultiByte(CP_UTF8,
-                                      0,
-                                      WideString,
-                                      -1,
-                                      NULL,
-                                      0,
-                                      NULL,
-                                      0);
-    if (AnsiLen == 0)
-        return NULL;
-    AnsiString = RtlAllocateHeap(RtlGetProcessHeap(), 0, AnsiLen);
-    if (AnsiString == NULL)
-    {
-        return NULL;
-    }
-    WideCharToMultiByte(CP_UTF8,
-                        0,
-                        WideString,
-                        -1,
-                        AnsiString,
-                        AnsiLen,
-                        NULL,
-                        0);
-
-    return AnsiString;
 }
 
 static PWCHAR
@@ -277,11 +216,9 @@ DnsQuery_CodePage(UINT CodePage,
            PDNS_RECORD *QueryResultSet,
            PVOID *Reserved)
 {
-    UINT i;
     PWCHAR Buffer;
     DNS_STATUS Status;
-    PDNS_RECORD QueryResultWide;
-    PDNS_RECORD ConvertedRecord = 0, LastRecord = 0;
+    PDNS_RECORD QueryResultWide = NULL;
 
     if (Name == NULL)
         return ERROR_INVALID_PARAMETER;
@@ -302,142 +239,27 @@ DnsQuery_CodePage(UINT CodePage,
         return ERROR_INVALID_PARAMETER;
     }
 
+    *QueryResultSet = NULL;
+    if (Buffer == NULL)
+        return ERROR_OUTOFMEMORY;
+
     Status = DnsQuery_W(Buffer, Type, Options, Extra, &QueryResultWide, Reserved);
-
-    while (Status == ERROR_SUCCESS && QueryResultWide)
-    {
-        switch (QueryResultWide->wType)
-        {
-        case DNS_TYPE_A:
-        case DNS_TYPE_WKS:
-        case DNS_TYPE_CNAME:
-        case DNS_TYPE_PTR:
-        case DNS_TYPE_NS:
-        case DNS_TYPE_MB:
-        case DNS_TYPE_MD:
-        case DNS_TYPE_MF:
-        case DNS_TYPE_MG:
-        case DNS_TYPE_MR:
-            ConvertedRecord = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(DNS_RECORD));
-            break;
-
-        case DNS_TYPE_MINFO:
-            ConvertedRecord = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(DNS_TXT_DATA) + QueryResultWide->Data.TXT.dwStringCount);
-            break;
-
-        case DNS_TYPE_NULL:
-            ConvertedRecord = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(DNS_NULL_DATA) + QueryResultWide->Data.Null.dwByteCount);
-            break;
-        }
-        if (ConvertedRecord == NULL)
-        {
-            /* The name */
-            RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
-            /* The result*/
-            DnsIntFreeRecordList(QueryResultWide);
-            QueryResultSet = NULL;
-            return ERROR_OUTOFMEMORY;
-        }
-
-        if (CodePage == CP_ACP)
-        {
-            ConvertedRecord->pName = DnsWToC((PWCHAR)QueryResultWide->pName);
-            ConvertedRecord->Flags.S.CharSet = DnsCharSetAnsi;
-        }
-        else
-        {
-            ConvertedRecord->pName = DnsWToUTF8((PWCHAR)QueryResultWide->pName);
-            ConvertedRecord->Flags.S.CharSet = DnsCharSetUtf8;
-        }
-
-        ConvertedRecord->wType = QueryResultWide->wType;
-
-        switch (QueryResultWide->wType)
-        {
-        case DNS_TYPE_A:
-        case DNS_TYPE_WKS:
-            ConvertedRecord->wDataLength = QueryResultWide->wDataLength;
-            memcpy(&ConvertedRecord->Data, &QueryResultWide->Data, QueryResultWide->wDataLength);
-            break;
-
-        case DNS_TYPE_CNAME:
-        case DNS_TYPE_PTR:
-        case DNS_TYPE_NS:
-        case DNS_TYPE_MB:
-        case DNS_TYPE_MD:
-        case DNS_TYPE_MF:
-        case DNS_TYPE_MG:
-        case DNS_TYPE_MR:
-            ConvertedRecord->wDataLength = sizeof(DNS_PTR_DATA);
-            if (CodePage == CP_ACP)
-                ConvertedRecord->Data.PTR.pNameHost = DnsWToC((PWCHAR)QueryResultWide->Data.PTR.pNameHost);
-            else
-                ConvertedRecord->Data.PTR.pNameHost = DnsWToUTF8((PWCHAR)QueryResultWide->Data.PTR.pNameHost);
-            break;
-
-        case DNS_TYPE_MINFO:
-            ConvertedRecord->wDataLength = sizeof(DNS_MINFO_DATA);
-            if (CodePage == CP_ACP)
-            {
-                ConvertedRecord->Data.MINFO.pNameMailbox = DnsWToC((PWCHAR)QueryResultWide->Data.MINFO.pNameMailbox);
-                ConvertedRecord->Data.MINFO.pNameErrorsMailbox = DnsWToC((PWCHAR)QueryResultWide->Data.MINFO.pNameErrorsMailbox);
-            }
-            else
-            {
-                ConvertedRecord->Data.MINFO.pNameMailbox = DnsWToUTF8((PWCHAR)QueryResultWide->Data.MINFO.pNameMailbox);
-                ConvertedRecord->Data.MINFO.pNameErrorsMailbox = DnsWToUTF8((PWCHAR)QueryResultWide->Data.MINFO.pNameErrorsMailbox);
-            }
-            break;
-
-        case DNS_TYPE_MX:
-            ConvertedRecord->wDataLength = sizeof(DNS_MX_DATA);
-            if (CodePage == CP_ACP)
-                ConvertedRecord->Data.MX.pNameExchange = DnsWToC((PWCHAR)QueryResultWide->Data.MX.pNameExchange);
-            else
-                ConvertedRecord->Data.MX.pNameExchange = DnsWToUTF8((PWCHAR)QueryResultWide->Data.MX.pNameExchange);
-            ConvertedRecord->Data.MX.wPreference = QueryResultWide->Data.MX.wPreference;
-            break;
-
-        case DNS_TYPE_HINFO:
-            ConvertedRecord->wDataLength = sizeof(DNS_TXT_DATA) + (sizeof(PCHAR) * QueryResultWide->Data.TXT.dwStringCount);
-            ConvertedRecord->Data.TXT.dwStringCount = QueryResultWide->Data.TXT.dwStringCount;
-
-            if (CodePage == CP_ACP)
-                for (i = 0; i < ConvertedRecord->Data.TXT.dwStringCount; i++)
-                    ConvertedRecord->Data.TXT.pStringArray[i] = DnsWToC((PWCHAR)QueryResultWide->Data.TXT.pStringArray[i]);
-            else
-                for (i = 0; i < ConvertedRecord->Data.TXT.dwStringCount; i++)
-                    ConvertedRecord->Data.TXT.pStringArray[i] = DnsWToUTF8((PWCHAR)QueryResultWide->Data.TXT.pStringArray[i]);
-
-            break;
-
-        case DNS_TYPE_NULL:
-            ConvertedRecord->wDataLength = sizeof(DNS_NULL_DATA) + QueryResultWide->Data.Null.dwByteCount;
-            ConvertedRecord->Data.Null.dwByteCount = QueryResultWide->Data.Null.dwByteCount;
-            memcpy(&ConvertedRecord->Data.Null.Data, &QueryResultWide->Data.Null.Data, QueryResultWide->Data.Null.dwByteCount);
-            break;
-        }
-
-        if (LastRecord)
-        {
-            LastRecord->pNext = ConvertedRecord;
-            LastRecord = LastRecord->pNext;
-        }
-        else
-        {
-            LastRecord = *QueryResultSet = ConvertedRecord;
-        }
-
-        QueryResultWide = QueryResultWide->pNext;
-    }
-
-    if (LastRecord)
-        LastRecord->pNext = 0;
 
     /* The name */
     RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
-    /* The result*/
-    if (QueryResultWide) DnsIntFreeRecordList(QueryResultWide);
+
+    if (Status == ERROR_SUCCESS && QueryResultWide)
+    {
+        *QueryResultSet = DnsRecordSetCopyEx(QueryResultWide,
+                                             DnsCharSetUnicode,
+                                             CodePage == CP_ACP ? DnsCharSetAnsi : DnsCharSetUtf8);
+        if (*QueryResultSet == NULL)
+            Status = ERROR_OUTOFMEMORY;
+    }
+
+    /* The result */
+    if (QueryResultWide)
+        DnsRecordListFree(QueryResultWide, DnsFreeRecordList);
 
     return Status;
 }
@@ -688,6 +510,56 @@ DnsIntTranslateAnswerStatus(adns_status Status)
     }
 }
 
+/* Make a record of each address in the answer */
+static
+DNS_STATUS
+DnsIntCreateAddressRecords(LPCWSTR Name,
+                           const adns_answer *Answer,
+                           PDNS_RECORD *QueryResultSet)
+{
+    PDNS_RECORD Record, *Link = QueryResultSet;
+    LONGLONG Ttl;
+    int i;
+
+    /* adns tells when the answer expires */
+    Ttl = (LONGLONG)Answer->expires - (LONGLONG)time(NULL);
+    Ttl = max(0, min(Ttl, MAXLONG));
+
+    *QueryResultSet = NULL;
+    for (i = 0; i < Answer->nrrs; i++)
+    {
+        if (Answer->rrs.addr[i].addr.sa.sa_family != AF_INET)
+            continue;
+
+        Record = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Record));
+        if (Record)
+            Record->pName = (LPSTR)xstrsave(Name);
+        if (!Record || !Record->pName)
+        {
+            RtlFreeHeap(RtlGetProcessHeap(), 0, Record);
+            while ((Record = *QueryResultSet) != NULL)
+            {
+                *QueryResultSet = Record->pNext;
+                RtlFreeHeap(RtlGetProcessHeap(), 0, Record->pName);
+                RtlFreeHeap(RtlGetProcessHeap(), 0, Record);
+            }
+            return ERROR_OUTOFMEMORY;
+        }
+
+        Record->wType = DNS_TYPE_A;
+        Record->wDataLength = sizeof(DNS_A_DATA);
+        Record->Flags.S.Section = DnsSectionAnswer;
+        Record->Flags.S.CharSet = DnsCharSetUnicode;
+        Record->dwTtl = (DWORD)Ttl;
+        Record->Data.A.IpAddress = Answer->rrs.addr[i].addr.inet.sin_addr.s_addr;
+
+        *Link = Record;
+        Link = &Record->pNext;
+    }
+
+    return *QueryResultSet ? ERROR_SUCCESS : DNS_INFO_NO_RECORDS;
+}
+
 DNS_STATUS
 WINAPI
 Query_Main(LPCWSTR Name,
@@ -710,6 +582,7 @@ Query_Main(LPCWSTR Name,
     PCHAR HostWithDomainName;
     PCHAR AnsiName;
     size_t NameLen = 0;
+    DNS_STATUS Status;
 
     if (Name == NULL)
         return ERROR_INVALID_PARAMETER;
@@ -777,7 +650,8 @@ Query_Main(LPCWSTR Name,
                 StringCchCatA(HostWithDomainName, TempLen, network_info->DomainName);
             }
             RtlFreeHeap(RtlGetProcessHeap(), 0, network_info);
-            *QueryResultSet = (PDNS_RECORD)RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(DNS_RECORD));
+            /* The TTL stays 0: our own address is not remembered, it may change */
+            *QueryResultSet = (PDNS_RECORD)RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(DNS_RECORD));
 
             if (NULL == *QueryResultSet)
             {
@@ -870,34 +744,16 @@ Query_Main(LPCWSTR Name,
                     RtlFreeHeap(RtlGetProcessHeap(), 0, CurrentName);
 
                 RtlFreeHeap(RtlGetProcessHeap(), 0, AnsiName);
-                *QueryResultSet = (PDNS_RECORD)RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(DNS_RECORD));
-
-                if (NULL == *QueryResultSet)
-                {
-                    free(answer);
-                    adns_finish(astate);
-                    return ERROR_OUTOFMEMORY;
-                }
-
-                (*QueryResultSet)->pNext = NULL;
-                (*QueryResultSet)->wType = Type;
-                (*QueryResultSet)->wDataLength = sizeof(DNS_A_DATA);
-                (*QueryResultSet)->Flags.S.Section = DnsSectionAnswer;
-                (*QueryResultSet)->Flags.S.CharSet = DnsCharSetUnicode;
-                (*QueryResultSet)->Data.A.IpAddress = answer->rrs.addr->addr.inet.sin_addr.s_addr;
-
+                Status = DnsIntCreateAddressRecords(Name, answer, QueryResultSet);
                 free(answer);
                 adns_finish(astate);
-
-                (*QueryResultSet)->pName = (LPSTR)xstrsave(Name);
-
-                return (*QueryResultSet)->pName ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;
+                return Status;
             }
 
             if (NULL == answer || adns_s_prohibitedcname != answer->status || NULL == answer->cname)
             {
-                DNS_STATUS Status = answer ? DnsIntTranslateAnswerStatus(answer->status)
-                                           : ERROR_OUTOFMEMORY;
+                Status = answer ? DnsIntTranslateAnswerStatus(answer->status)
+                                : ERROR_OUTOFMEMORY;
 
                 free(answer);
                 adns_finish(astate);

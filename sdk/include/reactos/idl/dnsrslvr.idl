@@ -7,6 +7,8 @@
 #define UNICODE
 #include <sal.h>
 
+/* The records and how their names are sent are described in windns.h.
+ * The build does not notice changes there: change this file as well. */
 cpp_quote("#ifndef _WINDNS_INCLUDED_")
 #include <windns.h>
 cpp_quote("#endif")
