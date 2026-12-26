@@ -166,11 +166,23 @@ MmReleasePageMemoryConsumer(ULONG Consumer, PFN_NUMBER Page)
  * makes every process read its code from the disk again, over and over. So aim
  * no higher than the paging files allow, but stay clear of the level at which
  * faults are throttled.
+ *
+ * And once fewer pages of images and files are left than the hard reserve has,
+ * that is the code which is running. The pager can take it, thousands of pages
+ * a second, but it comes straight back, so there is never more memory than
+ * before, and whoever waits for that waits for nothing. Leave these pages alone
+ * then until the hard reserve itself is needed.
  */
 PFN_NUMBER
 NTAPI
 MmPagerGoal(VOID)
 {
+    if ((MiFreeSwapPages == 0) &&
+        (MiMemoryConsumers[MC_USER].PagesUsed < MmPagerHardReserve))
+    {
+        return MmPagerHardReserve;
+    }
+
     return min(MmPagerReserve, 3 * MmPagerHardReserve + (PFN_NUMBER)MiFreeSwapPages);
 }
 
@@ -571,10 +583,12 @@ MmThrottleForPager(_In_ BOOLEAN DirtiesFile)
     {
         Floor /= 2;
     }
-    else if (DirtiesFile ||
-             max(Process->Vm.WorkingSetSize / PAGE_SIZE, Process->CommitCharge) >
-                 MmNumberOfPhysicalPages / MI_THROTTLE_LARGE_RATIO)
+    else if ((DirtiesFile ||
+              max(Process->Vm.WorkingSetSize / PAGE_SIZE, Process->CommitCharge) >
+                  MmNumberOfPhysicalPages / MI_THROTTLE_LARGE_RATIO) &&
+             (MmPagerGoal() > MmPagerHardReserve))
     {
+        /* Only while the pager works towards more than the floor */
         Floor *= 2;
     }
 
@@ -622,7 +636,8 @@ MmThrottleForPager(_In_ BOOLEAN DirtiesFile)
         /* A large process waits at the raised level only while that is of any
          * use. If the pager has gone through everything since we came and found
          * nothing, let it have the pages above the floor. The pass that was
-         * running when we came does not count.
+         * running when we came does not count. Nor will the pager work towards
+         * the raised level any more once only running code is left.
          *
          * Never go below the floor for this. That the pager frees nothing can
          * just mean that its writes are not through yet: a page of a mapped
@@ -630,7 +645,8 @@ MmThrottleForPager(_In_ BOOLEAN DirtiesFile)
          * pages before it gives any back. Without the floor those writes fail,
          * and then nothing is ever freed again. */
         if ((MmAvailablePages >= MmPagerHardReserve) &&
-            (MiBalancerPasses - Passes >= 2) && (MiBalancerFreedPages == FreedPages))
+            (((MiBalancerPasses - Passes >= 2) && (MiBalancerFreedPages == FreedPages)) ||
+             (MmPagerGoal() <= MmPagerHardReserve)))
         {
             return;
         }
