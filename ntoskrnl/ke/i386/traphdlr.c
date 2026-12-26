@@ -1269,13 +1269,12 @@ KiCheckForSListFault(PKTRAP_FRAME TrapFrame)
 
         /* Sanity check that the assembly is correct:
            This must be mov ebx, [eax]
-           Followed by cmpxchg8b [ebp] */
+           Followed by cmpxchg8b [ebp], with a lock prefix except in the
+           uniprocessor kernel */
         ASSERT((((UCHAR*)TrapFrame->Eip)[0] == 0x8B) &&
                (((UCHAR*)TrapFrame->Eip)[1] == 0x18) &&
-               (((UCHAR*)TrapFrame->Eip)[2] == 0x0F) &&
-               (((UCHAR*)TrapFrame->Eip)[3] == 0xC7) &&
-               (((UCHAR*)TrapFrame->Eip)[4] == 0x4D) &&
-               (((UCHAR*)TrapFrame->Eip)[5] == 0x00));
+               ((RtlCompareMemory((PUCHAR)TrapFrame->Eip + 2, "\xF0\x0F\xC7\x4D\x00", 5) == 5) ||
+                (RtlCompareMemory((PUCHAR)TrapFrame->Eip + 2, "\x0F\xC7\x4D\x00", 4) == 4)));
 
         /* Check if this is a user fault */
         if (TrapFrame->Eip == (ULONG_PTR)KeUserPopEntrySListFault)
