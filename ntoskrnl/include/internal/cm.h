@@ -1045,6 +1045,12 @@ CmpFreeKeyControlBlock(
 
 VOID
 NTAPI
+CmpRemoveKeyHash(
+    IN PCM_KEY_HASH KeyHash
+);
+
+VOID
+NTAPI
 CmpRemoveKeyControlBlock(
     IN PCM_KEY_CONTROL_BLOCK Kcb
 );
