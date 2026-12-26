@@ -5821,6 +5821,62 @@ InfIsFromOEMLocation(
     return TRUE;
 }
 
+/*
+ * Reads the service of a device, an empty string if it has none.
+ */
+static VOID
+GetDeviceService(
+        IN HDEVINFO DeviceInfoSet,
+        IN PSP_DEVINFO_DATA DeviceInfoData,
+        OUT PWSTR Service,
+        IN DWORD cchService)
+{
+    DWORD RegType;
+
+    if (!SetupDiGetDeviceRegistryPropertyW(DeviceInfoSet, DeviceInfoData, SPDRP_SERVICE, &RegType,
+                                           (PBYTE)Service, cchService * sizeof(WCHAR), NULL) ||
+        RegType != REG_SZ)
+    {
+        Service[0] = UNICODE_NULL;
+    }
+    Service[cchService - 1] = UNICODE_NULL;
+}
+
+/*
+ * Takes a device that runs without the function driver it was just given out of
+ * the device tree, so that setting it up starts it with that driver.
+ *
+ * A device that may run raw (the processors, for one) is started without a
+ * driver when it is found before its driver is installed, and a device may get
+ * another driver than the one it runs with. Setting up a started device does
+ * nothing. If the device can not be removed the driver takes a reboot.
+ */
+static BOOL
+StopDeviceWithOldService(
+        IN HDEVINFO DeviceInfoSet,
+        IN PSP_DEVINFO_DATA DeviceInfoData,
+        IN PCWSTR OldService)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInfo *deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
+    WCHAR NewService[MAX_SERVICE_NAME_LEN];
+    ULONG Status, Problem;
+
+    GetDeviceService(DeviceInfoSet, DeviceInfoData, NewService, ARRAYSIZE(NewService));
+    if (NewService[0] == UNICODE_NULL || lstrcmpiW(OldService, NewService) == 0)
+        return TRUE;
+
+    if (CM_Get_DevNode_Status_Ex(&Status, &Problem, deviceInfo->dnDevInst, 0, set->hMachine) != CR_SUCCESS ||
+        !(Status & DN_STARTED))
+    {
+        return TRUE;
+    }
+
+    TRACE("%s runs with service %s, restarting it with %s\n", debugstr_w(deviceInfo->instanceId),
+          debugstr_w(OldService), debugstr_w(NewService));
+    return StopDevice(DeviceInfoSet, DeviceInfoData, FALSE);
+}
+
 /***********************************************************************
  *		SetupDiInstallDevice (SETUPAPI.@)
  */
@@ -5850,6 +5906,7 @@ SetupDiInstallDevice(
     LARGE_INTEGER fullVersion;
     LONG rc;
     PVOID Context = NULL;
+    WCHAR OldService[MAX_SERVICE_NAME_LEN];
     BOOL ret = FALSE; /* Return value */
 
     TRACE("%s(%p %p)\n", __FUNCTION__, DeviceInfoSet, DeviceInfoData);
@@ -6056,6 +6113,9 @@ SetupDiInstallDevice(
 
     /* FIXME: Process .LogConfigOverride section */
 
+    /* The driver that the device runs with, if any */
+    GetDeviceService(DeviceInfoSet, DeviceInfoData, OldService, ARRAYSIZE(OldService));
+
     /* Install .Services section */
     strcpyW(pSectionName, DotServices);
     Result = SetupInstallServicesFromInfSectionExW(
@@ -6124,8 +6184,13 @@ SetupDiInstallDevice(
      */
     if (!RebootRequired && !(InstallParams.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT | DI_DONOTCALLCONFIGMG)))
     {
-        CONFIGRET cr = CM_Setup_DevNode_Ex(DeviceInfoData->DevInst, CM_SETUP_DEVNODE_READY,
-                                           ((struct DeviceInfoSet *)DeviceInfoSet)->hMachine);
+        CONFIGRET cr;
+
+        if (!StopDeviceWithOldService(DeviceInfoSet, DeviceInfoData, OldService))
+            goto cleanup;
+
+        cr = CM_Setup_DevNode_Ex(DeviceInfoData->DevInst, CM_SETUP_DEVNODE_READY,
+                                 ((struct DeviceInfoSet *)DeviceInfoSet)->hMachine);
         ret = (cr == CR_SUCCESS);
         if (!ret)
             SetLastError(GetErrorCodeFromCrCode(cr));
