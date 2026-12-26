@@ -53,6 +53,8 @@ extern ULONG_PTR highest_user_address;
 extern ULONG_PTR default_zero_bits;
 
 extern PVOID NtDll32LdrpRoutine;
+extern PVOID NtDll32PopEntrySListFault;
+extern PVOID NtDll32PopEntrySListResume;
 extern PVOID NtDll32KiUserExceptionDispatcher;
 
 static ULONG_PTR args_alignment = 4;

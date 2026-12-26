@@ -12,11 +12,53 @@
 LONG
 Wow64UnhandledExceptionHandler(IN PEXCEPTION_POINTERS ExceptionInfo);
 
+/*
+ * The 32-bit RtlInterlockedPopEntrySList reads the Next pointer of the first
+ * entry without owning it. If another thread has popped the entry and freed its
+ * memory before that, the read faults, and the operation has to be restarted.
+ * The kernel does this for native code, but it does not know the 32-bit ntdll.
+ *
+ * The header has changed if that is what happened. An unchanged header means
+ * that the entry is a bad pointer, and the program must know.
+ */
+static
+VOID
+Wow64RestartPopEntrySList(
+    _In_ PCONTEXT Context,
+    _In_ PEXCEPTION_RECORD ExceptionRecord)
+{
+    ULONG Header[2];
+
+    if ((ExceptionRecord->ExceptionCode != STATUS_ACCESS_VIOLATION) ||
+        (NtDll32PopEntrySListFault == NULL) ||
+        (Context->Rip != (ULONG_PTR)NtDll32PopEntrySListFault))
+    {
+        return;
+    }
+
+    /* ebp is the list head, edx:eax the header as read */
+    if (!NT_SUCCESS(NtReadVirtualMemory(NtCurrentProcess(),
+                                        UlongToPtr((ULONG)Context->Rbp),
+                                        Header,
+                                        sizeof(Header),
+                                        NULL)) ||
+        ((Header[0] == (ULONG)Context->Rax) && (Header[1] == (ULONG)Context->Rdx)))
+    {
+        return;
+    }
+
+    /* The code at the resume label reads the header again */
+    Context->Rip = (ULONG_PTR)NtDll32PopEntrySListResume;
+    NtContinue(Context, FALSE);
+}
+
 BOOLEAN
 Wow64PassExceptionToGuest(IN PCONTEXT Context,
                           IN PEXCEPTION_RECORD ExceptionRecord)
 {
     EXCEPTION_POINTERS exceptionInfo;
+
+    Wow64RestartPopEntrySList(Context, ExceptionRecord);
 
     exceptionInfo.ContextRecord = Context;
     exceptionInfo.ExceptionRecord = ExceptionRecord;
