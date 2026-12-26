@@ -3438,6 +3438,65 @@ PspSetWow64SavedContext(
     return Done;
 }
 
+/*
+ * A new WoW64 thread that starts with a start thunk of the 32-bit kernel32 is
+ * at the 64-bit counterpart of the thunk, with the start routine in rcx and its
+ * parameter in rdx, until wow64.dll translates that to the thunk, eax and ebx.
+ */
+static BOOLEAN
+PspIsWow64ThreadAtStartThunk(
+    _In_ PETHREAD Thread,
+    _In_ const CONTEXT *Context)
+{
+    return (Context->SegCs == (KGDT64_R3_CODE | RPL_MASK)) &&
+           (Context->Rip == (ULONG_PTR)Thread->StartAddress);
+}
+
+/*
+ * Set the 32-bit state of such a thread. NativeContext is its current context,
+ * Context the new one. With another eip than the one of the thread, it does not
+ * start with the thunk but right there, in 32-bit code.
+ */
+static VOID
+PspSetWow64StartContext(
+    _Inout_ PCONTEXT Context,
+    _In_ const CONTEXT *NativeContext)
+{
+    BOOLEAN Control = (Context->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL;
+    BOOLEAN Integer = (Context->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER;
+
+    /* The selectors of 32-bit code are fixed */
+    Context->ContextFlags &= ~(CONTEXT_SEGMENTS & ~CONTEXT_AMD64);
+
+    if (!Control || (Context->Rip == (ULONG)NativeContext->Rip))
+    {
+        if (Control)
+        {
+            Context->Rip = NativeContext->Rip;
+            Context->SegCs = NativeContext->SegCs;
+            Context->SegSs = NativeContext->SegSs;
+        }
+
+        if (Integer)
+        {
+            Context->Rcx = Context->Rax;
+            Context->Rdx = Context->Rbx;
+        }
+    }
+    else if (!Integer)
+    {
+        /* Keep the registers, but where 32-bit code expects them */
+        Context->ContextFlags |= CONTEXT_INTEGER;
+        Context->Rax = NativeContext->Rcx;
+        Context->Rbx = NativeContext->Rdx;
+        Context->Rcx = 0;
+        Context->Rdx = 0;
+        Context->Rsi = 0;
+        Context->Rdi = 0;
+        Context->Rbp = 0;
+    }
+}
+
 static VOID
 PspContextToWow64Context(
     _Out_ PWOW64_CONTEXT Wow64Context,
@@ -3623,7 +3682,9 @@ NtSetInformationThread(
             else
             {
                 RtlZeroMemory(&NativeContext, sizeof(NativeContext));
-                NativeContext.ContextFlags = CONTEXT_CONTROL | CONTEXT_FLOATING_POINT;
+                NativeContext.ContextFlags = CONTEXT_CONTROL |
+                                             CONTEXT_INTEGER |
+                                             CONTEXT_FLOATING_POINT;
                 Status = PspGetContextThreadInternal(Thread,
                                                      &NativeContext,
                                                      KernelMode,
@@ -3648,7 +3709,11 @@ NtSetInformationThread(
                         PspWow64FpuToFxSave(FxSave, &Wow64Context.FloatSave);
                     }
 
-                    if (NativeContext.SegCs == (KGDT64_R3_CODE | RPL_MASK))
+                    if (PspIsWow64ThreadAtStartThunk(Thread, &NativeContext))
+                    {
+                        PspSetWow64StartContext(&Context, &NativeContext);
+                    }
+                    else if (NativeContext.SegCs == (KGDT64_R3_CODE | RPL_MASK))
                     {
                         /* In 64-bit code: the thread is in a system call. Its
                            32-bit state is in the CPU area until the call returns.
@@ -4606,9 +4671,8 @@ NtQueryInformationThread(
             else
             {
                 RtlZeroMemory(&Context, sizeof(Context));
-                Context.ContextFlags = CONTEXT_AMD64 |
-                    (Wow64Flags & (CONTEXT_CONTROL |
-                                   CONTEXT_INTEGER |
+                Context.ContextFlags = CONTEXT_CONTROL |
+                    (Wow64Flags & (CONTEXT_INTEGER |
                                    CONTEXT_SEGMENTS |
                                    CONTEXT_DEBUG_REGISTERS));
                 if (Wow64Flags & (WOW64_CONTEXT_FLOATING_POINT |
@@ -4638,8 +4702,14 @@ NtQueryInformationThread(
                             Wow64Context.EFlags = 0x202;
                         }
 
-                        if (Wow64Flags & WOW64_CONTEXT_INTEGER)
+                        if (Wow64Flags & (WOW64_CONTEXT_INTEGER & 0xffff))
                         {
+                            if (PspIsWow64ThreadAtStartThunk(Thread, &Context))
+                            {
+                                Wow64Context.Eax = (ULONG)Context.Rcx;
+                                Wow64Context.Ebx = (ULONG)Context.Rdx;
+                            }
+
                             Wow64Context.Ebp = 0;
                             Wow64Context.Ecx = 0;
                             Wow64Context.Edx = 0;
