@@ -13,6 +13,7 @@ list(APPEND SOURCE
     CreateProcessWow64.c
     AppContainerPath.c
     CdRomMedia.c
+    CommitTwice.c
     DefaultActCtx.c
     DeviceIoControl.c
     DiskFlush.c
