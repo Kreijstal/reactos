@@ -159,6 +159,7 @@ extern void func_RtlxUnicodeStringToOemSize(void);
 extern void func_SectionFaultWait(void);
 extern void func_SListPopFault(void);
 extern void func_StackOverflow(void);
+extern void func_WaitOnAddressShutdown(void);
 extern void func_TimerResolution(void);
 extern void func_SharedRelocation(void);
 extern void func_IdleProcessor(void);
@@ -323,6 +324,7 @@ const struct test winetest_testlist[] =
     { "SectionFaultWait",               func_SectionFaultWait },
     { "SListPopFault",                  func_SListPopFault },
     { "StackOverflow",                  func_StackOverflow },
+    { "WaitOnAddressShutdown",          func_WaitOnAddressShutdown },
     { "TimerResolution",                func_TimerResolution },
     { "SharedRelocation",               func_SharedRelocation },
     { "IdleProcessor",                  func_IdleProcessor },

@@ -34,6 +34,25 @@
 #define NDEBUG
 #include <debug.h>
 
+/*
+ * During process shutdown every thread but the one that shuts down is gone, and
+ * so are the stacks with their wait entries. They are still linked into the bucket
+ * lists, so these must not be touched any more. There is nobody left to wake, and
+ * nobody who could wake this thread.
+ */
+static
+NTSTATUS
+AddrWaitInShutdown(
+    _In_opt_ PLARGE_INTEGER Timeout)
+{
+    /* Like an owned SRW lock, see RtlpSRWLockCheckShutdownDeadlock */
+    if (Timeout == NULL)
+        NtTerminateProcess(NtCurrentProcess(), STATUS_THREAD_IS_TERMINATING);
+
+    NtDelayExecution(FALSE, Timeout);
+    return STATUS_TIMEOUT;
+}
+
 #if (NTDDI_VERSION >= NTDDI_WIN8)
 
 /* INTERNAL TYPES ************************************************************/
@@ -184,6 +203,13 @@ RtlWaitOnAddress(
     if (AddressSize != 1 && AddressSize != 2 && AddressSize != 4 && AddressSize != 8)
         return STATUS_INVALID_PARAMETER;
 
+    if (RtlDllShutdownInProgress())
+    {
+        if (!AddrCompareEqual(Address, CompareAddress, AddressSize))
+            return STATUS_SUCCESS;
+        return AddrWaitInShutdown(Timeout);
+    }
+
     AddrEnsureInit();
     Bucket = &AddrWaitBuckets[AddrHash((PVOID)Address)];
 
@@ -275,7 +301,7 @@ RtlWakeAddressSingle(_In_ PVOID Address)
     PLIST_ENTRY ListEntry;
     HANDLE ThreadId = NULL;
 
-    if (Address == NULL)
+    if ((Address == NULL) || RtlDllShutdownInProgress())
         return;
 
     AddrEnsureInit();
@@ -313,7 +339,7 @@ RtlWakeAddressAll(_In_ PVOID Address)
     PLIST_ENTRY Next;
     LIST_ENTRY ToWake;
 
-    if (Address == NULL)
+    if ((Address == NULL) || RtlDllShutdownInProgress())
         return;
 
     AddrEnsureInit();
@@ -502,6 +528,13 @@ RtlWaitOnAddress(
     if (AddressSize != 1 && AddressSize != 2 && AddressSize != 4 && AddressSize != 8)
         return STATUS_INVALID_PARAMETER;
 
+    if (RtlDllShutdownInProgress())
+    {
+        if (!AddrCompareEqual(Address, CompareAddress, AddressSize))
+            return STATUS_SUCCESS;
+        return AddrWaitInShutdown(Timeout);
+    }
+
     AddrEnsureInit();
     Bucket = &AddrWaitBuckets[AddrHash((PVOID)Address)];
 
@@ -567,7 +600,7 @@ RtlWakeAddressSingle(_In_ PVOID Address)
     PLIST_ENTRY ListEntry;
     PADDR_WAIT_ENTRY Found = NULL;
 
-    if (Address == NULL)
+    if ((Address == NULL) || RtlDllShutdownInProgress())
         return;
 
     AddrEnsureInit();
@@ -609,7 +642,7 @@ RtlWakeAddressAll(_In_ PVOID Address)
     PLIST_ENTRY Next;
     LIST_ENTRY ToWake;
 
-    if (Address == NULL)
+    if ((Address == NULL) || RtlDllShutdownInProgress())
         return;
 
     AddrEnsureInit();
