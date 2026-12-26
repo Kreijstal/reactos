@@ -17,6 +17,7 @@ list(APPEND SOURCE
     gethostname.c
     GetHostNameW.c
     getnameinfo.c
+    getprotobyname.c
     getservbyname.c
     getservbyport.c
     helpers.c
