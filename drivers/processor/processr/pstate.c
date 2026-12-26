@@ -9,6 +9,7 @@
 /* INCLUDES *******************************************************************/
 
 #include "processr.h"
+#include "pstate_policy.h"
 
 #include <acpiioct.h>
 #include <pseh/pseh2.h>
@@ -17,12 +18,6 @@
 #include <debug.h>
 
 /* GLOBALS ********************************************************************/
-
-/* Governor tuning. All thresholds are percentages of a single sample period. */
-#define PROCESSOR_SAMPLE_INTERVAL_MS 1000
-#define PROCESSOR_BUSY_UP_PERCENT    75
-#define PROCESSOR_BUSY_DOWN_PERCENT  35
-#define PROCESSOR_DOWN_SAMPLES       2
 
 /* One line per this many 100ns units (10 seconds) at most, see ProcessorPerfLogTransition */
 #define PROCESSOR_LOG_INTERVAL (10 * 1000 * 1000 * 10LL)
@@ -45,6 +40,29 @@
 #define AMD_PSTATE_LIMIT_MAX_SHIFT   4
 #define AMD_PSTATE_LIMIT_MAX_MASK    0x07
 
+/* The PCI configuration space of the processor: bus 0, device 18h */
+#define AMD_NB_DEVICE                0x18
+#define AMD_NB_VENDOR_ID             0x1022
+
+/* D18F3x64 [Hardware Thermal Control] */
+#define AMD_NB_F3_HTC                0x64
+#define AMD_HTC_ENABLED              0x00000001
+#define AMD_HTC_LIMIT_SHIFT          16
+#define AMD_HTC_LIMIT_MASK           0x7F
+
+/* D18F3xA4 [Reported Temperature Control] */
+#define AMD_NB_F3_TEMPERATURE        0xA4
+#define AMD_TEMPERATURE_SHIFT        21
+#define AMD_TEMPERATURE_RANGE_MASK   0x00030000 /* family 15h: offset by 49 degrees */
+
+/* D18F4x15C [Core Performance Boost Control], family 15h: NumBoostStates */
+#define AMD_NB_F4_BOOST              0x15C
+#define AMD_BOOST_STATES_SHIFT       2
+#define AMD_BOOST_STATES_MASK        0x07
+
+/* Where the hardware does not say when it throttles */
+#define AMD_DEFAULT_THROTTLE_TEMPERATURE 70
+
 /* Intel Enhanced SpeedStep registers */
 #define MSR_IA32_PERF_STATUS         0x198
 #define MSR_IA32_PERF_CTL            0x199
@@ -63,8 +81,6 @@ typedef struct _PROCESSOR_CPU_STATE
     /* Raw PRCB tick counters, compared as unsigned deltas so wrapping is fine */
     ULONG LastIdleCount;
     ULONG LastTotalCount;
-    ULONG CurrentState;
-    ULONG IdleSamples;
     BOOLEAN Sampled;
 } PROCESSOR_CPU_STATE, *PPROCESSOR_CPU_STATE;
 
@@ -83,6 +99,9 @@ typedef struct _PROCESSOR_PERF_DOMAIN
 
     ULONG ProcessorCount;
     PPROCESSOR_CPU_STATE Cpu;
+
+    /* All processors run in the same state */
+    PROCESSOR_PERF_POLICY Policy;
 
     KTIMER Timer;
     KEVENT StopEvent;
@@ -136,16 +155,13 @@ ProcessorPerfIdentify(
     BaseModel = ((ULONG)CpuInfo[0] >> 4) & 0x0F;
     ExtModel = ((ULONG)CpuInfo[0] >> 16) & 0x0F;
 
+    Ident->Family = BaseFamily;
     if (BaseFamily == 0x0F)
-    {
-        Ident->Family = BaseFamily + ExtFamily;
-        Ident->Model = BaseModel | (ExtModel << 4);
-    }
-    else
-    {
-        Ident->Family = BaseFamily;
-        Ident->Model = BaseModel;
-    }
+        Ident->Family += ExtFamily;
+
+    Ident->Model = BaseModel;
+    if (BaseFamily == 0x0F || (Ident->IsIntel && BaseFamily == 0x06))
+        Ident->Model |= ExtModel << 4;
 
     Ident->HasIntelEst = Ident->IsIntel && (((ULONG)CpuInfo[2] & (1 << 7)) != 0);
 
@@ -338,6 +354,86 @@ ProcessorPerfGetPackageIntegers(
     return STATUS_SUCCESS;
 }
 
+/* AMD NORTHBRIDGE ************************************************************/
+
+static
+BOOLEAN
+ProcessorPerfReadNorthbridge(
+    _In_ ULONG Function,
+    _In_ ULONG Offset,
+    _Out_ PULONG Value)
+{
+    PCI_SLOT_NUMBER Slot;
+    USHORT VendorId = 0;
+
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = AMD_NB_DEVICE;
+    Slot.u.bits.FunctionNumber = Function;
+
+    *Value = 0;
+    if (HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, &VendorId,
+                              0, sizeof(VendorId)) != sizeof(VendorId) ||
+        VendorId != AMD_NB_VENDOR_ID)
+    {
+        return FALSE;
+    }
+
+    return HalGetBusDataByOffset(PCIConfiguration, 0, Slot.u.AsULONG, Value,
+                                 Offset, sizeof(*Value)) == sizeof(*Value);
+}
+
+/*
+ * The control temperature of the processor, in degrees Celsius. It is on the
+ * same scale as the temperature the hardware throttles itself at.
+ */
+static
+LONG
+ProcessorPerfReadTemperature(VOID)
+{
+    ULONG Value;
+    LONG Temperature;
+
+    if (!ProcessorPerfReadNorthbridge(3, AMD_NB_F3_TEMPERATURE, &Value))
+        return PROCESSOR_TEMPERATURE_UNKNOWN;
+
+    /* In eighths of a degree. A sensor that reads zero does not work. */
+    Temperature = (LONG)(Value >> AMD_TEMPERATURE_SHIFT) / 8;
+    if (Temperature == 0)
+        return PROCESSOR_TEMPERATURE_UNKNOWN;
+
+    if ((Value & AMD_TEMPERATURE_RANGE_MASK) == AMD_TEMPERATURE_RANGE_MASK)
+        Temperature -= 49;
+    return Temperature;
+}
+
+/*
+ * Family 15h up to model 5Fh has its sensor in the northbridge, the later
+ * models have moved it.
+ */
+static
+BOOLEAN
+ProcessorPerfFindSensor(
+    _In_ PPROCESSOR_CPU_IDENT Ident,
+    _Out_ PLONG ThrottleTemperature)
+{
+    ULONG Value;
+
+    *ThrottleTemperature = AMD_DEFAULT_THROTTLE_TEMPERATURE;
+
+    if (!Ident->IsAmd || Ident->Family != 0x15 || Ident->Model >= 0x60)
+        return FALSE;
+
+    if (ProcessorPerfReadTemperature() == PROCESSOR_TEMPERATURE_UNKNOWN)
+        return FALSE;
+
+    if (ProcessorPerfReadNorthbridge(3, AMD_NB_F3_HTC, &Value) && (Value & AMD_HTC_ENABLED))
+    {
+        *ThrottleTemperature = 52 + (LONG)((Value >> AMD_HTC_LIMIT_SHIFT) & AMD_HTC_LIMIT_MASK) / 2;
+    }
+
+    return TRUE;
+}
+
 /* DISCOVERY ******************************************************************/
 
 /*
@@ -523,6 +619,66 @@ Failure:
     return Status;
 }
 
+/* Family 15h: CoreCOF = 100MHz * (CpuFid + 10h) / 2^CpuDid */
+static
+ULONG
+ProcessorPerfAmdFrequency(
+    _In_ ULONGLONG Definition)
+{
+    ULONG CpuFid = (ULONG)(Definition & AMD_PSTATE_DEF_CPUFID_MASK);
+    ULONG CpuDid = (ULONG)((Definition >> AMD_PSTATE_DEF_CPUDID_SHIFT) & AMD_PSTATE_DEF_CPUDID_MASK);
+
+    return (100 * (CpuFid + 0x10)) >> CpuDid;
+}
+
+/*
+ * The hardware may have a state that is slower than everything _PSS lists, for
+ * its own thermal control (900 MHz against 1400 MHz on an A8-5550M). It is the
+ * one that HalpSetLowestAmdPstate() starts the processors in, and the one to
+ * go back to when they get too hot, so it ends the table.
+ */
+static
+VOID
+ProcessorPerfAddAmdSlowestState(
+    _In_ PPROCESSOR_CPU_IDENT Ident,
+    _Inout_ PROCESSOR_PERF_DOMAIN *Domain)
+{
+    PPROCESSR_PSTATE Last = &Domain->States[Domain->StateCount - 1];
+    ULONG i, Slowest, Frequency;
+
+    if (!Ident->IsAmd || Ident->Family != 0x15 || !Ident->HasAmdHwPstate ||
+        Domain->ControlRegister != MSR_AMD_PSTATE_CONTROL ||
+        Domain->StateCount >= PROCESSOR_MAX_PERF_STATES)
+    {
+        return;
+    }
+
+    Slowest = (ULONG)(__readmsr(MSR_AMD_PSTATE_CURRENT_LIMIT) >> AMD_PSTATE_LIMIT_MAX_SHIFT) &
+              AMD_PSTATE_LIMIT_MAX_MASK;
+    if (Slowest <= Last->Control)
+        return;
+
+    /* The definitions count the boost states, the control register does not */
+    for (i = Last->Control; i < AMD_PSTATE_DEF_COUNT; i++)
+    {
+        if (ProcessorPerfAmdFrequency(__readmsr(MSR_AMD_PSTATE_DEF_BASE + i)) == Last->CoreFrequency)
+            break;
+    }
+    i += Slowest - Last->Control;
+    if (i >= AMD_PSTATE_DEF_COUNT)
+        return;
+
+    Frequency = ProcessorPerfAmdFrequency(__readmsr(MSR_AMD_PSTATE_DEF_BASE + i));
+    if (Frequency == 0 || Frequency >= Last->CoreFrequency)
+        return;
+
+    Last[1] = Last[0];
+    Last[1].CoreFrequency = Frequency;
+    Last[1].Control = Slowest;
+    Last[1].Status = Slowest;
+    Domain->StateCount++;
+}
+
 /*
  * Native fallback for firmware that exposes no _PSS. Only AMD family 15h is
  * enabled here: the P-state definition encoding below (CpuFid/CpuDid) is
@@ -534,27 +690,29 @@ ProcessorPerfDiscoverAmdMsr(
     _In_ PPROCESSOR_CPU_IDENT Ident,
     _Inout_ PROCESSOR_PERF_DOMAIN *Domain)
 {
-    ULONG i, Count = 0;
+    ULONG i, Boost, Count = 0;
     ULONGLONG Limit;
 
     if (!Ident->IsAmd || Ident->Family != 0x15 || !Ident->HasAmdHwPstate)
         return STATUS_NOT_SUPPORTED;
 
-    for (i = 0; i < AMD_PSTATE_DEF_COUNT; i++)
+    /*
+     * The definitions start with the boost states, which software cannot ask
+     * for: state 0 of the control register is the first one after them.
+     */
+    if (ProcessorPerfReadNorthbridge(4, AMD_NB_F4_BOOST, &Boost))
+        Boost = (Boost >> AMD_BOOST_STATES_SHIFT) & AMD_BOOST_STATES_MASK;
+
+    for (i = 0; i + Boost < AMD_PSTATE_DEF_COUNT; i++)
     {
         ULONGLONG Definition;
-        ULONG CpuFid, CpuDid, Frequency;
+        ULONG Frequency;
 
-        Definition = __readmsr(MSR_AMD_PSTATE_DEF_BASE + i);
+        Definition = __readmsr(MSR_AMD_PSTATE_DEF_BASE + Boost + i);
         if ((Definition & AMD_PSTATE_DEF_ENABLED) == 0)
             break;
 
-        CpuFid = (ULONG)(Definition & AMD_PSTATE_DEF_CPUFID_MASK);
-        CpuDid = (ULONG)((Definition >> AMD_PSTATE_DEF_CPUDID_SHIFT) &
-                         AMD_PSTATE_DEF_CPUDID_MASK);
-
-        /* Family 15h: CoreCOF = 100MHz * (CpuFid + 10h) / 2^CpuDid */
-        Frequency = (100 * (CpuFid + 0x10)) >> CpuDid;
+        Frequency = ProcessorPerfAmdFrequency(Definition);
         if (Frequency == 0)
             break;
 
@@ -623,21 +781,6 @@ ProcessorPerfApplyPlatformLimit(
 
 /* TRANSITIONS ****************************************************************/
 
-static
-ULONG
-ProcessorPerfClamp(
-    _In_ PROCESSOR_PERF_DOMAIN *Domain,
-    _In_ ULONG Index)
-{
-    if (Index >= Domain->StateCount)
-        Index = Domain->StateCount - 1;
-
-    if (Index < Domain->PlatformLimit)
-        Index = Domain->PlatformLimit;
-
-    return Index;
-}
-
 /* Must run on the processor the transition is meant for */
 static
 VOID
@@ -698,113 +841,90 @@ static
 VOID
 ProcessorPerfLogTransition(
     _Inout_ PROCESSOR_PERF_DOMAIN *Domain,
-    _In_ ULONG Processor,
     _In_ ULONG Index,
-    _In_ ULONG Busy)
+    _In_ ULONG Busy,
+    _In_ LONG Temperature)
 {
     ULONGLONG Now = KeQueryInterruptTime();
 
-    /* The governor runs on every core every second; never log unthrottled */
+    /* The governor samples several times per second; never log unthrottled */
     if (Now - Domain->LastLogTime < PROCESSOR_LOG_INTERVAL)
         return;
 
     Domain->LastLogTime = Now;
-    DPRINT1("Processr: CPU%lu -> P%lu (%lu MHz) at %lu%% busy\n",
-            Processor, Index, Domain->States[Index].CoreFrequency, Busy);
+    if (Domain->Policy.HasSensor)
+    {
+        DPRINT1("Processr: P%lu (%lu MHz) at %lu%% busy, %ld C, limit P%lu\n",
+                Index, Domain->States[Index].CoreFrequency, Busy, Temperature,
+                Domain->Policy.ThermalLimit);
+    }
+    else
+    {
+        DPRINT1("Processr: P%lu (%lu MHz) at %lu%% busy\n",
+                Index, Domain->States[Index].CoreFrequency, Busy);
+    }
 }
 
 /* GOVERNOR *******************************************************************/
 
 /*
- * Samples the PRCB idle accounting of every processor and steps its P-state.
- * Both the sample and the resulting control register write have to happen on
- * the processor in question, so the whole body runs under its affinity.
+ * Samples the PRCB idle accounting of every processor and moves all of them to
+ * the state that their load and the temperature call for.
  */
 static
 VOID
 ProcessorPerfSample(
     _Inout_ PROCESSOR_PERF_DOMAIN *Domain)
 {
-    ULONG i;
+    ULONG i, OldState, NewState, Busy = 0;
+    LONG Temperature = PROCESSOR_TEMPERATURE_UNKNOWN;
 
     for (i = 0; i < Domain->ProcessorCount; i++)
     {
         PPROCESSOR_CPU_STATE Cpu = &Domain->Cpu[i];
         ULONG IdleCount, TotalCount, Index;
         ULONG IdleDelta, TotalDelta;
-        ULONG Busy, NewState;
 
         KeSetSystemAffinityThread((KAFFINITY)1 << i);
-
         ExGetCurrentProcessorCounts(&IdleCount, &TotalCount, &Index);
+        KeRevertToUserAffinityThread();
 
-        /* Never attribute a sample, or a transition, to the wrong core */
+        /* Never attribute a sample to the wrong core */
         if (Index != i)
-        {
-            KeRevertToUserAffinityThread();
             continue;
-        }
-
-        if (!Cpu->Sampled)
-        {
-            Cpu->LastIdleCount = IdleCount;
-            Cpu->LastTotalCount = TotalCount;
-            Cpu->Sampled = TRUE;
-            KeRevertToUserAffinityThread();
-            continue;
-        }
 
         IdleDelta = IdleCount - Cpu->LastIdleCount;
         TotalDelta = TotalCount - Cpu->LastTotalCount;
         Cpu->LastIdleCount = IdleCount;
         Cpu->LastTotalCount = TotalCount;
 
-        if (TotalDelta == 0)
+        if (!Cpu->Sampled)
         {
-            KeRevertToUserAffinityThread();
+            Cpu->Sampled = TRUE;
             continue;
         }
+
+        if (TotalDelta == 0)
+            continue;
 
         if (IdleDelta > TotalDelta)
             IdleDelta = TotalDelta;
 
-        Busy = 100 - (ULONG)(((ULONGLONG)IdleDelta * 100) / TotalDelta);
-
-        NewState = Cpu->CurrentState;
-        if (Busy >= PROCESSOR_BUSY_UP_PERCENT)
-        {
-            Cpu->IdleSamples = 0;
-            if (NewState > Domain->PlatformLimit)
-                NewState--;
-        }
-        else if (Busy <= PROCESSOR_BUSY_DOWN_PERCENT)
-        {
-            Cpu->IdleSamples++;
-            if (Cpu->IdleSamples >= PROCESSOR_DOWN_SAMPLES)
-            {
-                Cpu->IdleSamples = 0;
-                if (NewState + 1 < Domain->StateCount)
-                    NewState++;
-            }
-        }
-        else
-        {
-            Cpu->IdleSamples = 0;
-        }
-
-        NewState = ProcessorPerfClamp(Domain, NewState);
-        if (NewState != Cpu->CurrentState)
-        {
-            ProcessorPerfWriteControl(Domain, NewState);
-            Cpu->CurrentState = NewState;
-
-            KeRevertToUserAffinityThread();
-            ProcessorPerfLogTransition(Domain, i, NewState, Busy);
-            continue;
-        }
-
-        KeRevertToUserAffinityThread();
+        Busy += 100 - (ULONG)(((ULONGLONG)IdleDelta * 100) / TotalDelta);
     }
+
+    if (Domain->Policy.HasSensor)
+        Temperature = ProcessorPerfReadTemperature();
+
+    OldState = Domain->Policy.CurrentState;
+    NewState = ProcessorPolicyUpdate(&Domain->Policy, Busy, Temperature);
+    if (NewState == OldState)
+        return;
+
+    for (i = 0; i < Domain->ProcessorCount; i++)
+        ProcessorPerfApplyState(Domain, i, NewState);
+
+    ProcessorPerfLogTransition(Domain, NewState, Busy, Temperature);
 }
 
 static
@@ -840,6 +960,17 @@ ProcessorPerfGovernorThread(
 
     DPRINT1("Processr: governor started at P%lu, CPU0 status register reads 0x%I64x\n",
             Domain->StateCount - 1, Status);
+    if (Domain->Policy.HasSensor)
+    {
+        DPRINT1("Processr: %ld C now, slower from %ld C, slowest from %ld C\n",
+                ProcessorPerfReadTemperature(),
+                Domain->Policy.ThrottleTemperature - PROCESSOR_HOT_MARGIN,
+                Domain->Policy.ThrottleTemperature - PROCESSOR_CRITICAL_MARGIN);
+    }
+    else if (Domain->Policy.NeedsSensor)
+    {
+        DPRINT1("Processr: no temperature sensor, staying at P%lu\n", Domain->StateCount - 1);
+    }
 
     /*
      * Start every core at the slowest state: the firmware hands the system over
@@ -847,10 +978,7 @@ ProcessorPerfGovernorThread(
      * the state we must not stay in while nobody is asking for the frequency.
      */
     for (i = 0; i < Domain->ProcessorCount; i++)
-    {
-        Domain->Cpu[i].CurrentState = Domain->StateCount - 1;
-        ProcessorPerfApplyState(Domain, i, Domain->Cpu[i].CurrentState);
-    }
+        ProcessorPerfApplyState(Domain, i, Domain->Policy.CurrentState);
 
     /* Unsigned wrap is intended: it makes the first transition loggable */
     Domain->LastLogTime = KeQueryInterruptTime() - PROCESSOR_LOG_INTERVAL;
@@ -919,6 +1047,8 @@ ProcessorPerfInitialize(
     PROCESSOR_CPU_IDENT Ident;
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE ThreadHandle;
+    LONG ThrottleTemperature;
+    BOOLEAN HasSensor;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -952,6 +1082,8 @@ ProcessorPerfInitialize(
         ProcessorPerfApplyPlatformLimit(DeviceExtension->LowerDevice, Domain);
     }
 
+    ProcessorPerfAddAmdSlowestState(&Ident, Domain);
+
     if (Domain->StateCount < 2)
     {
         DPRINT1("Processr: only %lu performance state, nothing to govern\n",
@@ -960,7 +1092,15 @@ ProcessorPerfInitialize(
         return;
     }
 
-    Domain->PlatformLimit = ProcessorPerfClamp(Domain, Domain->PlatformLimit);
+    /*
+     * Mobile parts of AMD family 15h overheat under a sustained load in their
+     * faster states until they switch off, so the HAL starts them in the slowest
+     * one (HalpSetLowestAmdPstate). They leave it only under a temperature limit.
+     */
+    HasSensor = ProcessorPerfFindSensor(&Ident, &ThrottleTemperature);
+    ProcessorPolicyInit(&Domain->Policy, Domain->StateCount, Domain->PlatformLimit,
+                        HasSensor, ThrottleTemperature,
+                        Ident.IsAmd && Ident.Family == 0x15);
     Domain->ProcessorCount = (ULONG)KeNumberProcessors;
 
     /*

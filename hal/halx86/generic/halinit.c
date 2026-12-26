@@ -66,12 +66,11 @@ HalpGetParameters(
 }
 
 /*
- * There is no processor power management anywhere in the system - processr.sys
- * executes no _PSS/_PCT and nothing ever leaves the P-state the firmware
- * booted in, which on mobile parts is the fastest one with all cores lit.
- * Under sustained load (chkdsk, builds) that thermally shuts laptops down.
- * Until real P-state support exists, pin AMD family 15h cores to their
- * slowest software P-state. NOTHROTTLE on the command line skips this.
+ * The firmware boots in the fastest P-state, on mobile parts with all cores
+ * lit, and under sustained load (chkdsk, builds) that thermally shuts laptops
+ * down. Start AMD family 15h cores in their slowest software P-state, without
+ * boost: processr.sys takes them out of it, under a temperature limit, once it
+ * runs. NOTHROTTLE on the command line skips this.
  */
 static
 VOID

@@ -5,6 +5,7 @@ list(APPEND SOURCE
     Bus_PDO_EvalMethod.c
     Bus_PDO_QueryResourceRequirements.c
     Bus_ThermalPassive.c
+    Processr_Policy.c
 )
 
 add_executable(acpi_apitest ${SOURCE})
