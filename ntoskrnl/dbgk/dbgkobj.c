@@ -291,7 +291,7 @@ DbgkCopyProcessDebugPort(IN PEPROCESS Process,
 
     /* Make sure it still has one, and that we should inherit */
     DebugObject = Parent->DebugPort;
-    if ((DebugObject) && !(Process->NoDebugInherit))
+    if ((DebugObject) && !(Parent->NoDebugInherit))
     {
         /* Acquire the debug object's lock */
         ExAcquireFastMutex(&DebugObject->Mutex);
