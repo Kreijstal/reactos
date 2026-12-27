@@ -218,6 +218,15 @@ KiDisconnectSecondaryInterrupt(
     _Inout_ PKINTERRUPT Interrupt);
 #endif
 
+/* One in KPROCESS::FreezeCount, for interlocked access to ProcessFlags */
+#define KPROCESS_FREEZE_COUNT_ONE   0x10000
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+/* Bits of KTHREAD::ThreadFlags, which other processors change, too */
+#define KTHREAD_FLAG_ENABLE_STACK_SWAP_BIT  5
+#define KTHREAD_FLAG_FREEZE_COUNT_BIT       13
+#endif
+
 BOOLEAN
 NTAPI
 KeSetDisableBoostThread(

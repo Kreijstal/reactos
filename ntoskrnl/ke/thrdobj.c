@@ -295,7 +295,11 @@ KeForceResumeThread(IN PKTHREAD Thread)
     {
         /* Unwait it completely */
         Thread->SuspendCount = 0;
+#if (NTDDI_VERSION < NTDDI_WIN8)
         Thread->FreezeCount = 0;
+#else
+        InterlockedBitTestAndReset(&Thread->ThreadFlags, KTHREAD_FLAG_FREEZE_COUNT_BIT);
+#endif
 
         /* Lock the dispatcher */
         KiAcquireDispatcherLockAtSynchLevel();
@@ -344,6 +348,12 @@ KeFreezeAllThreads(VOID)
     /* Enter a critical region */
     KeEnterCriticalRegion();
 
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* The FreezeCount of a thread is a single bit here. Several threads can
+     * freeze the process at once, so they are counted in the process. */
+    InterlockedExchangeAdd(&Process->ProcessFlags, KPROCESS_FREEZE_COUNT_ONE);
+#endif
+
     /* Loop the Process's Threads */
     ListHead = &Process->ThreadListHead;
     NextEntry = ListHead->Flink;
@@ -358,14 +368,20 @@ KeFreezeAllThreads(VOID)
         /* Make sure it's not ours, and check if APCs are enabled */
         if ((Current != CurrentThread) && (Current->ApcQueueable))
         {
+#if (NTDDI_VERSION < NTDDI_WIN8)
             /* Sanity check */
-            OldCount = Current->SuspendCount;
+            OldCount = Current->FreezeCount;
             ASSERT(OldCount != MAXIMUM_SUSPEND_COUNT);
 
             /* Increase the freeze count */
             Current->FreezeCount++;
+#else
+            /* Mark it as frozen */
+            OldCount = InterlockedBitTestAndSet(&Current->ThreadFlags,
+                                                KTHREAD_FLAG_FREEZE_COUNT_BIT);
+#endif
 
-            /* Make sure it wasn't already suspended */
+            /* Make sure it wasn't already frozen or suspended */
             if (!(OldCount) && !(Current->SuspendCount))
             {
                 /* Did we already insert it? Win8 multiplexed
@@ -767,10 +783,18 @@ KeThawAllThreads(VOID)
     PKPROCESS Process = CurrentThread->ApcState.Process;
     PLIST_ENTRY ListHead, NextEntry;
     LONG OldCount;
+    BOOLEAN LastFreeze = TRUE;
     ASSERT_IRQL_LESS_OR_EQUAL(DISPATCH_LEVEL);
 
     /* Lock the process */
     KiAcquireProcessLockRaiseToSynch(Process, &LockHandle);
+
+#if (NTDDI_VERSION >= NTDDI_WIN8)
+    /* The threads stay frozen while another thread needs that */
+    ASSERT(Process->FreezeCount > 0);
+    InterlockedExchangeAdd(&Process->ProcessFlags, -KPROCESS_FREEZE_COUNT_ONE);
+    LastFreeze = (Process->FreezeCount == 0);
+#endif
 
     /* Loop the Process's Threads */
     ListHead = &Process->ThreadListHead;
@@ -785,10 +809,15 @@ KeThawAllThreads(VOID)
 
         /* Make sure we are frozen */
         OldCount = Current->FreezeCount;
-        if (OldCount)
+        if ((OldCount) && (LastFreeze))
         {
             /* Decrease the freeze count */
+#if (NTDDI_VERSION < NTDDI_WIN8)
             Current->FreezeCount--;
+#else
+            InterlockedBitTestAndReset(&Current->ThreadFlags,
+                                       KTHREAD_FLAG_FREEZE_COUNT_BIT);
+#endif
 
             /* Check if both counts are zero now */
             if (!(Current->SuspendCount) && (!Current->FreezeCount))
@@ -1146,7 +1175,14 @@ KeSetKernelStackSwapEnable(IN BOOLEAN Enable)
     PreviousState = Thread->EnableStackSwap;
 
     /* Set New State */
+#if (NTDDI_VERSION < NTDDI_WIN8)
     Thread->EnableStackSwap = Enable;
+#else
+    if (Enable)
+        InterlockedBitTestAndSet(&Thread->ThreadFlags, KTHREAD_FLAG_ENABLE_STACK_SWAP_BIT);
+    else
+        InterlockedBitTestAndReset(&Thread->ThreadFlags, KTHREAD_FLAG_ENABLE_STACK_SWAP_BIT);
+#endif
 
     /* Return Old State */
     return PreviousState;

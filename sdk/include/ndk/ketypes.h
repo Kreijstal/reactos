@@ -2350,7 +2350,8 @@ typedef struct _KPROCESS
             LONG AutoAlignment:1;
             LONG DisableBoost:1;
             LONG DisableQuantum:1;
-            LONG ReservedFlags:29;
+            LONG ReservedFlags:13;
+            LONG FreezeCount:16; // ReactOS-specific: KeFreezeAllThreads calls
         };
         LONG ProcessFlags;
     };
