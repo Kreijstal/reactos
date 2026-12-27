@@ -766,6 +766,9 @@ NtUserBuildHimcList(
 
     _SEH2_TRY
     {
+        /* The size must not overflow */
+        if (dwCount > MAXLONG / sizeof(HIMC))
+            ExRaiseAccessViolation();
         ProbeForWrite(phList, dwCount * sizeof(HIMC), 1);
         ProbeForWrite(pdwCount, sizeof(DWORD), 1);
         *pdwCount = dwRealCount = UserBuildHimcList(pti, dwCount, phList);

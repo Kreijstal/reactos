@@ -974,6 +974,9 @@ NtUserGetPriorityClipboardFormat(UINT *paFormatPriorityList, INT cFormats)
     {
         _SEH2_TRY
         {
+            /* The size must not overflow; this catches a negative count, too */
+            if ((ULONG)cFormats > MAXLONG / sizeof(UINT))
+                ExRaiseAccessViolation();
             ProbeForRead(paFormatPriorityList, cFormats * sizeof(UINT), sizeof(UINT));
 
             iRet = -1;
