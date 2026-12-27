@@ -324,6 +324,26 @@ RequestDispatch(
             case IOCTL_KS_WRITE_STREAM:
                 Status = StreamRequest(Irp, KSSTREAM_WRITE | KSPROBE_ALLOWFORMATCHANGE);
                 break;
+            case IOCTL_KSTEST_SET_CLOCK:
+            {
+                KSTEST_CLOCK *Clock = Irp->AssociatedIrp.SystemBuffer;
+
+                if (IoStack->Parameters.DeviceIoControl.InputBufferLength != sizeof(*Clock))
+                {
+                    Status = STATUS_INVALID_BUFFER_SIZE;
+                    break;
+                }
+                if (Clock->Time != -1)
+                {
+                    KsSetDefaultClockTime(Extension->Clock, Clock->Time);
+                    if (KsGetDefaultClockState(Extension->Clock) != KSSTATE_RUN)
+                        ok(KsGetDefaultClockTime(Extension->Clock) == Clock->Time, "Wrong time\n");
+                }
+                KsSetDefaultClockState(Extension->Clock, Clock->State);
+                ok_eq_int(KsGetDefaultClockState(Extension->Clock), Clock->State);
+                Status = STATUS_SUCCESS;
+                break;
+            }
             default:
                 Status = STATUS_INVALID_DEVICE_REQUEST;
         }

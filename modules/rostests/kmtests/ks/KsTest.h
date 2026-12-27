@@ -19,6 +19,15 @@
 #define IOCTL_TEST_FILTER_DEVICE 10     /* the same with the AVStream device */
 #define IOCTL_TEST_STREAM_POINTERS 11
 
+/* For the request device: what the owner of its clock does */
+#define IOCTL_KSTEST_SET_CLOCK CTL_CODE(FILE_DEVICE_UNKNOWN, 0x900, METHOD_BUFFERED, FILE_ANY_ACCESS)
+typedef struct
+{
+    LONGLONG Time;                      /* -1: only the state */
+    ULONG State;
+    ULONG Reserved;
+} KSTEST_CLOCK;
+
 #define KSTEST_REQUEST_DEVICE L"\\Device\\KmtestKsRequest"
 #define KSTEST_PDO L"\\Device\\KmtestKsPdo"
 #define KSTEST_FILTER KSTEST_PDO L"\\{5E0C5A3D-1C62-4B0F-9E57-8A3F7D2B6C11}"

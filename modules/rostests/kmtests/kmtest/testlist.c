@@ -29,6 +29,7 @@ KMT_TESTFUNC Test_FltMgrLoad;
 KMT_TESTFUNC Test_FltMgrReg;
 KMT_TESTFUNC Test_HidPDescription;
 KMT_TESTFUNC Test_KsCancelableQueue;
+KMT_TESTFUNC Test_KsClockRequest;
 KMT_TESTFUNC Test_KsDeviceHeader;
 KMT_TESTFUNC Test_KsEventRequest;
 KMT_TESTFUNC Test_KsFilterRequest;
@@ -144,6 +145,7 @@ const KMT_TEST TestList[] =
     { "NetioWsk",                     Test_NetioWsk },
     { "HidPDescription",              Test_HidPDescription },
     { "KsCancelableQueue",            Test_KsCancelableQueue },
+    { "KsClockRequest",               Test_KsClockRequest },
     { "KsDeviceHeader",               Test_KsDeviceHeader },
     { "KsEventRequest",               Test_KsEventRequest },
     { "KsFilterRequest",              Test_KsFilterRequest },
