@@ -801,6 +801,7 @@ CreateDeviceInfo(
     cr = CM_Locate_DevNode_ExW(&deviceInfo->dnDevInst, (DEVINSTID_W)InstancePath, CM_LOCATE_DEVNODE_PHANTOM, list->hMachine);
     if (cr != CR_SUCCESS)
     {
+        HeapFree(GetProcessHeap(), 0, deviceInfo);
         SetLastError(GetErrorCodeFromCrCode(cr));
         return FALSE;
     }
@@ -830,12 +831,60 @@ DestroyClassInstallParams(struct ClassInstallParams* installParams)
     return TRUE;
 }
 
+/* The device was created by this program, but not registered yet */
+static BOOL
+IsUnregisteredDevice(struct DeviceInfo *deviceInfo)
+{
+    HKEY hEnumKey, hKey;
+    DWORD Phantom = 0, dwType, dwSize = sizeof(Phantom);
+
+    if (!deviceInfo->Created || deviceInfo->Removed)
+        return FALSE;
+
+    if (RegOpenKeyExW(deviceInfo->set->HKLM, REGSTR_PATH_SYSTEMENUM, 0, READ_CONTROL, &hEnumKey) != ERROR_SUCCESS)
+        return FALSE;
+    if (RegOpenKeyExW(hEnumKey, deviceInfo->instanceId, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
+    {
+        /* This value goes away when the device is registered, no matter by whom */
+        if (RegQueryValueExW(hKey, L"Phantom", NULL, &dwType, (PBYTE)&Phantom, &dwSize) != ERROR_SUCCESS ||
+            dwType != REG_DWORD)
+        {
+            Phantom = 0;
+        }
+        RegCloseKey(hKey);
+    }
+    RegCloseKey(hEnumKey);
+    return Phantom != 0;
+}
+
+/* Deletes a device that was created, but never registered */
+static VOID
+DeleteUnregisteredDevice(struct DeviceInfo *deviceInfo)
+{
+    struct DeviceInterface *deviceInterface;
+    PLIST_ENTRY ListEntry;
+
+    if (!IsUnregisteredDevice(deviceInfo))
+        return;
+
+    for (ListEntry = deviceInfo->InterfaceListHead.Flink;
+         ListEntry != &deviceInfo->InterfaceListHead;
+         ListEntry = ListEntry->Flink)
+    {
+        deviceInterface = CONTAINING_RECORD(ListEntry, struct DeviceInterface, ListEntry);
+        DeleteInterfaceKey(deviceInterface, NULL);
+    }
+    CM_Uninstall_DevNode_Ex(deviceInfo->dnDevInst, 0, deviceInfo->set->hMachine);
+}
+
 static BOOL
 DestroyDeviceInfo(struct DeviceInfo *deviceInfo)
 {
     PLIST_ENTRY ListEntry;
     struct DriverInfoElement *driverInfo;
     struct DeviceInterface *deviceInterface;
+
+    DeleteUnregisteredDevice(deviceInfo);
 
     while (!IsListEmpty(&deviceInfo->DriverListHead))
     {
@@ -1835,7 +1884,7 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
     CONFIGRET cr;
     DEVINST RootDevInst;
     DEVINST DevInst;
-    WCHAR GenInstanceId[MAX_DEVICE_ID_LEN];
+    WCHAR InstanceId[MAX_DEVICE_ID_LEN];
     DWORD dwFlags;
 
     TRACE("%s(%p %s %s %s %p %x %p)\n", __FUNCTION__, DeviceInfoSet, debugstr_w(DeviceName),
@@ -1875,6 +1924,12 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
         return FALSE;
     }
 
+    if (wcslen(DeviceName) >= MAX_DEVICE_ID_LEN)
+    {
+        SetLastError(ERROR_INVALID_DEVINST_NAME);
+        return FALSE;
+    }
+
     /* Get the root device instance */
     cr = CM_Locate_DevInst_ExW(&RootDevInst,
                                NULL,
@@ -1906,7 +1961,7 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
     {
         /* Grab the actual instance ID that was created */
         cr = CM_Get_Device_ID_Ex(DevInst,
-                                 GenInstanceId,
+                                 InstanceId,
                                  MAX_DEVICE_ID_LEN,
                                  0,
                                  set->hMachine);
@@ -1916,9 +1971,15 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
             return FALSE;
         }
 
-        DeviceName = GenInstanceId;
-        TRACE("Using generated instance ID: %s\n", debugstr_w(DeviceName));
+        TRACE("Using generated instance ID: %s\n", debugstr_w(InstanceId));
     }
+    else
+    {
+        lstrcpynW(InstanceId, DeviceName, ARRAYSIZE(InstanceId));
+    }
+
+    /* Instance IDs are in upper case */
+    CharUpperW(InstanceId);
 
     /* Like Windows, record the class and the description of the new device */
     if (!IsEqualGUID(ClassGuid, &GUID_NULL))
@@ -1939,8 +2000,16 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
                                              0, set->hMachine);
     }
 
-    if (CreateDeviceInfo(set, DeviceName, ClassGuid, &deviceInfo))
+    if (!CreateDeviceInfo(set, InstanceId, ClassGuid, &deviceInfo))
     {
+        DWORD dwError = GetLastError();
+
+        CM_Uninstall_DevNode_Ex(DevInst, 0, set->hMachine);
+        SetLastError(dwError);
+    }
+    else
+    {
+        deviceInfo->Created = TRUE;
         InsertTailList(&set->ListHead, &deviceInfo->ListEntry);
 
         if (!DeviceInfoData)
@@ -1949,6 +2018,7 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
         {
             if (DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA))
             {
+                /* The device stays in the list, as on Windows */
                 SetLastError(ERROR_INVALID_USER_BUFFER);
             }
             else
@@ -1958,18 +2028,6 @@ BOOL WINAPI SetupDiCreateDeviceInfoW(
                 DeviceInfoData->Reserved = (ULONG_PTR)deviceInfo;
                 ret = TRUE;
             }
-        }
-    }
-
-    if (ret == FALSE)
-    {
-        if (deviceInfo != NULL)
-        {
-            /* Remove deviceInfo from List */
-            RemoveEntryList(&deviceInfo->ListEntry);
-
-            /* Destroy deviceInfo */
-            DestroyDeviceInfo(deviceInfo);
         }
     }
 
@@ -2214,6 +2272,11 @@ BOOL WINAPI SetupDiGetDeviceInstanceIdW(
     if (DeviceInstanceId && DeviceInstanceIdSize == 0)
     {
         SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (devInfo->Removed)
+    {
+        SetLastError(ERROR_NO_SUCH_DEVINST);
         return FALSE;
     }
     TRACE("instance ID: %s\n", debugstr_w(devInfo->instanceId));
@@ -3006,7 +3069,7 @@ BOOL WINAPI SetupDiDeleteDeviceInterfaceRegKey(
         DWORD Reserved)
 {
     struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
-    BOOL ret = FALSE;
+    LONG rc;
 
     TRACE("%s(%p %p %d)\n", __FUNCTION__, DeviceInfoSet, DeviceInterfaceData, Reserved);
 
@@ -3024,9 +3087,9 @@ BOOL WINAPI SetupDiDeleteDeviceInterfaceRegKey(
         return FALSE;
     }
 
-    FIXME("%p %p %d\n", DeviceInfoSet, DeviceInterfaceData, Reserved);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return ret;
+    rc = DeleteInterfaceKey((struct DeviceInterface *)DeviceInterfaceData->Reserved, L"Device Parameters");
+    SetLastError(rc);
+    return (rc == ERROR_SUCCESS);
 }
 
 /***********************************************************************
@@ -3247,6 +3310,7 @@ BOOL WINAPI SetupDiGetDeviceInterfaceDetailA(
         if (!DeviceInterfaceDetailDataW)
         {
             SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
         }
         DeviceInterfaceDetailDataW->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
     }
@@ -3336,8 +3400,18 @@ BOOL WINAPI SetupDiGetDeviceInterfaceDetailW(
     {
         struct DeviceInterface *deviceInterface = (struct DeviceInterface *)DeviceInterfaceData->Reserved;
         LPCWSTR devName = deviceInterface->SymbolicLink;
-        DWORD sizeRequired = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W) +
+        DWORD sizeRequired = FIELD_OFFSET(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath) +
             (lstrlenW(devName) + 1) * sizeof(WCHAR);
+
+        /* The device is returned even if the buffer is too small */
+        if (DeviceInfoData)
+        {
+            memcpy(&DeviceInfoData->ClassGuid,
+                &deviceInterface->DeviceInfo->ClassGuid,
+                sizeof(GUID));
+            DeviceInfoData->DevInst = deviceInterface->DeviceInfo->dnDevInst;
+            DeviceInfoData->Reserved = (ULONG_PTR)deviceInterface->DeviceInfo;
+        }
 
         if (sizeRequired > DeviceInterfaceDetailDataSize)
         {
@@ -3349,14 +3423,6 @@ BOOL WINAPI SetupDiGetDeviceInterfaceDetailW(
         {
             strcpyW(DeviceInterfaceDetailData->DevicePath, devName);
             TRACE("DevicePath is %s\n", debugstr_w(DeviceInterfaceDetailData->DevicePath));
-            if (DeviceInfoData)
-            {
-                memcpy(&DeviceInfoData->ClassGuid,
-                    &deviceInterface->DeviceInfo->ClassGuid,
-                    sizeof(GUID));
-                DeviceInfoData->DevInst = deviceInterface->DeviceInfo->dnDevInst;
-                DeviceInfoData->Reserved = (ULONG_PTR)deviceInterface->DeviceInfo;
-            }
             ret = TRUE;
         }
     }
@@ -3564,6 +3630,10 @@ BOOL WINAPI SetupDiGetDeviceRegistryPropertyW(
             case ERROR_MORE_DATA:
                 lError = ERROR_INSUFFICIENT_BUFFER;
                 break;
+            case ERROR_FILE_NOT_FOUND:
+                /* The device does not have this property */
+                lError = ERROR_INVALID_DATA;
+                break;
             default:
                 break;
         }
@@ -3662,6 +3732,12 @@ BOOL WINAPI IntSetupDiSetDeviceRegistryPropertyAW(
         return FALSE;
     }
 
+    if (Property >= SPDRP_MAXIMUM_PROPERTY)
+    {
+        SetLastError(ERROR_INVALID_REG_PROPERTY);
+        return FALSE;
+    }
+
     deviceInfo = (struct DeviceInfo *)DeviceInfoData->Reserved;
 
     if (Property < sizeof(PropertyMap) / sizeof(PropertyMap[0])
@@ -3673,8 +3749,15 @@ BOOL WINAPI IntSetupDiSetDeviceRegistryPropertyAW(
         hKey = SETUPDI_OpenDevKey(set->HKLM, deviceInfo, KEY_SET_VALUE);
         if (hKey == INVALID_HANDLE_VALUE)
             return FALSE;
+        if (!PropertyBuffer && !PropertyBufferSize)
+        {
+            /* Delete the property */
+            l = RegDeleteValueW(hKey, PropertyMap[Property].nameW);
+            if (l == ERROR_FILE_NOT_FOUND)
+                l = ERROR_INVALID_DATA;
+        }
         /* Write new data */
-        if (isAnsi)
+        else if (isAnsi)
         {
             l = RegSetValueExA(
                 hKey, PropertyMap[Property].nameA, 0,
@@ -4014,6 +4097,8 @@ HKEY WINAPI SetupDiOpenClassRegKeyExW(
                                    samDesired,
                                    &key)))
             {
+                if (l == ERROR_FILE_NOT_FOUND && Flags == DIOCR_INSTALLER)
+                    l = ERROR_INVALID_CLASS;
                 SetLastError(l);
                 key = INVALID_HANDLE_VALUE;
             }
@@ -5141,6 +5226,7 @@ SetupDiRemoveDevice(
         SetLastError(GetErrorCodeFromCrCode(cr));
         return FALSE;
     }
+    deviceInfo->Removed = TRUE;
     return TRUE;
 }
 
@@ -5221,7 +5307,7 @@ SetupDiOpenDeviceInfoW(
         while (ItemList != &list->ListHead)
         {
             deviceInfo = CONTAINING_RECORD(ItemList, struct DeviceInfo, ListEntry);
-            if (!wcscmp(deviceInfo->instanceId, DeviceInstanceId))
+            if (!_wcsicmp(deviceInfo->instanceId, DeviceInstanceId))
                 break;
             deviceInfo = NULL;
             ItemList = ItemList->Flink;
@@ -6563,7 +6649,14 @@ HKEY WINAPI SetupDiOpenDevRegKey(
             }
             break;
         case DIREG_DRV:
+            if (IsUnregisteredDevice(devInfo))
+            {
+                SetLastError(ERROR_DEVINFO_NOT_REGISTERED);
+                break;
+            }
             key = SETUPDI_OpenDrvKey(RootKey, devInfo, samDesired);
+            if (key == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND)
+                SetLastError(ERROR_KEY_DOES_NOT_EXIST);
             break;
         default:
             WARN("unknown KeyType %d\n", KeyType);
