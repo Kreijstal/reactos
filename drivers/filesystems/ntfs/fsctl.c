@@ -369,6 +369,8 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     Status = FixupUpdateSequenceArray(DeviceExt,
                                       &DeviceExt->MasterFileTable->Ntfs,
                                       NtfsInfo->BytesPerFileRecord);
+    if (NT_SUCCESS(Status))
+        Status = NtfsCheckFileRecord(DeviceExt, NTFS_FILE_MFT, DeviceExt->MasterFileTable);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Invalid update sequence array in MFT record 0.\n");
@@ -545,6 +547,8 @@ NtfsReloadVolumeRecords(PDEVICE_EXTENSION Vcb)
                                 Vcb->NtfsInfo.BytesPerFileRecord, (PUCHAR)Record);
     if (NT_SUCCESS(Status))
         Status = FixupUpdateSequenceArray(Vcb, &Record->Ntfs, Vcb->NtfsInfo.BytesPerFileRecord);
+    if (NT_SUCCESS(Status))
+        Status = NtfsCheckFileRecord(Vcb, NTFS_FILE_MFT, Record);
     if (NT_SUCCESS(Status))
         Status = FindAttribute(Vcb, Record, AttributeData, L"", 0, &Context, &Vcb->MftDataOffset);
     if (!NT_SUCCESS(Status))

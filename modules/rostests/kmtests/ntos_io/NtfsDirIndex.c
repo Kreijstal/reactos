@@ -10,6 +10,9 @@
  * and a FILE_CREATE of an existing name reports STATUS_OBJECT_NAME_COLLISION
  * rather than re-inserting a duplicate key (which trips the NtfsInsertKey
  * ASSERT(Comparison != 0) in btree.c and corrupts the directory index).
+ *
+ * Does the same with a directory whose file record is so full that attributes,
+ * the $INDEX_ROOT among them, live in extension records.
  */
 
 #include <kmt_test.h>
@@ -593,7 +596,169 @@ NtfsDirIndexTest(VOID)
     }
 }
 
+#define CROWDED_FILES   120
+#define CROWDED_STREAMS 40
+
+/* Number of the test's files that a scan of the directory returns, each of them once */
+static
+ULONG
+CountFiles(
+    _In_ PCWSTR Dir,
+    _Out_writes_(CROWDED_FILES) PUCHAR Seen)
+{
+    PFILE_NAMES_INFORMATION Info, Buffer;
+    IO_STATUS_BLOCK IoStatus;
+    BOOLEAN Restart = TRUE;
+    ULONG Count = 0, Number, Scans = 0;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    RtlZeroMemory(Seen, CROWDED_FILES);
+    Status = NtfsKmtOpen(&Handle, Dir, FILE_LIST_DIRECTORY | SYNCHRONIZE, FILE_DIRECTORY_FILE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return 0;
+
+    Buffer = NtfsKmtAlloc(PAGE_SIZE);
+    while (Buffer != NULL && Scans++ < 100)
+    {
+        Status = ZwQueryDirectoryFile(Handle, NULL, NULL, NULL, &IoStatus, Buffer, PAGE_SIZE,
+                                      FileNamesInformation, FALSE, NULL, Restart);
+        Restart = FALSE;
+        if (!NT_SUCCESS(Status))
+        {
+            ok_eq_hex(Status, STATUS_NO_MORE_FILES);
+            break;
+        }
+
+        for (Info = Buffer; ; Info = (PFILE_NAMES_INFORMATION)((PUCHAR)Info + Info->NextEntryOffset))
+        {
+            /* file_NNN... */
+            if (Info->FileNameLength > 8 * sizeof(WCHAR) && Info->FileName[4] == L'_')
+            {
+                Number = (Info->FileName[5] - L'0') * 100 + (Info->FileName[6] - L'0') * 10 + Info->FileName[7] - L'0';
+                ok(Number < CROWDED_FILES && !Seen[Number], "File %lu returned twice\n", Number);
+                if (Number < CROWDED_FILES)
+                    Seen[Number] = 1;
+                Count++;
+            }
+            if (Info->NextEntryOffset == 0)
+                break;
+        }
+    }
+
+    if (Buffer != NULL)
+        ExFreePoolWithTag(Buffer, NTFS_KMT_TAG);
+    ZwClose(Handle);
+    return Count;
+}
+
+/* The streams of a directory fill its file record, until attributes have to leave it for
+ * another record. The index root is one that can: files must still come and go. */
+static
+VOID
+TestCrowdedDirectory(
+    _In_ PCWSTR Root,
+    _In_ ULONG FilesBefore)
+{
+    static UCHAR Seen[CROWDED_FILES];
+    WCHAR Dir[MAX_PATH], Path[MAX_PATH];
+    UCHAR Data[60], Check[60];
+    ULONG_PTR Length;
+    ULONG i, j, Failed = 0, Count;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    trace("%lu files before the streams\n", FilesBefore);
+    Status = NtfsKmtPrepareDirectory(Root, L"kmt_ntfs_crowded", Dir);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    for (i = 0; i < CROWDED_FILES; i++)
+    {
+        RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls\\file_%03lu_with_a_long_name", Dir, i);
+        Status = NtfsKmtCreateFileWithData(Path, &i, sizeof(i));
+        if (!NT_SUCCESS(Status) && Failed++ < 5)
+            ok(FALSE, "Creating file %lu failed: 0x%lx\n", i, Status);
+
+        for (j = 0; i + 1 == FilesBefore && j < CROWDED_STREAMS; j++)
+        {
+            NtfsKmtFillPattern(Data, sizeof(Data), j, 0);
+            RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls:stream_%lu", Dir, j);
+            Status = NtfsKmtCreateFileWithData(Path, Data, sizeof(Data));
+            if (!NT_SUCCESS(Status) && Failed++ < 5)
+                ok(FALSE, "Creating stream %lu failed: 0x%lx\n", j, Status);
+        }
+
+        if (i % 10 == 9)
+        {
+            Count = CountFiles(Dir, Seen);
+            ok(Count == i + 1, "%lu files, expected %lu\n", Count, i + 1);
+        }
+    }
+    ok_eq_ulong(Failed, 0UL);
+
+    /* All are there by name, and the streams are as they were written */
+    for (i = 0; i < CROWDED_FILES; i++)
+    {
+        RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls\\file_%03lu_with_a_long_name", Dir, i);
+        Status = NtfsKmtOpen(&Handle, Path, FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_NON_DIRECTORY_FILE);
+        ok(NT_SUCCESS(Status), "Opening file %lu failed: 0x%lx\n", i, Status);
+        if (NT_SUCCESS(Status))
+            ZwClose(Handle);
+    }
+    for (i = 0; i < CROWDED_STREAMS; i++)
+    {
+        RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls:stream_%lu", Dir, i);
+        Status = NtfsKmtOpen(&Handle, Path, FILE_READ_DATA | SYNCHRONIZE, 0);
+        ok(NT_SUCCESS(Status), "Opening stream %lu failed: 0x%lx\n", i, Status);
+        if (!NT_SUCCESS(Status))
+            continue;
+        Length = 0;
+        Status = NtfsKmtRead(Handle, 0, Check, sizeof(Check), &Length);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok(Length == sizeof(Check) && NtfsKmtCheckPattern(Check, sizeof(Check), i, 0) == (SIZE_T)-1,
+           "Stream %lu changed\n", i);
+        ZwClose(Handle);
+    }
+
+    /* Every other file, then the rest */
+    for (i = 0; i < CROWDED_FILES; i += 2)
+    {
+        RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls\\file_%03lu_with_a_long_name", Dir, i);
+        Status = NtfsKmtDelete(Path);
+        ok(NT_SUCCESS(Status), "Deleting file %lu failed: 0x%lx\n", i, Status);
+    }
+    Count = CountFiles(Dir, Seen);
+    ok_eq_ulong(Count, (ULONG)CROWDED_FILES / 2);
+    for (i = 0; i < CROWDED_FILES; i++)
+        ok(Seen[i] == i % 2, "File %lu is %s\n", i, Seen[i] ? "still there" : "gone");
+
+    for (i = 1; i < CROWDED_FILES; i += 2)
+    {
+        RtlStringCchPrintfW(Path, RTL_NUMBER_OF(Path), L"%ls\\file_%03lu_with_a_long_name", Dir, i);
+        Status = NtfsKmtDelete(Path);
+        ok(NT_SUCCESS(Status), "Deleting file %lu failed: 0x%lx\n", i, Status);
+    }
+    Count = CountFiles(Dir, Seen);
+    ok_eq_ulong(Count, 0UL);
+
+    Status = NtfsKmtDeleteTree(Dir);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+}
+
 START_TEST(NtfsDirIndex)
 {
+    WCHAR Root[MAX_PATH];
+
     NtfsDirIndexTest();
+
+    if (NtfsKmtFindVolume(Root, NULL))
+    {
+        /* The index root is small, big, or has given its entries to the allocation */
+        TestCrowdedDirectory(Root, 1);
+        TestCrowdedDirectory(Root, 4);
+        TestCrowdedDirectory(Root, 20);
+    }
 }

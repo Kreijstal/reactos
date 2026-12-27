@@ -151,10 +151,48 @@ NtfsFillDirEntryFixedPart(
         ((PFILE_ID_BOTH_DIR_INFORMATION)Buffer)->FileId = FileId;
 }
 
+/* As NtfsFillDirEntryFixedPart(), for a file whose record can't be read: what the entry of
+ * the directory's index knows about it */
+static
+VOID
+NtfsFillDirEntryFromIndex(
+    _In_ FILE_INFORMATION_CLASS FileInformationClass,
+    _In_ ULONGLONG MFTIndex,
+    _In_ PFILENAME_ATTRIBUTE FileName,
+    _Out_ PVOID Buffer)
+{
+    PFILE_DIRECTORY_INFORMATION Info = Buffer;
+
+    Info->CreationTime.QuadPart = FileName->CreationTime;
+    Info->LastAccessTime.QuadPart = FileName->LastAccessTime;
+    Info->LastWriteTime.QuadPart = FileName->LastWriteTime;
+    Info->ChangeTime.QuadPart = FileName->ChangeTime;
+    Info->EndOfFile.QuadPart = FileName->DataSize;
+    Info->AllocationSize.QuadPart = FileName->AllocatedSize;
+    NtfsFileFlagsToAttributes(FileName->FileAttributes, &Info->FileAttributes);
+
+    if (FileInformationClass != FileDirectoryInformation)
+    {
+        ((PFILE_FULL_DIR_INFORMATION)Buffer)->EaSize = (FileName->FileAttributes & NTFS_FILE_TYPE_REPARSE) ?
+            FileName->Extended.ReparseTag : FileName->Extended.EaInfo.PackedEaSize;
+    }
+
+    if (FileInformationClass == FileIdFullDirectoryInformation)
+        ((PFILE_ID_FULL_DIR_INFORMATION)Buffer)->FileId.QuadPart = MFTIndex;
+    else if (FileInformationClass == FileIdBothDirectoryInformation)
+        ((PFILE_ID_BOTH_DIR_INFORMATION)Buffer)->FileId.QuadPart = MFTIndex;
+}
+
 /**
 * @name NtfsGetDirEntryInformation
 *
 * Describes one file as an entry of a directory information class.
+*
+* @param FileRecord
+* The file's record, NULL if it is damaged.
+*
+* @param IndexName
+* What the directory's index holds about the file; only used without FileRecord.
 *
 * @param OverrideName
 * The name from the directory index, or "." or "..".
@@ -178,6 +216,7 @@ NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
                            FILE_INFORMATION_CLASS FileInformationClass,
                            PFILE_RECORD_HEADER FileRecord,
                            ULONGLONG MFTIndex,
+                           PFILENAME_ATTRIBUTE IndexName,
                            PCUNICODE_STRING OverrideName,
                            PVOID Buffer,
                            ULONG BufferLength,
@@ -205,6 +244,11 @@ NtfsGetDirEntryInformation(PDEVICE_EXTENSION DeviceExt,
     if (FileInformationClass == FileNamesInformation)
     {
         ((PFILE_NAMES_INFORMATION)Buffer)->FileNameLength = Length;
+    }
+    else if (FileRecord == NULL)
+    {
+        NtfsFillDirEntryFromIndex(FileInformationClass, MFTIndex, IndexName, Buffer);
+        ((PFILE_DIRECTORY_INFORMATION)Buffer)->FileNameLength = Length;
     }
     else
     {
@@ -300,7 +344,7 @@ NtfsGetDotEntry(PDEVICE_EXTENSION DeviceExt,
     if (NT_SUCCESS(Status))
     {
         Status = NtfsGetDirEntryInformation(DeviceExt, FileInformationClass, FileRecord,
-                                            MFTIndex, Name, Buffer, BufferLength,
+                                            MFTIndex, NULL, Name, Buffer, BufferLength,
                                             Written, First, TRUE);
     }
 
@@ -572,6 +616,7 @@ NtfsQueryDirectory(PNTFS_IRP_CONTEXT IrpContext)
                                                     FileInformationClass,
                                                     FileRecord,
                                                     MFTRecord,
+                                                    FoundName,
                                                     &EntryName,
                                                     Entry,
                                                     BufferLength - Offset,

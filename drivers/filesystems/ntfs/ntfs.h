@@ -677,6 +677,7 @@ typedef struct _B_TREE_FILENAME_NODE
     ULONG KeyCount;
     BOOLEAN HasValidVCN;
     BOOLEAN DiskNeedsUpdating;
+    ULONG Depth;    // Levels between the root and this node when it was read, see NTFS_MAX_INDEX_DEPTH
     ULONGLONG VCN;
     PB_TREE_KEY FirstKey;
 } B_TREE_FILENAME_NODE, *PB_TREE_FILENAME_NODE;
@@ -686,6 +687,9 @@ typedef struct _B_TREE_FILENAME_NODE
  * on disk, at the VCN its entry records; NtfsLoadChildNode() reads it from
  * IndexAllocationContext on the first descent. */
 #define NTFS_MAX_INDEX_NAME_LENGTH 8
+
+/* Deeper than any index this driver or Windows builds; past it the tree loops */
+#define NTFS_MAX_INDEX_DEPTH 32
 
 /* A tree describes one index of a file record: $I30 of a directory, or a view
  * index such as $O of $Extend\$ObjId. Keys are ordered by CollationRule. */
@@ -2200,6 +2204,12 @@ ReadFileRecord(PDEVICE_EXTENSION Vcb,
                ULONGLONG index,
                PFILE_RECORD_HEADER file);
 
+NTSTATUS
+NtfsReadExtensionRecord(PDEVICE_EXTENSION Vcb,
+                        PFILE_RECORD_HEADER BaseRecord,
+                        ULONGLONG Index,
+                        PFILE_RECORD_HEADER Record);
+
 /* As ReadFileRecord; with AllowUnused, a never-initialized (all-zero) slot
  * also reads successfully, as zeroes. */
 NTSTATUS
@@ -2307,6 +2317,17 @@ ReadVCN(PDEVICE_EXTENSION Vcb,
         ULONGLONG vcn,
         ULONG count,
         PVOID buffer);
+
+NTSTATUS
+NtfsCheckFileRecord(PDEVICE_EXTENSION Vcb,
+                    ULONGLONG Index,
+                    PFILE_RECORD_HEADER Record);
+
+NTSTATUS
+NtfsFixupIndexBuffer(PDEVICE_EXTENSION Vcb,
+                     PNTFS_ATTR_CONTEXT Context,
+                     PINDEX_BUFFER Buffer,
+                     ULONG BufferSize);
 
 NTSTATUS
 FixupUpdateSequenceArray(PDEVICE_EXTENSION Vcb,

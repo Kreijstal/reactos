@@ -101,6 +101,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoDeviceProperty.c
     ntos_io/IoEnumerateDevices.c
     ntos_io/IoMountLoadDriver.c
+    ntos_io/NtfsDamagedRecord.c
     ntos_io/NtfsDamagedVolume.c
     ntos_io/IoEvent.c
     ntos_io/IoFilesystem.c

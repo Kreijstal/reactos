@@ -39,6 +39,7 @@ typedef struct _TEST_LOOKASIDE_INFORMATION
 #define RECORD_SIZE     1024
 #define RECORD_COUNT    16
 #define MOUNT_COUNT     20
+#define ATTRIBUTE_OFFSET 0x80
 
 static PDRIVER_OBJECT TestDriverObject;
 static PDEVICE_OBJECT DiskDevice;
@@ -208,7 +209,7 @@ GetRecord(
     return DiskData + MFT_CLUSTER * CLUSTER_SIZE + Index * RECORD_SIZE;
 }
 
-/* A file record without attributes. The first one goes to offset 0x38. */
+/* A file record with $STANDARD_INFORMATION. The next attribute goes to ATTRIBUTE_OFFSET. */
 static
 PUCHAR
 BuildRecord(
@@ -224,10 +225,14 @@ BuildRecord(
     Put16(Record, 0x12, 1);             /* Links */
     Put16(Record, 0x14, 0x38);          /* First attribute */
     Put16(Record, 0x16, 1);             /* In use */
-    Put32(Record, 0x18, 0x40);          /* Bytes in use */
+    Put32(Record, 0x18, ATTRIBUTE_OFFSET + 8); /* Bytes in use */
     Put32(Record, 0x1C, RECORD_SIZE);
     Put32(Record, 0x2C, Index);
-    Put32(Record, 0x38, 0xFFFFFFFF);
+    Put32(Record, 0x38 + 0x00, 0x10);   /* $STANDARD_INFORMATION */
+    Put32(Record, 0x38 + 0x04, 0x48);
+    Put32(Record, 0x38 + 0x10, 0x30);
+    Put16(Record, 0x38 + 0x14, 0x18);
+    Put32(Record, ATTRIBUTE_OFFSET, 0xFFFFFFFF);
     Put16(Record, 0x30, 1);             /* Update sequence number */
     Put16(Record, 1 * SECTOR_SIZE - 2, 1);
     Put16(Record, 2 * SECTOR_SIZE - 2, 1);
@@ -260,31 +265,31 @@ BuildVolume(VOID)
 
     /* $MFT with its data */
     Record = BuildRecord(0);
-    Put32(Record, 0x38 + 0x00, 0x80);
-    Put32(Record, 0x38 + 0x04, 0x48);
-    Record[0x38 + 0x08] = 1;            /* Not resident */
-    Put16(Record, 0x38 + 0x0A, 0x40);
-    Put64(Record, 0x38 + 0x18, RECORD_SIZE * RECORD_COUNT / CLUSTER_SIZE - 1);
-    Put16(Record, 0x38 + 0x20, 0x40);   /* Mapping pairs */
-    Put64(Record, 0x38 + 0x28, RECORD_SIZE * RECORD_COUNT);
-    Put64(Record, 0x38 + 0x30, RECORD_SIZE * RECORD_COUNT);
-    Put64(Record, 0x38 + 0x38, RECORD_SIZE * RECORD_COUNT);
-    Record[0x38 + 0x40] = 0x11;
-    Record[0x38 + 0x41] = RECORD_SIZE * RECORD_COUNT / CLUSTER_SIZE;
-    Record[0x38 + 0x42] = MFT_CLUSTER;
-    Put32(Record, 0x38 + 0x48, 0xFFFFFFFF);
-    Put32(Record, 0x18, 0x38 + 0x48 + 8);
+    Put32(Record, ATTRIBUTE_OFFSET + 0x00, 0x80);
+    Put32(Record, ATTRIBUTE_OFFSET + 0x04, 0x48);
+    Record[ATTRIBUTE_OFFSET + 0x08] = 1;            /* Not resident */
+    Put16(Record, ATTRIBUTE_OFFSET + 0x0A, 0x40);
+    Put64(Record, ATTRIBUTE_OFFSET + 0x18, RECORD_SIZE * RECORD_COUNT / CLUSTER_SIZE - 1);
+    Put16(Record, ATTRIBUTE_OFFSET + 0x20, 0x40);   /* Mapping pairs */
+    Put64(Record, ATTRIBUTE_OFFSET + 0x28, RECORD_SIZE * RECORD_COUNT);
+    Put64(Record, ATTRIBUTE_OFFSET + 0x30, RECORD_SIZE * RECORD_COUNT);
+    Put64(Record, ATTRIBUTE_OFFSET + 0x38, RECORD_SIZE * RECORD_COUNT);
+    Record[ATTRIBUTE_OFFSET + 0x40] = 0x11;
+    Record[ATTRIBUTE_OFFSET + 0x41] = RECORD_SIZE * RECORD_COUNT / CLUSTER_SIZE;
+    Record[ATTRIBUTE_OFFSET + 0x42] = MFT_CLUSTER;
+    Put32(Record, ATTRIBUTE_OFFSET + 0x48, 0xFFFFFFFF);
+    Put32(Record, 0x18, ATTRIBUTE_OFFSET + 0x48 + 8);
 
     /* $Volume with the version 3.1 */
     Record = BuildRecord(3);
-    Put32(Record, 0x38 + 0x00, 0x70);
-    Put32(Record, 0x38 + 0x04, 0x28);
-    Put32(Record, 0x38 + 0x10, 12);     /* Value */
-    Put16(Record, 0x38 + 0x14, 0x18);
-    Record[0x38 + 0x18 + 8] = 3;
-    Record[0x38 + 0x18 + 9] = 1;
-    Put32(Record, 0x38 + 0x28, 0xFFFFFFFF);
-    Put32(Record, 0x18, 0x38 + 0x28 + 8);
+    Put32(Record, ATTRIBUTE_OFFSET + 0x00, 0x70);
+    Put32(Record, ATTRIBUTE_OFFSET + 0x04, 0x28);
+    Put32(Record, ATTRIBUTE_OFFSET + 0x10, 12);     /* Value */
+    Put16(Record, ATTRIBUTE_OFFSET + 0x14, 0x18);
+    Record[ATTRIBUTE_OFFSET + 0x18 + 8] = 3;
+    Record[ATTRIBUTE_OFFSET + 0x18 + 9] = 1;
+    Put32(Record, ATTRIBUTE_OFFSET + 0x28, 0xFFFFFFFF);
+    Put32(Record, 0x18, ATTRIBUTE_OFFSET + 0x28 + 8);
 }
 
 static
@@ -428,21 +433,21 @@ START_TEST(NtfsDamagedVolume)
     TestDamage(pZwQuerySystemInformation, "Attributes outside", TRUE);
 
     BuildVolume();
-    Put32(GetRecord(0), 0x38 + 0x04, 0x10000);
+    Put32(GetRecord(0), ATTRIBUTE_OFFSET + 0x04, 0x10000);
     TestDamage(pZwQuerySystemInformation, "Attribute too long", TRUE);
 
     BuildVolume();
-    Put16(GetRecord(0), 0x38 + 0x20, 0xFFF0);
+    Put16(GetRecord(0), ATTRIBUTE_OFFSET + 0x20, 0xFFF0);
     TestDamage(pZwQuerySystemInformation, "Mapping pairs outside", TRUE);
 
     /* An attribute list that cannot be read */
     BuildVolume();
-    Put32(GetRecord(0), 0x38, 0x20);
-    Put16(GetRecord(0), 0x38 + 0x20, 0xFFF0);
+    Put32(GetRecord(0), ATTRIBUTE_OFFSET, 0x20);
+    Put16(GetRecord(0), ATTRIBUTE_OFFSET + 0x20, 0xFFF0);
     TestDamage(pZwQuerySystemInformation, "Broken attribute list", TRUE);
 
     BuildVolume();
-    Put32(GetRecord(3), 0x38 + 0x10, 0x10000);
+    Put32(GetRecord(3), ATTRIBUTE_OFFSET + 0x10, 0x10000);
     TestDamage(pZwQuerySystemInformation, "Volume information too long", TRUE);
 
     /* Sizes in the boot sector that no volume has */
