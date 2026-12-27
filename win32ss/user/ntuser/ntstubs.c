@@ -765,7 +765,8 @@ NtUserSetInformationThread(IN HANDLE ThreadHandle,
             }
 
             hdesk = IntGetDesktopObjectHandle(gpdeskInputDesktop);
-            IntSetThreadDesktop(hdesk, FALSE);
+            if (!IntSetThreadDesktop(hdesk, FALSE))
+                Status = STATUS_UNSUCCESSFUL;
 
             break;
         }

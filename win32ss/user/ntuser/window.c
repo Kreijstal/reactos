@@ -607,8 +607,11 @@ LRESULT co_UserFreeWindow(PWND Window,
    else
    {
       Window->state2 |= WNDS2_INDESTROY;
-      Window->style &= ~WS_VISIBLE;
-      Window->head.pti->cVisWindows--;
+      if (Window->style & WS_VISIBLE)
+      {
+         Window->style &= ~WS_VISIBLE;
+         Window->head.pti->cVisWindows--;
+      }
 
       /* remove the window already at this point from the thread window list so we
          don't get into trouble when destroying the thread windows while we're still
@@ -700,6 +703,9 @@ LRESULT co_UserFreeWindow(PWND Window,
 
    if (ThreadData->MessageQueue->spwndActive == Window)
       ThreadData->MessageQueue->spwndActive = NULL;
+
+   if (ThreadData->MessageQueue->spwndActivePrev == Window)
+      ThreadData->MessageQueue->spwndActivePrev = NULL;
 
    if (ThreadData->MessageQueue->spwndCapture == Window)
    {

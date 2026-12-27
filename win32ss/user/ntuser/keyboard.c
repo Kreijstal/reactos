@@ -243,7 +243,15 @@ IntKeyboardUpdateLeds(
 VOID NTAPI
 UserInitKeyboard(HANDLE hKeyboardDevice)
 {
-    IntKeyboardGetIndicatorTrans(hKeyboardDevice, &gpKeyboardIndicatorTrans);
+    PKEYBOARD_INDICATOR_TRANSLATION pIndicatorTrans = NULL;
+
+    /* Replace that of the previous keyboard */
+    if (NT_SUCCESS(IntKeyboardGetIndicatorTrans(hKeyboardDevice, &pIndicatorTrans)))
+    {
+        if (gpKeyboardIndicatorTrans)
+            ExFreePoolWithTag(gpKeyboardIndicatorTrans, USERTAG_KBDTABLE);
+        gpKeyboardIndicatorTrans = pIndicatorTrans;
+    }
 
     SET_KEY_LOCKED(gafAsyncKeyState, VK_CAPITAL,
                    gIndicators.LedFlags & KEYBOARD_CAPS_LOCK_ON);

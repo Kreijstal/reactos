@@ -539,7 +539,7 @@ ClientLoadLibrary(
 NTSTATUS WINAPI
 User32CallClientLoadLibraryFromKernel(PVOID Arguments, ULONG ArgumentLength)
 {
-    BOOL bResult;
+    ULONG_PTR Result; /* The kernel expects the size of a HINSTANCE */
     PCLIENT_LOAD_LIBRARY_ARGUMENTS Argument;
 
     /* Retireve the callback parameters */
@@ -554,12 +554,12 @@ User32CallClientLoadLibraryFromKernel(PVOID Arguments, ULONG ArgumentLength)
     }
 
     /* Call the implementation of the callback */
-    bResult = ClientLoadLibrary(&Argument->strLibraryName,
+    Result = ClientLoadLibrary(&Argument->strLibraryName,
                                 &Argument->strInitFuncName,
                                 Argument->Unload,
                                 Argument->ApiHook);
 
-    return ZwCallbackReturn(&bResult, sizeof(HINSTANCE), STATUS_SUCCESS);
+    return ZwCallbackReturn(&Result, sizeof(Result), STATUS_SUCCESS);
 }
 
 NTSTATUS WINAPI
