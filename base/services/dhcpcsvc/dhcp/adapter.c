@@ -249,13 +249,21 @@ done:
     return dwError;
 }
 
+/* The name of the device is \DEVICE\TCPIP_{GUID}; an adapter is known by its GUID here */
+static const WCHAR *AdapterGuidName( const MIB_IFROW *Row ) {
+    const WCHAR *Name = wcschr(Row->wszName, L'{');
+
+    return Name ? Name : Row->wszName;
+}
+
 BOOL PrepareAdapterForService( PDHCP_ADAPTER Adapter ) {
     HKEY AdapterKey;
     DWORD Error = ERROR_SUCCESS, DhcpEnabled, Length = sizeof(DWORD);
 
     Adapter->DhclientState.config = &Adapter->DhclientConfig;
-    strncpy(Adapter->DhclientInfo.name, (char*)Adapter->IfMib.bDescr,
-            sizeof(Adapter->DhclientInfo.name));
+    _snprintf(Adapter->DhclientInfo.name, sizeof(Adapter->DhclientInfo.name), "%S",
+              AdapterGuidName(&Adapter->IfMib));
+    Adapter->DhclientInfo.name[sizeof(Adapter->DhclientInfo.name) - 1] = ANSI_NULL;
 
     AdapterKey = FindAdapterKey( Adapter );
     if( AdapterKey )
@@ -440,8 +448,7 @@ RemoveStaleAdapters(
         {
             Row = &Table->table[i];
             if (Row->dwIndex == Adapter->IfMib.dwIndex &&
-                Row->dwDescrLen == Adapter->IfMib.dwDescrLen &&
-                !memcmp(Row->bDescr, Adapter->IfMib.bDescr, Row->dwDescrLen))
+                !wcscmp(Row->wszName, Adapter->IfMib.wszName))
             {
                 break;
             }
@@ -713,14 +720,12 @@ PDHCP_ADAPTER AdapterFindIndex( unsigned int indx ) {
 PDHCP_ADAPTER AdapterFindName( const WCHAR *name ) {
     PDHCP_ADAPTER Adapter;
     PLIST_ENTRY ListEntry;
-    WCHAR UnicodeName[45];
 
     for( ListEntry = AdapterList.Flink;
          ListEntry != &AdapterList;
          ListEntry = ListEntry->Flink ) {
         Adapter = CONTAINING_RECORD( ListEntry, DHCP_ADAPTER, ListEntry );
-        mbstowcs(UnicodeName, (const CHAR *)Adapter->IfMib.bDescr, strlen((const CHAR *)Adapter->IfMib.bDescr) + 1);
-        if( !wcsicmp(UnicodeName, name ) ) return Adapter;
+        if( !wcsicmp( AdapterGuidName( &Adapter->IfMib ), name ) ) return Adapter;
     }
 
     return NULL;

@@ -134,6 +134,9 @@ DWORD getInterfaceMtuByIndex(DWORD index, PDWORD mtu);
 DWORD getInterfaceEntryByName(const char *name, PMIB_IFROW entry);
 DWORD getInterfaceEntryByIndex(DWORD index, PMIB_IFROW entry);
 
+/* Finds the description of the adapter with this GUID; Size is in characters */
+BOOL getAdapterDescription(const char *name, WCHAR *Description, DWORD Size);
+
 /* Converts the network-order bytes in addr to a printable string.  Returns
  * string.
  */

@@ -13,7 +13,7 @@
 #define IOCTL_NDIS_QUERY_GLOBAL_STATS CTL_CODE(FILE_DEVICE_PHYSICAL_NETCARD, 0, METHOD_OUT_DIRECT, FILE_ANY_ACCESS)
 #endif
 
-static void QueryMiniport(const char *guid)
+static void QueryMiniport(const WCHAR *guid)
 {
     WCHAR path[128];
     HANDLE h;
@@ -22,7 +22,7 @@ static void QueryMiniport(const char *guid)
     ULONGLONG buf[64];
     ULONG v;
 
-    _snwprintf(path, 128, L"\\\\?\\GLOBALROOT\\Device\\%S", guid);
+    _snwprintf(path, 128, L"\\\\?\\GLOBALROOT\\Device\\%s", guid);
     h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) { wprintf(L"   miniport %s: open failed %lu\n", path, GetLastError()); return; }
     oid = OID_GEN_XMIT_OK; v = 0;
@@ -64,8 +64,8 @@ int wmain(void)
                 r->dwIndex, r->dwType, r->dwOperStatus, r->dwAdminStatus, r->dwMtu, r->dwSpeed, r->bDescr,
                 r->dwInOctets, r->dwInUcastPkts, r->dwInNUcastPkts, r->dwInDiscards, r->dwInErrors, r->dwInUnknownProtos,
                 r->dwOutOctets, r->dwOutUcastPkts, r->dwOutNUcastPkts, r->dwOutDiscards, r->dwOutErrors);
-        if (r->bDescr[0] == '{')
-            QueryMiniport((const char *)r->bDescr);
+        if (wcschr(r->wszName, L'{'))
+            QueryMiniport(wcschr(r->wszName, L'{'));
     }
     return 0;
 }

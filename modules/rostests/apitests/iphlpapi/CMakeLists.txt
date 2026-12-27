@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     adapter.c
+    AdapterDescription.c
     AddressIndex.c
     ArpTool.c
     ConnectionName.c
@@ -16,6 +17,7 @@ list(APPEND SOURCE
     IpForwardEntry.c
     IpHelperV2.c
     NotifyIpInterfaceChange.c
+    PacketCounters.c
     PersistentRoutes.c
     RenewAddress.c
     RouteChange.c

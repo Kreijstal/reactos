@@ -133,6 +133,10 @@ typedef struct _IFInfo {
     IPAddrEntry        ip_addr;
 } IFInfo;
 
+/* Fills an MIB_IFROW: wszName is the name of the device (\DEVICE\TCPIP_{GUID}),
+ * bDescr the description of the adapter */
+VOID fillInterfaceEntry(const IFInfo *info, PMIB_IFROW entry);
+
 typedef struct _IP_SET_DATA {
     ULONG NteContext;
     ULONG NewAddress;
