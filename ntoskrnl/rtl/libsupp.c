@@ -598,7 +598,12 @@ BOOLEAN
 RtlpCreateAtomHandleTable(PRTL_ATOM_TABLE AtomTable)
 {
    AtomTable->ExHandleTable = ExCreateHandleTable(NULL);
-   return (AtomTable->ExHandleTable != NULL);
+   if (AtomTable->ExHandleTable == NULL)
+      return FALSE;
+
+   /* The entries are atoms and not objects: do not list them as open handles */
+   ExRemoveHandleTable(AtomTable->ExHandleTable);
+   return TRUE;
 }
 
 BOOLEAN

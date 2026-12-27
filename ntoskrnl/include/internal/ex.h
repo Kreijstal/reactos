@@ -562,6 +562,12 @@ ExChangeHandle(
 
 VOID
 NTAPI
+ExRemoveHandleTable(
+    IN PHANDLE_TABLE HandleTable
+);
+
+VOID
+NTAPI
 ExSweepHandleTable(
     IN PHANDLE_TABLE HandleTable,
     IN PEX_SWEEP_HANDLE_CALLBACK EnumHandleProcedure,

@@ -234,6 +234,97 @@ TestPageFiles(VOID)
     RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
 }
 
+/*
+ * The lists of open handles have the type of each object. They have no handles
+ * of the idle process: these would be the entries of the table with the process
+ * and thread IDs.
+ */
+static
+VOID
+TestHandleTypes(VOID)
+{
+    PSYSTEM_HANDLE_INFORMATION_EX Extended;
+    PSYSTEM_HANDLE_INFORMATION Handles;
+    ULONG_PTR Pid = (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueProcess;
+    HANDLE Objects[3] = { NULL, NULL, NULL };
+    ULONG Types[3] = { 0, 0, 0 }, ExtendedTypes[3] = { 0, 0, 0 };
+    ULONG Size = 4 * 1024 * 1024, Length, NoProcess, i;
+    ULONG_PTR Index;
+    PVOID Buffer;
+    NTSTATUS Status;
+
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), 0, Size);
+    if (!Buffer)
+    {
+        skip("No memory\n");
+        return;
+    }
+
+    Status = NtCreateEvent(&Objects[0], EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE);
+    ok_hex(Status, STATUS_SUCCESS);
+    Status = NtCreateEvent(&Objects[1], EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE);
+    ok_hex(Status, STATUS_SUCCESS);
+    Status = NtCreateSemaphore(&Objects[2], SEMAPHORE_ALL_ACCESS, NULL, 0, 1);
+    ok_hex(Status, STATUS_SUCCESS);
+
+    Status = NtQuerySystemInformation(SystemHandleInformation, Buffer, Size, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Handles = Buffer;
+        NoProcess = 0;
+        for (Index = 0; Index < Handles->NumberOfHandles; Index++)
+        {
+            if (Handles->Handles[Index].UniqueProcessId == 0)
+                NoProcess++;
+            for (i = 0; i < RTL_NUMBER_OF(Objects); i++)
+            {
+                if (Handles->Handles[Index].UniqueProcessId == (USHORT)Pid &&
+                    Handles->Handles[Index].HandleValue == (USHORT)(ULONG_PTR)Objects[i])
+                {
+                    Types[i] = Handles->Handles[Index].ObjectTypeIndex;
+                }
+            }
+        }
+        ok(NoProcess == 0, "%lu handles without a process\n", NoProcess);
+        ok(Types[0] != 0, "The event has no type\n");
+        ok(Types[2] != 0, "The semaphore has no type\n");
+        ok(Types[0] == Types[1], "Two events have the types %lu and %lu\n", Types[0], Types[1]);
+        ok(Types[0] != Types[2], "An event and a semaphore have the type %lu\n", Types[0]);
+    }
+
+    Status = NtQuerySystemInformation(SystemExtendedHandleInformation, Buffer, Size, &Length);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Extended = Buffer;
+        NoProcess = 0;
+        for (Index = 0; Index < Extended->NumberOfHandles; Index++)
+        {
+            if (Extended->Handles[Index].UniqueProcessId == 0)
+                NoProcess++;
+            for (i = 0; i < RTL_NUMBER_OF(Objects); i++)
+            {
+                if (Extended->Handles[Index].UniqueProcessId == Pid &&
+                    Extended->Handles[Index].HandleValue == (ULONG_PTR)Objects[i])
+                {
+                    ExtendedTypes[i] = Extended->Handles[Index].ObjectTypeIndex;
+                }
+            }
+        }
+        ok(NoProcess == 0, "%lu handles without a process\n", NoProcess);
+        for (i = 0; i < RTL_NUMBER_OF(Objects); i++)
+        {
+            ok(ExtendedTypes[i] != 0 && ExtendedTypes[i] == Types[i],
+               "Object %lu has the types %lu and %lu\n", i, Types[i], ExtendedTypes[i]);
+        }
+    }
+
+    for (i = 0; i < RTL_NUMBER_OF(Objects); i++)
+        NtClose(Objects[i]);
+    RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+}
+
 START_TEST(NtQuerySystemInformation)
 {
     NTSTATUS Status;
@@ -247,4 +338,5 @@ START_TEST(NtQuerySystemInformation)
     TestBootDriverModuleNames();
     TestSmssThreadStartAddresses();
     TestPageFiles();
+    TestHandleTypes();
 }
