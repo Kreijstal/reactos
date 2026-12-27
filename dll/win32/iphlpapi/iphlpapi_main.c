@@ -295,7 +295,7 @@ DWORD WINAPI ConvertInterfaceIndexToLuid(NET_IFINDEX InterfaceIndex,
     status = getInterfaceInfoByIndex(tcpFile, InterfaceIndex, &ifInfo);
     closeTcpFile(tcpFile);
     if (!NT_SUCCESS(status))
-        return ERROR_NOT_FOUND;
+        return ERROR_FILE_NOT_FOUND;
 
     luidFromInterface(ifInfo.if_info.ent.if_index, ifInfo.if_info.ent.if_type,
                       ifInfo.if_info.ent.if_descr, ifInfo.if_info.ent.if_descrlen,
@@ -317,7 +317,7 @@ DWORD WINAPI ConvertInterfaceLuidToIndex(const NET_LUID *InterfaceLuid,
     *InterfaceIndex = 0;
     ret = getInterfaceInfoForLuid(InterfaceLuid, &ifInfo);
     if (ret != NO_ERROR)
-        return ret;
+        return ret == ERROR_NOT_FOUND ? ERROR_FILE_NOT_FOUND : ret;
 
     *InterfaceIndex = ifInfo.if_info.ent.if_index;
     return NO_ERROR;
@@ -524,7 +524,7 @@ DWORD WINAPI ConvertInterfaceLuidToGuid(const NET_LUID *InterfaceLuid,
     ZeroMemory(InterfaceGuid, sizeof(*InterfaceGuid));
     ret = getInterfaceInfoForLuid(InterfaceLuid, &ifInfo);
     if (ret != NO_ERROR)
-        return ret;
+        return ret == ERROR_NOT_FOUND ? ERROR_FILE_NOT_FOUND : ret;
 
     if (!guidFromInterfaceName(ifInfo.if_info.ent.if_descr,
                                ifInfo.if_info.ent.if_descrlen,
@@ -4662,6 +4662,84 @@ isIpFamily(ADDRESS_FAMILY Family)
 }
 
 /******************************************************************
+ *    ConvertLengthToIpv4Mask (IPHLPAPI.@)
+ */
+DWORD WINAPI ConvertLengthToIpv4Mask(ULONG MaskLength, ULONG *Mask)
+{
+    TRACE("MaskLength %lu, Mask %p\n", MaskLength, Mask);
+
+    if (!Mask)
+        return ERROR_INVALID_PARAMETER;
+    if (MaskLength > 32)
+    {
+        *Mask = INADDR_NONE;
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    *Mask = MaskLength ? htonl(0xFFFFFFFF << (32 - MaskLength)) : 0;
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    ConvertGuidToStringW (IPHLPAPI.@)
+ */
+DWORD WINAPI ConvertGuidToStringW(const GUID *Guid, WCHAR *String, DWORD Length)
+{
+    TRACE("Guid %p, String %p, Length %lu\n", Guid, String, Length);
+
+    if (!Guid || !String)
+        return ERROR_INVALID_PARAMETER;
+    if (Length < sizeof("{00000000-0000-0000-0000-000000000000}"))
+        return ERROR_INSUFFICIENT_BUFFER;
+
+    _snwprintf(String, Length, L"{%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+               Guid->Data1, Guid->Data2, Guid->Data3, Guid->Data4[0], Guid->Data4[1], Guid->Data4[2],
+               Guid->Data4[3], Guid->Data4[4], Guid->Data4[5], Guid->Data4[6], Guid->Data4[7]);
+    return NO_ERROR;
+}
+
+/******************************************************************
+ *    ConvertGuidToStringA (IPHLPAPI.@)
+ */
+DWORD WINAPI ConvertGuidToStringA(const GUID *Guid, CHAR *String, DWORD Length)
+{
+    WCHAR StringW[sizeof("{00000000-0000-0000-0000-000000000000}")];
+    DWORD ret;
+
+    if (!String)
+        return ERROR_INVALID_PARAMETER;
+    ret = ConvertGuidToStringW(Guid, StringW, min(Length, ARRAYSIZE(StringW)));
+    if (ret == NO_ERROR)
+        WideCharToMultiByte(CP_ACP, 0, StringW, -1, String, Length, NULL, NULL);
+    return ret;
+}
+
+/******************************************************************
+ *    ConvertStringToGuidW (IPHLPAPI.@)
+ */
+DWORD WINAPI ConvertStringToGuidW(const WCHAR *String, GUID *Guid)
+{
+    UNICODE_STRING GuidString;
+
+    TRACE("String %s, Guid %p\n", debugstr_w(String), Guid);
+
+    if (!String || !Guid)
+        return ERROR_INVALID_PARAMETER;
+    RtlInitUnicodeString(&GuidString, String);
+    return NT_SUCCESS(RtlGUIDFromString(&GuidString, Guid)) ? NO_ERROR : ERROR_INVALID_PARAMETER;
+}
+
+/******************************************************************
+ *    GetCurrentThreadCompartmentId (IPHLPAPI.@)
+ *
+ * The TCP/IP driver has one compartment.
+ */
+NET_IF_COMPARTMENT_ID WINAPI GetCurrentThreadCompartmentId(VOID)
+{
+    return NET_IF_COMPARTMENT_ID_PRIMARY;
+}
+
+/******************************************************************
  *    GetIpForwardTable2 (IPHLPAPI.@)
  */
 DWORD WINAPI GetIpForwardTable2(ADDRESS_FAMILY Family, MIB_IPFORWARD_TABLE2 **Table)
@@ -4791,14 +4869,20 @@ static VOID
 unicastRowFromAddress(const MIB_IPADDRROW *Address, PMIB_UNICASTIPADDRESS_ROW Row)
 {
     SYSTEM_TIMEOFDAY_INFORMATION TimeOfDay;
+    const char *Name = getInterfaceNameByIndex(Address->dwIndex);
+    DWORD Flags = 0;
 
     ZeroMemory(Row, sizeof(*Row));
     Row->Address.Ipv4.sin_family = AF_INET;
     Row->Address.Ipv4.sin_addr.S_un.S_addr = Address->dwAddr;
     Row->InterfaceIndex = Address->dwIndex;
     ConvertInterfaceIndexToLuid(Row->InterfaceIndex, &Row->InterfaceLuid);
-    Row->PrefixOrigin = IpPrefixOriginOther;
-    Row->SuffixOrigin = IpSuffixOriginOther;
+    if (Name)
+    {
+        QueryFlags((PUCHAR)Name, strlen(Name), &Flags);
+        consumeInterfaceName(Name);
+    }
+    getAddressOrigin(Address->dwAddr, Flags, &Row->PrefixOrigin, &Row->SuffixOrigin);
     Row->ValidLifetime = 0xFFFFFFFF;
     Row->PreferredLifetime = 0xFFFFFFFF;
     Row->OnLinkPrefixLength = prefixLengthFromMask(Address->dwMask);

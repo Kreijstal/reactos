@@ -264,7 +264,6 @@ EnumerateServerName(
     *Ptr = &ServerAddress->Next;
 }
 
-static
 VOID
 QueryFlags(
     _In_ PUCHAR Interface,
@@ -306,7 +305,44 @@ QueryFlags(
         RegCloseKey(InterfaceKey);
     }
 
+#if (NTDDI_VERSION >= NTDDI_VISTA)
+    /* The driver has only IPv4 */
+    *Flags |= IP_ADAPTER_IPV4_ENABLED;
+#endif
+
     // FIXME: handle 0x8 -> 0x20
+}
+
+VOID
+getAddressOrigin(
+    _In_ DWORD Address,
+    _In_ DWORD AdapterFlags,
+    _Out_ IP_PREFIX_ORIGIN *PrefixOrigin,
+    _Out_ IP_SUFFIX_ORIGIN *SuffixOrigin)
+{
+    DWORD HostAddress = ntohl(Address);
+
+    if ((HostAddress >> 24) == 127)
+    {
+        *PrefixOrigin = IpPrefixOriginWellKnown;
+        *SuffixOrigin = IpSuffixOriginWellKnown;
+    }
+    else if ((HostAddress >> 16) == 0xA9FE)
+    {
+        /* 169.254.x.x: the machine chose it itself */
+        *PrefixOrigin = IpPrefixOriginWellKnown;
+        *SuffixOrigin = IpSuffixOriginLinkLayerAddress;
+    }
+    else if (AdapterFlags & IP_ADAPTER_DHCP_ENABLED)
+    {
+        *PrefixOrigin = IpPrefixOriginDhcp;
+        *SuffixOrigin = IpSuffixOriginDhcp;
+    }
+    else
+    {
+        *PrefixOrigin = IpPrefixOriginManual;
+        *SuffixOrigin = IpSuffixOriginManual;
+    }
 }
 
 static
@@ -808,6 +844,11 @@ GetAdaptersAddresses(
                         Ptr = (BYTE*)(CurrentAA->FriendlyName + 1);
                     }
                 }
+                else
+                {
+                    /* An empty string and not NULL: the end of the description */
+                    CurrentAA->FriendlyName = CurrentAA->Description + wcslen(CurrentAA->Description);
+                }
 
                 /* The DNS Servers */
                 if (!(Flags & GAA_FLAG_SKIP_DNS_SERVER))
@@ -933,10 +974,12 @@ GetAdaptersAddresses(
                         UnicastAddress->Length = sizeof(IP_ADAPTER_UNICAST_ADDRESS);
                         UnicastAddress->Next = CurrentAA->FirstUnicastAddress;
 
-                        // FIXME: Put meaningful value here
-                        UnicastAddress->Flags = 0;
-                        UnicastAddress->PrefixOrigin = IpPrefixOriginOther;
-                        UnicastAddress->SuffixOrigin = IpSuffixOriginOther;
+                        getAddressOrigin(AddrEntries[j].iae_addr, CurrentAA->Flags,
+                                         &UnicastAddress->PrefixOrigin, &UnicastAddress->SuffixOrigin);
+                        /* The names of the machine have the addresses other machines can use */
+                        UnicastAddress->Flags = (AddrEntries[j].iae_addr != 0 &&
+                                                 UnicastAddress->PrefixOrigin != IpPrefixOriginWellKnown) ?
+                                                IP_ADAPTER_ADDRESS_DNS_ELIGIBLE : 0;
                         UnicastAddress->DadState = IpDadStatePreferred;
                         UnicastAddress->ValidLifetime = 0xFFFFFFFF;
                         UnicastAddress->PreferredLifetime = 0xFFFFFFFF;
@@ -998,8 +1041,14 @@ Success:
     /* We're done */
     HeapFree(GetProcessHeap(), 0, InterfacesList);
     NtClose(TcpFile);
-    *pOutBufLen = TotalSize;
-    TRACE("TotalSize: %x\n", *pOutBufLen);
+    TRACE("TotalSize: %x\n", TotalSize);
+    if (TotalSize > *pOutBufLen)
+    {
+        /* Something did not fit and is missing */
+        *pOutBufLen = TotalSize;
+        return ERROR_BUFFER_OVERFLOW;
+    }
+    /* The size stays the one of the caller, who can use it for the next call */
     return ERROR_SUCCESS;
 
 Error:
