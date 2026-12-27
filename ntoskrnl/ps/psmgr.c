@@ -532,6 +532,12 @@ PspInitPhase0(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
     if (!PspCidTable) return FALSE;
 
     /*
+     * The entries of this table are processes and threads and not handles: keep
+     * it out of the list of handle tables, which is there to list open handles.
+     */
+    ExRemoveHandleTable(PspCidTable);
+
+    /*
      * Like Windows, hand out process and thread IDs in FIFO order, so that the
      * ID of an object that just went away is not given to the very next one.
      * Software that keys state by PID (e.g. the MSYS2/Cygwin console code) gets

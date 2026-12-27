@@ -70,7 +70,12 @@ AlpcInitSystem(VOID)
         return FALSE;
 
     AlpcpMessageTable = ExCreateHandleTable(NULL);
-    return (AlpcpMessageTable != NULL);
+    if (AlpcpMessageTable == NULL)
+        return FALSE;
+
+    /* The entries are messages and not objects: do not list them as open handles */
+    ExRemoveHandleTable(AlpcpMessageTable);
+    return TRUE;
 }
 
 NTSTATUS
