@@ -784,6 +784,10 @@ co_IntSetForegroundMessageQueue(
    else
       ptiPrev = gptiForeground;
 
+   /* The previous thread can end during the callbacks below */
+   if (ptiPrev)
+      IntReferenceThreadInfo(ptiPrev);
+
    if (Wnd)
    {
       ptiChg = Wnd->head.pti;
@@ -882,7 +886,7 @@ co_IntSetForegroundMessageQueue(
                  //ERR("SFWAMQ : SAW I pti 0x%p hWnd 0x%p\n", ptiChg, Wnd ? UserHMGetHandle(Wnd) : NULL);
                  Ret = co_IntSetActiveWindow(Wnd, MouseActivate, TRUE/*Type*/, FALSE);
                  //if (!Ret) ERR("SFWAMQ : ISAW : return error\n");
-                 return Ret;
+                 goto Exit;
               }
           }
       }
@@ -902,6 +906,10 @@ co_IntSetForegroundMessageQueue(
           IntDeactivateWindow(pti, tid);
       }
    }
+
+Exit:
+   if (ptiPrev)
+      IntDereferenceThreadInfo(ptiPrev);
    return Ret;
 }
 

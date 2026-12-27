@@ -3028,15 +3028,21 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
        ti->spwndDefaultIme && (ti->spwndDefaultIme != Window) &&
        !(Window->state & WNDS_DESTROYED) && !IS_WND_IMELIKE(Window))
    {
+       PWND pwndIme = ti->spwndDefaultIme;
+       USER_REFERENCE_ENTRY ImeRef;
+       BOOL bDestroy;
+
        if (IS_WND_CHILD(Window))
-       {
-           if (IntImeCanDestroyDefIMEforChild(ti->spwndDefaultIme, Window))
-               co_UserDestroyWindow(ti->spwndDefaultIme);
-       }
+           bDestroy = IntImeCanDestroyDefIMEforChild(pwndIme, Window);
        else
+           bDestroy = IntImeCanDestroyDefIME(pwndIme, Window);
+
+       if (bDestroy)
        {
-           if (IntImeCanDestroyDefIME(ti->spwndDefaultIme, Window))
-               co_UserDestroyWindow(ti->spwndDefaultIme);
+           /* Its own WM_DESTROY handler can destroy it, too */
+           UserRefObjectCo(pwndIme, &ImeRef);
+           co_UserDestroyWindow(pwndIme);
+           UserDerefObjectCo(pwndIme);
        }
    }
 
