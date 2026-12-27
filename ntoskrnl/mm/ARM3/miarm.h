@@ -2613,7 +2613,8 @@ MiInsertVadEx(
     _In_ ULONG_PTR LowestAddress,
     _In_ ULONG_PTR HighestAddress,
     _In_ ULONG_PTR Alignment,
-    _In_ ULONG AllocationType);
+    _In_ ULONG AllocationType,
+    _In_ SIZE_T CommitCharge);
 
 VOID
 NTAPI
