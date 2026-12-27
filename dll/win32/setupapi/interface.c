@@ -167,7 +167,10 @@ SETUP_CreateInterfaceList(
             &hKey);
         RegCloseKey(hEnumKey);
         if (rc != ERROR_SUCCESS)
-            goto cleanup;
+        {
+            /* The device does not exist any more, only its interface was left behind */
+            continue;
+        }
         dwLength = sizeof(KeyBuffer) - sizeof(WCHAR);
         rc = RegQueryValueExW(hKey, ClassGUID, NULL, NULL, (LPBYTE)KeyBuffer, &dwLength);
         RegCloseKey(hKey);
@@ -185,6 +188,9 @@ SETUP_CreateInterfaceList(
         /* If current device doesn't match the list GUID (if any), skip this entry */
         if (!IsEqualIID(&list->ClassGuid, &GUID_NULL) && !IsEqualIID(&list->ClassGuid, &ClassGuid))
             continue;
+
+        /* Its interfaces share one device info element */
+        deviceInfo = NULL;
 
         /* Enumerate subkeys of hDeviceInstanceKey (ie "#ReferenceString" in IoRegisterDeviceInterface). Skip entries that don't start with '#' */
         j = 0;
@@ -206,16 +212,30 @@ SETUP_CreateInterfaceList(
             /* Open sub key */
             if (hReferenceKey != NULL)
                 RegCloseKey(hReferenceKey);
+            hReferenceKey = NULL;
             rc = RegOpenKeyExW(hDeviceInstanceKey, KeyBuffer, 0, KEY_QUERY_VALUE, &hReferenceKey);
             if (rc != ERROR_SUCCESS)
                 goto cleanup;
+
+            /* The interface is present while the driver has it enabled */
+            LinkedValue = 0;
+            rc = RegOpenKeyExW(hReferenceKey, Control, 0, KEY_QUERY_VALUE, &hControlKey);
+            if (rc == ERROR_SUCCESS)
+            {
+                dwLength = sizeof(DWORD);
+                if (RegQueryValueExW(hControlKey, Linked, NULL, &dwRegType, (LPBYTE)&LinkedValue, &dwLength) != ERROR_SUCCESS
+                    || dwRegType != REG_DWORD)
+                    LinkedValue = 0;
+                RegCloseKey(hControlKey);
+            }
+            if (OnlyPresentInterfaces && !LinkedValue)
+                continue;
 
             /* Read SymbolicLink value */
             rc = RegQueryValueExW(hReferenceKey, SymbolicLink, NULL, &dwRegType, NULL, &dwLength);
             if (rc != ERROR_SUCCESS)
             {
                 /* Skip device interface with invalid reference value (i.e. interface not actually available for this device) */
-                RegCloseKey(hReferenceKey);
                 continue;
             }
             if (dwRegType != REG_SZ)
@@ -226,13 +246,16 @@ SETUP_CreateInterfaceList(
 
             /* We have found a device */
             /* Step 1. Create a device info element */
-            if (!CreateDeviceInfo(list, InstancePath, &ClassGuid, &deviceInfo))
+            if (!deviceInfo)
             {
-                rc = GetLastError();
-                goto cleanup;
+                if (!CreateDeviceInfo(list, InstancePath, &ClassGuid, &deviceInfo))
+                {
+                    rc = GetLastError();
+                    goto cleanup;
+                }
+                TRACE("Adding device %s to list\n", debugstr_w(InstancePath));
+                InsertTailList(&list->ListHead, &deviceInfo->ListEntry);
             }
-            TRACE("Adding device %s to list\n", debugstr_w(InstancePath));
-            InsertTailList(&list->ListHead, &deviceInfo->ListEntry);
 
             /* Step 2. Create an interface list for this element */
             HeapFree(GetProcessHeap(), 0, pSymbolicLink);
@@ -255,27 +278,8 @@ SETUP_CreateInterfaceList(
             /* Step 3. Update flags */
             if (KeyBuffer[1] == '\0')
                 interfaceInfo->Flags |= SPINT_DEFAULT;
-            rc = RegOpenKeyExW(hReferenceKey, Control, 0, KEY_QUERY_VALUE, &hControlKey);
-            if (rc != ERROR_SUCCESS)
-            {
-#if 0
-                if (OnlyPresentInterfaces)
-                {
-                    DestroyDeviceInterface(interfaceInfo);
-                    continue;
-                }
-                else
-                    interfaceInfo->Flags |= SPINT_REMOVED;
-#endif
-            }
-            else
-            {
-                dwLength = sizeof(DWORD);
-                if (RegQueryValueExW(hControlKey, Linked, NULL, &dwRegType, (LPBYTE)&LinkedValue, &dwLength) == ERROR_SUCCESS
-                    && dwRegType == REG_DWORD && LinkedValue)
-                    interfaceInfo->Flags |= SPINT_ACTIVE;
-                RegCloseKey(hControlKey);
-            }
+            if (LinkedValue)
+                interfaceInfo->Flags |= SPINT_ACTIVE;
 
             TRACE("Adding interface %s to list\n", debugstr_w(pSymbolicLink));
             InsertTailList(&deviceInfo->InterfaceListHead, &interfaceInfo->ListEntry);
