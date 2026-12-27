@@ -689,3 +689,76 @@ Cleanup:
     Status = NtfsKmtDeleteTree(Dir);
     ok_eq_hex(Status, STATUS_SUCCESS);
 }
+
+/* The first four records of the MFT have copies in $MFTMirr. A record the power failed on
+ * is read from there, and put back; a copy that fell behind is made anew. */
+START_TEST(NtfsMftMirror)
+{
+    NTFS_VOLUME_DATA_BUFFER VolumeData;
+    WCHAR Root[MAX_PATH], Letter;
+    PUCHAR Main, Copy;
+    LONGLONG CopyLcn;
+    HANDLE Volume;
+    ULONG i;
+    NTSTATUS Status;
+
+    if (!NtfsKmtFindVolume(Root, &Letter))
+    {
+        ok(FALSE, "No writable NTFS volume found (attach an NTFS data disk)\n");
+        return;
+    }
+    Status = NtfsKmtOpenVolume(Letter, FILE_READ_DATA, &Volume);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    Status = NtfsKmtFsctl(Volume, FSCTL_GET_NTFS_VOLUME_DATA, NULL, 0, &VolumeData, sizeof(VolumeData), NULL);
+    ZwClose(Volume);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status) ||
+        skip(VolumeData.BytesPerFileRecordSegment == RECORD_SIZE, "Other size of file records\n"))
+    {
+        return;
+    }
+    CopyLcn = VolumeData.Mft2StartLcn.QuadPart;
+
+    Main = NtfsKmtAlloc(BLOCK_SIZE);
+    Copy = NtfsKmtAlloc(BLOCK_SIZE);
+    if (skip(Main != NULL && Copy != NULL, "Out of memory\n"))
+        goto Cleanup;
+
+    /* Round 0 to 3: this record is half written. 4 to 7: the same with its copy. 8: the copy of
+     * record 0 is an old one. */
+    for (i = 0; i <= 2 * 4; i++)
+    {
+        LONGLONG Lcn = i < 4 ? -1 : CopyLcn;
+
+        Status = AccessVolume(Letter, Lcn, 0, Main, BLOCK_SIZE, FALSE);
+        if (!NT_SUCCESS(Status))
+            break;
+        if (i < 8)
+            Main[(i % 4) * RECORD_SIZE + 1022] ^= 0x55;
+        else
+            Main[8] ^= 0x55;
+        Status = AccessVolume(Letter, Lcn, 0, Main, BLOCK_SIZE, TRUE);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        /* Mounts the volume */
+        Status = AccessVolume(Letter, -1, 0, Main, BLOCK_SIZE, FALSE);
+        ok(NT_SUCCESS(Status), "Round %lu: the volume isn't there: 0x%lx\n", i, Status);
+        if (!NT_SUCCESS(Status))
+            break;
+        Status = AccessVolume(Letter, CopyLcn, 0, Copy, BLOCK_SIZE, FALSE);
+        if (!NT_SUCCESS(Status))
+            break;
+        ok(Main[(i % 4) * RECORD_SIZE + 1022] == Main[(i % 4) * RECORD_SIZE + Get16(Main + (i % 4) * RECORD_SIZE, 4)],
+           "Round %lu: the record is still damaged\n", i);
+        ok(RtlEqualMemory(Main, Copy, BLOCK_SIZE), "Round %lu: the records and their copies differ\n", i);
+    }
+
+Cleanup:
+    if (Main != NULL)
+        ExFreePoolWithTag(Main, NTFS_KMT_TAG);
+    if (Copy != NULL)
+        ExFreePoolWithTag(Copy, NTFS_KMT_TAG);
+}

@@ -2735,8 +2735,56 @@ NtfsLoadUpCaseTable(PDEVICE_EXTENSION Vcb)
     return NtfsReadUpCaseTable(Vcb);
 }
 
+/* Turns a file record from its on-disk form into the one in memory. */
 static NTSTATUS
-ReadFileRecordInternal(PDEVICE_EXTENSION Vcb,
+NtfsFixupFileRecord(PDEVICE_EXTENSION Vcb,
+                    PFILE_RECORD_HEADER Record)
+{
+    ULONG RecordSize = Vcb->NtfsInfo.BytesPerFileRecord;
+
+    ASSERT(Vcb->NtfsInfo.BytesPerSector != 0);
+    if (Record->Ntfs.Type != NRH_FILE_TYPE ||
+        Record->Ntfs.UsaCount != RecordSize / Vcb->NtfsInfo.BytesPerSector + 1 ||
+        Record->Ntfs.UsaOffset < sizeof(NTFS_RECORD_HEADER) ||
+        (ULONG)Record->Ntfs.UsaOffset + Record->Ntfs.UsaCount * sizeof(USHORT) > RecordSize)
+        return STATUS_FILE_CORRUPT_ERROR;
+
+    /* Apply update sequence array fixups. */
+    DPRINT("Sequence number: %u\n", Record->SequenceNumber);
+    return FixupUpdateSequenceArray(Vcb, &Record->Ntfs, RecordSize);
+}
+
+/* Reads one of the first records of the MFT from its copy in $MFTMirr, which
+ * the boot sector locates: $MFT's own record can be the one that is damaged,
+ * when the power went away while it was written. */
+NTSTATUS
+NtfsReadFileRecordCopy(PDEVICE_EXTENSION Vcb,
+                       ULONGLONG Index,
+                       PFILE_RECORD_HEADER Record)
+{
+    NTSTATUS Status;
+
+    if (Index >= NTFS_MIRRORED_RECORDS ||
+        Vcb->NtfsInfo.MftMirrStart.QuadPart == 0 ||
+        Vcb->NtfsInfo.MftMirrStart.QuadPart >= Vcb->NtfsInfo.ClusterCount)
+        return STATUS_FILE_CORRUPT_ERROR;
+
+    Status = NtfsReadDiskCached(Vcb,
+                                Vcb->NtfsInfo.MftMirrStart.QuadPart * Vcb->NtfsInfo.BytesPerCluster +
+                                Index * Vcb->NtfsInfo.BytesPerFileRecord,
+                                Vcb->NtfsInfo.BytesPerFileRecord,
+                                (PUCHAR)Record);
+    if (NT_SUCCESS(Status))
+        Status = NtfsFixupFileRecord(Vcb, Record);
+    if (NT_SUCCESS(Status))
+        Status = NtfsCheckFileRecord(Vcb, Index, Record);
+    if (NT_SUCCESS(Status))
+        DPRINT1("File record %I64u is damaged, using its copy\n", Index);
+    return Status;
+}
+
+static NTSTATUS
+NtfsReadMftRecord(PDEVICE_EXTENSION Vcb,
                ULONGLONG index,
                PFILE_RECORD_HEADER file,
                BOOLEAN AllowUnused)
@@ -2775,16 +2823,7 @@ ReadFileRecordInternal(PDEVICE_EXTENSION Vcb,
             return STATUS_SUCCESS;
     }
 
-    ASSERT(Vcb->NtfsInfo.BytesPerSector != 0);
-    if (file->Ntfs.Type != NRH_FILE_TYPE ||
-        file->Ntfs.UsaCount != RecordSize / Vcb->NtfsInfo.BytesPerSector + 1 ||
-        file->Ntfs.UsaOffset < sizeof(NTFS_RECORD_HEADER) ||
-        (ULONG)file->Ntfs.UsaOffset + file->Ntfs.UsaCount * sizeof(USHORT) > RecordSize)
-        return STATUS_FILE_CORRUPT_ERROR;
-
-    /* Apply update sequence array fixups. */
-    DPRINT("Sequence number: %u\n", file->SequenceNumber);
-    Status = FixupUpdateSequenceArray(Vcb, &file->Ntfs, RecordSize);
+    Status = NtfsFixupFileRecord(Vcb, file);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -2793,6 +2832,23 @@ ReadFileRecordInternal(PDEVICE_EXTENSION Vcb,
         return STATUS_SUCCESS;
 
     return NtfsCheckFileRecord(Vcb, index, file);
+}
+
+static NTSTATUS
+ReadFileRecordInternal(PDEVICE_EXTENSION Vcb,
+                       ULONGLONG Index,
+                       PFILE_RECORD_HEADER Record,
+                       BOOLEAN AllowUnused)
+{
+    NTSTATUS Status;
+
+    Status = NtfsReadMftRecord(Vcb, Index, Record, AllowUnused);
+    if (!NT_SUCCESS(Status) && Index < NTFS_MIRRORED_RECORDS &&
+        NT_SUCCESS(NtfsReadFileRecordCopy(Vcb, Index, Record)))
+    {
+        Status = STATUS_SUCCESS;
+    }
+    return Status;
 }
 
 NTSTATUS
@@ -3464,6 +3520,75 @@ NtfsWriteFileRecordMirror(PDEVICE_EXTENSION Vcb,
     ExReleaseResourceLite(&Vcb->MftContextResource);
     KeLeaveCriticalRegion();
     return Status;
+}
+
+/* Brings the first records of the MFT and their copies in $MFTMirr in step, for
+ * a volume whose log is clean: a record that a power failure damaged is put
+ * back from its copy, and a copy that fell behind is made anew. Nobody else
+ * uses the volume yet. */
+VOID
+NtfsSyncMftMirror(PDEVICE_EXTENSION Vcb)
+{
+    ULONG RecordSize = Vcb->NtfsInfo.BytesPerFileRecord, Written, i;
+    LONGLONG CopyOffset = Vcb->NtfsInfo.MftMirrStart.QuadPart * Vcb->NtfsInfo.BytesPerCluster;
+    PUCHAR Record, Copy, Check;
+    BOOLEAN Changed = FALSE;
+    NTSTATUS Status;
+
+    if ((Vcb->Flags & VCB_VOLUME_READ_ONLY) ||
+        Vcb->NtfsInfo.MftMirrStart.QuadPart == 0 ||
+        Vcb->NtfsInfo.MftMirrStart.QuadPart >= Vcb->NtfsInfo.ClusterCount)
+        return;
+
+    Record = ExAllocatePoolWithTag(NonPagedPool, 3 * RecordSize, TAG_NTFS);
+    if (Record == NULL)
+        return;
+    Copy = Record + RecordSize;
+    Check = Copy + RecordSize;
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceSharedLite(&Vcb->MftContextResource, TRUE);
+    for (i = 0; i < NTFS_MIRRORED_RECORDS; i++)
+    {
+        if (ReadAttribute(Vcb, Vcb->MFTContext, (ULONGLONG)i * RecordSize, (PCHAR)Record, RecordSize) != RecordSize ||
+            !NT_SUCCESS(NtfsReadDiskCached(Vcb, CopyOffset + i * RecordSize, RecordSize, Copy)) ||
+            RtlEqualMemory(Record, Copy, RecordSize))
+        {
+            continue;
+        }
+
+        RtlCopyMemory(Check, Record, RecordSize);
+        Status = NtfsFixupFileRecord(Vcb, (PFILE_RECORD_HEADER)Check);
+        if (NT_SUCCESS(Status))
+            Status = NtfsCheckFileRecord(Vcb, i, (PFILE_RECORD_HEADER)Check);
+        if (NT_SUCCESS(Status))
+        {
+            Status = NtfsWriteDiskCached(Vcb, CopyOffset + i * RecordSize, RecordSize, Record);
+        }
+        else
+        {
+            RtlCopyMemory(Check, Copy, RecordSize);
+            Status = NtfsFixupFileRecord(Vcb, (PFILE_RECORD_HEADER)Check);
+            if (NT_SUCCESS(Status))
+                Status = NtfsCheckFileRecord(Vcb, i, (PFILE_RECORD_HEADER)Check);
+            if (NT_SUCCESS(Status))
+            {
+                DPRINT1("Putting file record %lu back from its copy\n", i);
+                Status = WriteAttributeInternal(Vcb, Vcb->MFTContext, (ULONGLONG)i * RecordSize, Copy, RecordSize,
+                                                &Written, Vcb->MasterFileTable, NULL, TRUE);
+            }
+        }
+        if (NT_SUCCESS(Status))
+            Changed = TRUE;
+        else
+            DPRINT1("File record %lu and its copy still differ (%lx)\n", i, Status);
+    }
+    ExReleaseResourceLite(&Vcb->MftContextResource);
+    KeLeaveCriticalRegion();
+    ExFreePoolWithTag(Record, TAG_NTFS);
+
+    if (Changed && !NT_SUCCESS(NtfsFlushVolumeStream(Vcb)))
+        DPRINT1("Couldn't flush the first file records\n");
 }
 
 static NTSTATUS
