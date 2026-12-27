@@ -2290,21 +2290,17 @@ MiFlushTbAndCapture(IN PMMVAD FoundVad,
     MI_UPDATE_VALID_PTE(PointerPte, TempPte);
 
     //
-    // Flush the TLB
+    // The caller flushes the TLB of all processors that run the process, once
+    // for all pages
     //
-    ASSERT(PreviousPte.u.Hard.Valid == 1);
-    KeFlushCurrentTb();
     ASSERT(PreviousPte.u.Hard.Valid == 1);
 
     //
-    // Windows updates the relevant PFN1 information, we currently don't.
+    // The new PTE is clean, so remember that the page was written
     //
     if (UpdateDirty && PreviousPte.u.Hard.Dirty)
     {
-        if (!Pfn1->u3.e1.Modified)
-        {
-            DPRINT1("FIXME: Mark PFN as dirty\n");
-        }
+        Pfn1->u3.e1.Modified = 1;
     }
 
     //

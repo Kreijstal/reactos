@@ -1026,8 +1026,10 @@ MiResolvePageFileFault(_In_ BOOLEAN StoreInstruction,
         return STATUS_NO_MEMORY;
     }
 
-    /* Initialize this PFN */
-    MiInitializePfn(Page, PointerPte, StoreInstruction);
+    /* Initialize this PFN. The copy in the page file is given up below, so
+     * this page has the only one and may not be dropped as unchanged. */
+    UNREFERENCED_PARAMETER(StoreInstruction);
+    MiInitializePfn(Page, PointerPte, TRUE);
 
     /* Sets the PFN as being in IO operation */
     Pfn1 = MI_PFN_ELEMENT(Page);
