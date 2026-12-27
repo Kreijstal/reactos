@@ -185,16 +185,29 @@ GetPacketTypeFromIpVersion(UCHAR FirstByte,
     }
 }
 
+/* A broadcast or multicast frame has the group bit in its destination address */
+static
+BOOLEAN
+IsMulticastFrame(PLAN_ADAPTER Adapter,
+                 PVOID HeaderBuffer)
+{
+    return Adapter->Media == NdisMedium802_3 &&
+           (((PETH_HEADER)HeaderBuffer)->DstAddr[0] & 1) != 0;
+}
+
 /* Used by ProtocolReceivePacket for packet type */
 NDIS_STATUS
 GetPacketTypeFromNdisPacket(PLAN_ADAPTER Adapter,
                             PNDIS_PACKET NdisPacket,
-                            PULONG PacketType)
+                            PULONG PacketType,
+                            PBOOLEAN Multicast)
 {
     PVOID HeaderBuffer;
     ULONG BytesCopied;
     NDIS_STATUS Status;
     UCHAR FirstByte;
+
+    *Multicast = FALSE;
 
     if (Adapter->Media == NdisMediumIP)
     {
@@ -226,6 +239,7 @@ GetPacketTypeFromNdisPacket(PLAN_ADAPTER Adapter,
                                            HeaderBuffer,
                                            BytesCopied,
                                            PacketType);
+    *Multicast = IsMulticastFrame(Adapter, HeaderBuffer);
 
     ExFreePoolWithTag(HeaderBuffer, HEADER_TAG);
 
@@ -370,6 +384,7 @@ VOID NTAPI ProtocolSendComplete(
 
 static VOID LanReceiveWorker( PLIST_ENTRY Entry ) {
     ULONG PacketType;
+    BOOLEAN Multicast;
     PLAN_WQ_ITEM WorkItem = CONTAINING_RECORD(Entry, LAN_WQ_ITEM, ListEntry);
     PNDIS_PACKET Packet;
     PLAN_ADAPTER Adapter;
@@ -401,6 +416,7 @@ static VOID LanReceiveWorker( PLIST_ENTRY Entry ) {
     {
         /* Packet type is precomputed */
         PacketType = PC(IPPacket.NdisPacket)->PacketType;
+        Multicast = PC(IPPacket.NdisPacket)->Multicast;
 
         /* Data is at position 0 */
         IPPacket.Position = 0;
@@ -413,7 +429,8 @@ static VOID LanReceiveWorker( PLIST_ENTRY Entry ) {
         /* Determine packet type from media header */
         if (GetPacketTypeFromNdisPacket(Adapter,
                                         IPPacket.NdisPacket,
-                                        &PacketType) != NDIS_STATUS_SUCCESS)
+                                        &PacketType,
+                                        &Multicast) != NDIS_STATUS_SUCCESS)
         {
             /* Bad packet */
             IPPacket.Free(&IPPacket);
@@ -434,6 +451,10 @@ static VOID LanReceiveWorker( PLIST_ENTRY Entry ) {
 
     /* Update interface stats */
     Interface->Stats.InBytes += IPPacket.TotalSize + Adapter->HeaderSize;
+    if (Multicast)
+        Interface->Stats.InNUnicast++;
+    else
+        Interface->Stats.InUnicast++;
 
     /* NDIS packet is freed in all of these cases */
     switch (PacketType) {
@@ -448,6 +469,7 @@ static VOID LanReceiveWorker( PLIST_ENTRY Entry ) {
             break;
         default:
             if (wc <= 5) DPRINT("TCPIP-RX: dropped, unknown ether type\n");
+            InterlockedIncrement((PLONG)&Interface->Stats.InDiscardedUnknownProto);
             IPPacket.Free(&IPPacket);
             break;
     }
@@ -621,7 +643,8 @@ NDIS_STATUS NTAPI ProtocolReceive(
 	return NDIS_STATUS_NOT_ACCEPTED;
     }
 
-    PC(NdisPacket)->PacketType = PacketType;
+    PC(NdisPacket)->PacketType = (USHORT)PacketType;
+    PC(NdisPacket)->Multicast = IsMulticastFrame(Adapter, HeaderBuffer);
 
     TI_DbgPrint(DEBUG_DATALINK, ("pretransfer LookaheadBufferSize %d packsize %d\n",LookaheadBufferSize,PacketSize));
 
@@ -1315,7 +1338,11 @@ VOID LANTransmit(
     }
 
     /* Update interface stats */
-    Interface->Stats.OutBytes += Size;
+    InterlockedExchangeAdd((PLONG)&Interface->Stats.OutBytes, Size);
+    if (IsMulticastFrame(Adapter, Data))
+        InterlockedIncrement((PLONG)&Interface->Stats.OutNUnicast);
+    else
+        InterlockedIncrement((PLONG)&Interface->Stats.OutUnicast);
 
 	TcpipAcquireSpinLock( &Adapter->Lock, &OldIrql );
 	TI_DbgPrint(MID_TRACE, ("NdisSend\n"));

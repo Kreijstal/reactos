@@ -100,7 +100,8 @@ typedef struct _PACKET_CONTEXT {
 					   * Also used to link to next packet
 					   * in a queue */
     PVOID Context;                        /* Context information for handler */
-    UINT  PacketType;                     /* Type of packet */
+    USHORT PacketType;                    /* Type of packet */
+    BOOLEAN Multicast;                    /* Received broadcast or multicast frame */
 } PACKET_CONTEXT, *PPACKET_CONTEXT;
 
 /* The ProtocolReserved field is structured as a PACKET_CONTEXT */
