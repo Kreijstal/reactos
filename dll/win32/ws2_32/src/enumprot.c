@@ -101,6 +101,34 @@ ProtocolEnumerationProc(PVOID EnumContext,
 
 BOOL
 WSAAPI
+TransportEnumerationProc(PVOID EnumContext,
+                         PTCATALOG_ENTRY Entry)
+{
+    INT PathLen;
+    PPROVIDER_ENUM_CONTEXT Context = (PPROVIDER_ENUM_CONTEXT)EnumContext;
+
+    /* Check if this provider matches */
+    if (!IsEqualGUID(&Entry->ProtocolInfo.ProviderId, &Context->ProviderId))
+        return TRUE;
+
+    /* The catalog has the path in ANSI */
+    PathLen = MultiByteToWideChar(CP_ACP, 0, Entry->DllPath, -1, NULL, 0);
+    Context->FoundPathLen = PathLen;
+    Context->Found = 1;
+
+    /* If we have enough room, copy path */
+    if (PathLen <= Context->ProviderDllPathLen)
+    {
+        MultiByteToWideChar(CP_ACP, 0, Entry->DllPath, -1,
+                            Context->ProviderDllPath, Context->ProviderDllPathLen);
+    }
+
+    /* Stop enumeration */
+    return FALSE;
+}
+
+BOOL
+WSAAPI
 ProviderEnumerationProc(PVOID EnumContext,
                         PNSCATALOG_ENTRY Entry)
 {
@@ -362,8 +390,10 @@ WSCGetProviderPath(IN LPGUID lpProviderId,
 
         ErrorCode = ERROR_SUCCESS;
 
-        /* Enumerate the catalog */
-        WsNcEnumerateCatalogItems(Catalog, ProviderEnumerationProc, &Context);
+        /* Look for a transport provider, then for a name space provider */
+        WsTcEnumerateCatalogItems(WsProcGetTCatalog(Process), TransportEnumerationProc, &Context);
+        if (!Context.Found)
+            WsNcEnumerateCatalogItems(Catalog, ProviderEnumerationProc, &Context);
 
         /* Check the error code */
         if (Context.ErrorCode == ERROR_SUCCESS)
