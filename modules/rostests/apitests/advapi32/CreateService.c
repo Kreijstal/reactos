@@ -152,7 +152,52 @@ cleanup:
         CloseServiceHandle(hScm);
 }
 
+static void Test_DriverPath(void)
+{
+    static const struct
+    {
+        PCWSTR Path, Expected;
+    } Paths[] =
+    {
+        { L"C:\\dir\\driver.sys", L"\\??\\C:\\dir\\driver.sys" },
+        { L"\\??\\C:\\dir\\driver.sys", L"\\??\\C:\\dir\\driver.sys" },
+        { L"\\SystemRoot\\dir\\driver.sys", L"\\SystemRoot\\dir\\driver.sys" },
+        { L"dir\\driver.sys", L"dir\\driver.sys" },
+    };
+    union
+    {
+        QUERY_SERVICE_CONFIGW Config;
+        BYTE Bytes[2048];
+    } Buffer;
+    SC_HANDLE hScm, hService;
+    DWORD Needed;
+    UINT i;
+
+    hScm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
+    ok(hScm != NULL, "OpenSCManager failed: %lu\n", GetLastError());
+    if (!hScm)
+        return;
+
+    for (i = 0; i < ARRAYSIZE(Paths); i++)
+    {
+        hService = CreateServiceW(hScm, L"advapi32_apitest_CreateService_DriverPath", NULL,
+                                  DELETE | SERVICE_QUERY_CONFIG, SERVICE_KERNEL_DRIVER,
+                                  SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, Paths[i].Path,
+                                  NULL, NULL, NULL, NULL, NULL);
+        ok(hService != NULL, "%ls: CreateService failed: %lu\n", Paths[i].Path, GetLastError());
+        if (!hService)
+            continue;
+        ok(QueryServiceConfigW(hService, &Buffer.Config, sizeof(Buffer), &Needed),
+           "%ls: QueryServiceConfig failed: %lu\n", Paths[i].Path, GetLastError());
+        ok(!_wcsicmp(Buffer.Config.lpBinaryPathName, Paths[i].Expected), "%ls: got %ls, expected %ls\n",
+           Paths[i].Path, Buffer.Config.lpBinaryPathName, Paths[i].Expected);
+        DestroyService(hService);
+    }
+    CloseServiceHandle(hScm);
+}
+
 START_TEST(CreateService)
 {
     Test_CreateService();
+    Test_DriverPath();
 }
