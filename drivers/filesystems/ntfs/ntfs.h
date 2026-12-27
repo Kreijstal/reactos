@@ -400,6 +400,7 @@ typedef enum
 
 #define NTFS_FILE_MFT                0
 #define NTFS_FILE_MFTMIRR            1
+#define NTFS_MIRRORED_RECORDS        4   /* $MFTMirr has at least these */
 #define NTFS_FILE_LOGFILE            2
 #define NTFS_FILE_VOLUME            3
 #define NTFS_FILE_ATTRDEF            4
@@ -2195,6 +2196,14 @@ CompareFileName(PDEVICE_EXTENSION Vcb,
 
 NTSTATUS
 UpdateMftMirror(PNTFS_VCB Vcb);
+
+NTSTATUS
+NtfsReadFileRecordCopy(PDEVICE_EXTENSION Vcb,
+                       ULONGLONG Index,
+                       PFILE_RECORD_HEADER Record);
+
+VOID
+NtfsSyncMftMirror(PDEVICE_EXTENSION Vcb);
 
 NTSTATUS
 NtfsLoadUpCaseTable(PDEVICE_EXTENSION Vcb);

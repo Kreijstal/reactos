@@ -168,6 +168,7 @@ KMT_TESTFUNC Test_NtfsFlushLocked;
 KMT_TESTFUNC Test_NtfsFlushOrder;
 KMT_TESTFUNC Test_NtfsLocks;
 KMT_TESTFUNC Test_NtfsMappedDirty;
+KMT_TESTFUNC Test_NtfsMftMirror;
 KMT_TESTFUNC Test_NtfsModWrite;
 KMT_TESTFUNC Test_NtfsPageOutGap;
 KMT_TESTFUNC Test_NtfsMountRace;
@@ -408,6 +409,7 @@ const KMT_TEST TestList[] =
     { "NtfsFlushOrder",                      Test_NtfsFlushOrder },
     { "NtfsLocks",                           Test_NtfsLocks },
     { "NtfsMappedDirty",                     Test_NtfsMappedDirty },
+    { "NtfsMftMirror",                     Test_NtfsMftMirror },
     { "NtfsModWrite",                        Test_NtfsModWrite },
     { "NtfsPageOutGap",                      Test_NtfsPageOutGap },
     { "NtfsMountRace",                       Test_NtfsMountRace },

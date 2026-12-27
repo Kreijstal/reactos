@@ -351,34 +351,33 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
         goto Failed;
     }
 
+    /* Reading the copy of the record below, and non-resident $MFT attribute
+     * lists during lookup need the storage device. */
+    DeviceExt->StorageDevice = DeviceObject;
+
     Status = NtfsReadDisk(DeviceObject,
                           NtfsInfo->MftStart.QuadPart * NtfsInfo->BytesPerCluster,
                           NtfsInfo->BytesPerFileRecord,
                           NtfsInfo->BytesPerSector,
                           (PVOID)DeviceExt->MasterFileTable,
                           TRUE);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT1("Failed reading MFT.\n");
-        goto Failed;
-    }
 
     /* The raw read bypasses ReadFileRecord, so restore the update sequence
      * array here. Every later lookup walks this cached record, and $MFT's
      * own mapping pairs may run across a sector tail. */
-    Status = FixupUpdateSequenceArray(DeviceExt,
-                                      &DeviceExt->MasterFileTable->Ntfs,
-                                      NtfsInfo->BytesPerFileRecord);
+    if (NT_SUCCESS(Status))
+        Status = FixupUpdateSequenceArray(DeviceExt,
+                                          &DeviceExt->MasterFileTable->Ntfs,
+                                          NtfsInfo->BytesPerFileRecord);
     if (NT_SUCCESS(Status))
         Status = NtfsCheckFileRecord(DeviceExt, NTFS_FILE_MFT, DeviceExt->MasterFileTable);
     if (!NT_SUCCESS(Status))
+        Status = NtfsReadFileRecordCopy(DeviceExt, NTFS_FILE_MFT, DeviceExt->MasterFileTable);
+    if (!NT_SUCCESS(Status))
     {
-        DPRINT1("Invalid update sequence array in MFT record 0.\n");
+        DPRINT1("MFT record 0 and its copy are damaged (%lx)\n", Status);
         goto Failed;
     }
-
-    /* Non-resident $MFT attribute lists need the storage device during lookup. */
-    DeviceExt->StorageDevice = DeviceObject;
 
     Status = FindAttribute(DeviceExt,
                            DeviceExt->MasterFileTable,
@@ -598,13 +597,17 @@ NtfsMountLog(PDEVICE_EXTENSION Vcb)
 
     Status = NtfsLfsCheckCleanShutdown(Vcb);
     if (NT_SUCCESS(Status) && !Vcb->LogFileVersionUnsupported)
+    {
+        NtfsSyncMftMirror(Vcb);
         return STATUS_SUCCESS;
+    }
     if (Status == STATUS_LOG_FILE_FULL && !Vcb->LogFileVersionUnsupported &&
         !(Vcb->Flags & VCB_VOLUME_READ_ONLY))
     {
         Status = NtfsLfsRecover(Vcb, &Result);
         if (NT_SUCCESS(Status))
         {
+            NtfsSyncMftMirror(Vcb);
             if (Result.SystemRecords)
             {
                 Status = NtfsReloadVolumeRecords(Vcb);
