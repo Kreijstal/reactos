@@ -1478,6 +1478,66 @@ MmFlushVirtualMemory(IN PEPROCESS Process,
     return STATUS_SUCCESS; // STATUS_NOT_IMPLEMENTED
 }
 
+/**
+ * @brief Returns the protection a valid PTE stands for.
+ *
+ * @remarks PAGE_EXECUTE is reported as PAGE_EXECUTE_READ.
+ */
+static
+ULONG
+MiGetValidPteProtection(
+    _In_ PMMPTE Pte)
+{
+    ULONG Protect;
+
+    if (MI_IS_PAGE_COPY_ON_WRITE(Pte))
+        Protect = PAGE_WRITECOPY;
+    else if (MI_IS_PAGE_WRITEABLE(Pte))
+        Protect = PAGE_READWRITE;
+    else
+        Protect = PAGE_READONLY;
+
+#if _MI_HAS_NO_EXECUTE
+    if (MI_IS_PAGE_EXECUTABLE(Pte))
+        Protect <<= 4;
+#endif
+
+    return Protect;
+}
+
+/**
+ * @brief Tells whether a view may get a protection: it cannot have more access
+ * than it was mapped with. Both are protection masks (MM_*).
+ */
+static
+BOOLEAN
+MiIsViewProtectionAllowed(
+    _In_ ULONG ViewProtection,
+    _In_ ULONG NewProtection)
+{
+    /* 1 = read, 2 = write, 4 = execute. Writing to a copy only needs reading */
+    static const UCHAR Access[8] = { 0, 1, 5, 5, 3, 1, 7, 5 };
+    UCHAR Needed = Access[NewProtection & MM_PROTECT_ACCESS];
+
+    return (Access[ViewProtection & MM_PROTECT_ACCESS] & Needed) == Needed;
+}
+
+/**
+ * @brief Returns the protection mask for a page of a view that was copied for
+ * the process already: it is not copied again.
+ */
+static
+ULONG
+MiGetCopiedPageProtection(
+    _In_ ULONG ProtectionMask)
+{
+    if ((ProtectionMask & MM_PROTECT_ACCESS) == MM_WRITECOPY)
+        return (ProtectionMask & ~MM_PROTECT_ACCESS) | MM_READWRITE;
+    if ((ProtectionMask & MM_PROTECT_ACCESS) == MM_EXECUTE_WRITECOPY)
+        return (ProtectionMask & ~MM_PROTECT_ACCESS) | MM_EXECUTE_READWRITE;
+    return ProtectionMask;
+}
+
 ULONG
 NTAPI
 MiGetPageProtection(IN PMMPTE PointerPte)
@@ -1588,29 +1648,14 @@ MiGetPageProtection(IN PMMPTE PointerPte)
          * metadata says otherwise, derive the effective access from the
          * hardware PTE so queries and old-protection results remain valid. */
         if (Protect == PAGE_NOACCESS)
-        {
-            if (MI_IS_PAGE_COPY_ON_WRITE(&TempPte))
-                Protect = PAGE_WRITECOPY;
-            else if (MI_IS_PAGE_WRITEABLE(&TempPte))
-                Protect = PAGE_READWRITE;
-            else
-                Protect = PAGE_READONLY;
-
-#if _MI_HAS_NO_EXECUTE
-            if (MI_IS_PAGE_EXECUTABLE(&TempPte))
-                Protect <<= 4;
-#endif
-        }
+            Protect = MiGetValidPteProtection(&TempPte);
 
         return Protect;
     }
 
-    /* This is software PTE */
-    DPRINT("Prototype PTE: %lx %p\n", TempPte.u.Hard.PageFrameNumber, Pfn);
-    DPRINT("VA: %p\n", MiPteToAddress(&TempPte));
-    DPRINT("Mask: %lx\n", TempPte.u.Soft.Protection);
-    DPRINT("Mask2: %lx\n", Pfn->OriginalPte.u.Soft.Protection);
-    return MmProtectToValue[TempPte.u.Soft.Protection];
+    /* A shared page: the PFN has the protection of the section, and the other
+     * views have their own */
+    return MiGetValidPteProtection(&TempPte);
 }
 
 ULONG
@@ -2447,6 +2492,14 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             }
         }
 
+        /* A read-only view of a file must not become writable */
+        if ((Vad->u.VadFlags.VadType != VadImageMap) &&
+            !MiIsViewProtectionAllowed(Vad->u.VadFlags.Protection, ProtectionMask))
+        {
+            Status = STATUS_SECTION_PROTECTION;
+            goto FailPath;
+        }
+
         /* None of them may hold a range for a driver that forbids this */
         for (LastArea = MemoryArea;
              LastArea != NULL;
@@ -2578,6 +2631,29 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
              * touch the local (per-process) PTEs and never the segment-wide
              * Pfn->OriginalPte protection.
              */
+            PMMPTE ProtoPte;
+            ULONG_PTR Vpn;
+
+            if (!MiIsViewProtectionAllowed(Vad->u.VadFlags.Protection, ProtectionMask))
+            {
+                Status = STATUS_SECTION_PROTECTION;
+                goto FailPath;
+            }
+
+            /* All pages have to be committed. A page of prototype PTEs nobody
+             * wrote has nothing committed in it. */
+            for (Vpn = StartingAddress >> PAGE_SHIFT; Vpn <= (EndingAddress >> PAGE_SHIFT); Vpn++)
+            {
+                ProtoPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(Vad, Vpn);
+                if (!ProtoPte ||
+                    MiIsPrototypePtePageDemandZero(ProtoPte) ||
+                    (ProtoPte->u.Long == 0))
+                {
+                    Status = STATUS_NOT_COMMITTED;
+                    goto FailPath;
+                }
+            }
+
             MiLockProcessWorkingSetUnsafe(Process, Thread);
 
             /* Compute starting and ending PTE and PDE addresses */
@@ -2659,7 +2735,7 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                             NewPte = PteContents;
                             NewPte.u.Hard.Valid = 0;
                             NewPte.u.Soft.Transition = 1;
-                            NewPte.u.Trans.Protection = ProtectionMask;
+                            NewPte.u.Trans.Protection = MiGetCopiedPageProtection(ProtectionMask);
                         }
 
                         OldIrql = MiAcquirePfnLock();
@@ -2718,7 +2794,9 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                          */
                         MiFlushTbAndCapture(Vad,
                                             PointerPte,
-                                            ProtectionMask,
+                                            Pfn1->u3.e1.PrototypePte ?
+                                                ProtectionMask :
+                                                MiGetCopiedPageProtection(ProtectionMask),
                                             Pfn1,
                                             TRUE);
                     }
@@ -2729,12 +2807,22 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                      * The page is not resident but the view PTE already carries
                      * protection (a prototype-lookup, transition or page-file
                      * PTE). Update it in place so the next fault honours the new
-                     * protection.
+                     * protection. Without a prototype PTE it is a copy.
                      */
+                    PteContents.u.Soft.Protection = PteContents.u.Soft.Prototype ?
+                        ProtectionMask :
+                        MiGetCopiedPageProtection(ProtectionMask);
+                    MI_WRITE_INVALID_PTE(PointerPte, PteContents);
+                }
+                else if (ProtectionMask != Vad->u.VadFlags.Protection)
+                {
+                    /* Nobody touched the page yet. It would get the protection
+                     * of the view, so leave its own one for the fault. */
+                    MiIncrementPageTableReferences(MiPteToAddress(PointerPte));
+                    PteContents = PrototypePte;
                     PteContents.u.Soft.Protection = ProtectionMask;
                     MI_WRITE_INVALID_PTE(PointerPte, PteContents);
                 }
-                /* A zero PTE faults in from the VAD protection, updated below */
 
                 /* Move to the next PTE */
                 PointerPte++;
@@ -2743,16 +2831,8 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             /* Unlock the working set */
             MiUnlockProcessWorkingSetUnsafe(Process, Thread);
 
-            /*
-             * If the request covers the whole view, update the VAD protection
-             * too, so VirtualQuery reports it and pages not yet faulted in pick
-             * up the new protection on their first fault.
-             */
-            if (((ULONG_PTR)StartingAddress >> PAGE_SHIFT == Vad->StartingVpn) &&
-                ((ULONG_PTR)EndingAddress >> PAGE_SHIFT == Vad->EndingVpn))
-            {
-                Vad->u.VadFlags.Protection = ProtectionMask;
-            }
+            /* The VAD keeps the protection the view was mapped with, it says
+             * what is allowed (and is the AllocationProtect of VirtualQuery) */
         }
     }
     else
@@ -4036,7 +4116,7 @@ NtProtectVirtualMemory(IN HANDLE ProcessHandle,
                        OUT PULONG UnsafeOldAccessProtection)
 {
     PEPROCESS Process;
-    ULONG OldAccessProtection;
+    ULONG OldAccessProtection = PAGE_NOACCESS;
     ULONG Protection;
     PEPROCESS CurrentProcess = PsGetCurrentProcess();
     PVOID BaseAddress = NULL;

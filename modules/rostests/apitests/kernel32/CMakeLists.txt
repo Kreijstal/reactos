@@ -97,6 +97,7 @@ list(APPEND SOURCE
     UsbDiskVerify.c
     VirtualAlloc2.c
     VirtualFreeHoles.c
+    ViewProtection.c
     VirtualUnlock.c
     WideCharToMultiByte.c
     Wow64Services.c
