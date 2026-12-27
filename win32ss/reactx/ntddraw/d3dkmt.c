@@ -15,7 +15,8 @@ NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *pUserDesc)
     D3DKMT_CREATEDCFROMMEMORY CapturedDesc, *desc = &CapturedDesc;
     NTSTATUS Status = STATUS_SUCCESS;
     PSURFACE psurf;
-    SIZE_T LineSize;
+    SIZE_T LineSize, Size;
+    HANDLE hSecure;
     HDC hDC;
 
     const struct d3dddi_format_info
@@ -80,23 +81,19 @@ NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *pUserDesc)
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* The bitmap uses the memory of the program directly, it must have all of it.
-     * FIXME: The memory is not secured, the program can still free it */
+    /* The bitmap uses the memory of the program directly: it must have all of it,
+     * and keep it as long as there is the bitmap */
     LineSize = ((SIZE_T)desc->Width * format->bit_count + 7) / 8;
-    _SEH2_TRY
-    {
-        ProbeForWrite(desc->pMemory, (SIZE_T)(desc->Height - 1) * desc->Pitch + LineSize, 1);
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        Status = STATUS_INVALID_PARAMETER;
-    }
-    _SEH2_END;
-    if (!NT_SUCCESS(Status))
-        return Status;
+    Size = (SIZE_T)(desc->Height - 1) * desc->Pitch + LineSize;
+    if (Size > MAXULONG)
+        return STATUS_INVALID_PARAMETER;
+    hSecure = EngSecureMem(desc->pMemory, (ULONG)Size);
+    if (!hSecure)
+        return STATUS_INVALID_PARAMETER;
 
     if (!desc->hDeviceDc || !(hDC = NtGdiCreateCompatibleDC(desc->hDeviceDc)))
     {
+        EngUnsecureMem(hSecure);
         return STATUS_INVALID_PARAMETER;
     }
 
@@ -111,9 +108,12 @@ NtGdiDdDDICreateDCFromMemory(D3DKMT_CREATEDCFROMMEMORY *pUserDesc)
                                  desc->pMemory);
     if (!psurf)
     {
+        EngUnsecureMem(hSecure);
         NtGdiDeleteObjectApp(hDC);
         return STATUS_NO_MEMORY;
     }
+
+    psurf->hSecureBits = hSecure;
 
     /* Mark as API bitmap */
     psurf->flags |= (DDB_SURFACE | API_BITMAP);

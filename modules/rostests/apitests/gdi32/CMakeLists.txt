@@ -68,6 +68,7 @@ list(APPEND SOURCE
     LcdBrightness.c
     MaskBlt.c
     MultiDisplayDC.c
+    DIBSectionMemory.c
     DirectDrawObjects.c
     NtGdiAddFontResource.c
     NtGdiFontProbe.c
