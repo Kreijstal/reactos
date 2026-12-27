@@ -25,6 +25,10 @@
 #define TERMSRV_BACKEND_ENV_NAME L"REACTOS_TERMSRV_BACKEND"
 #define TERMSRV_SYNTHETIC_FRAME_ENV_NAME L"REACTOS_TERMSRV_SYNTHETIC_FRAME"
 #define TERMSRV_LISTEN_BACKLOG 4
+/* Connections are set up in parallel, each on a thread of its own, so a
+ * client that is slow to authenticate (or never does) holds up nobody.
+ * Windows' MaxOutstandingConnections default. */
+#define TERMSRV_MAX_OUTSTANDING_CONNECTIONS 100
 #define TERMSRV_SELECT_TIMEOUT_MS 2000
 #define TERMSRV_HANDSHAKE_TIMEOUT_MS 30000
 #define TERMSRV_MCS_SCAFFOLD_USER_CHANNEL_ID 1001
@@ -86,33 +90,25 @@ static VOID
 TermSrvLogFailure(
     _In_z_ const CHAR *Message);
 
-/* Points at the active connection's crypto state while a client is being
- * serviced (connections are handled one at a time). NULL when idle or before
- * the key exchange completes. Used by the server PDU writers to prepend the
- * basic security header that RDP standard security requires on server output. */
-static TERMSRV_RDP_CRYPT *g_TermSrvActiveCrypt = NULL;
+/* Each connection thread keeps its TERMSRV_CLIENT_CONTEXT in this TLS slot,
+ * so that the server PDU writers find the connection's crypto state and the
+ * receive loops notice that another client took the session over, without
+ * threading the context through every helper. */
+static DWORD g_TermSrvContextTls = TLS_OUT_OF_INDEXES;
 
-/* The listening socket, so that an active connection notices a new client
- * waiting to be accepted (see TermSrvRunActiveLoop). */
-static SOCKET g_TermSrvListenSocket = INVALID_SOCKET;
+/* The session manager behind the RDP peers is shared by all connections. */
+static CRITICAL_SECTION g_TermSrvPeerLock;
 
-/* The active connection's TLS layer once Enhanced RDP Security (TLS or
- * CredSSP) is negotiated: every byte after the X.224 Connection Confirm
- * goes through it. NULL for standard RDP security. */
-static TERMSRV_TLS *g_TermSrvActiveTls = NULL;
+/* Connection threads that have not finished yet; the listener waits for
+ * g_TermSrvConnectionsDone before it tears Winsock down. */
+static CRITICAL_SECTION g_TermSrvConnectionLock;
+static LONG g_TermSrvConnectionCount;
+static HANDLE g_TermSrvConnectionsDone;
 
 /* The server certificate, found or made when TLS is first offered. */
+static CRITICAL_SECTION g_TermSrvCertificateLock;
 static PCCERT_CONTEXT g_TermSrvCertificate = NULL;
 static BOOL g_TermSrvCertificateLookedUp = FALSE;
-
-/* TRUE once the client random has been exchanged and server output must carry
- * a basic security header (empty, since ENCRYPTION_LEVEL_LOW leaves the
- * server-to-client direction unencrypted). */
-static BOOL
-TermSrvServerSecurityHeaderActive(VOID)
-{
-    return g_TermSrvActiveCrypt != NULL && g_TermSrvActiveCrypt->Enabled;
-}
 
 typedef enum _TERMSRV_PACKET_PLACEHOLDER
 {
@@ -145,6 +141,7 @@ typedef struct _TERMSRV_CLIENT_CONTEXT
     ULONG SelectedProtocol;
     BOOL EnhancedSecurity;
     TERMSRV_TLS *Tls;
+    PCCERT_CONTEXT Certificate;
     /* Network Level Authentication: the credentials CredSSP delegated, which
      * take the place of those of the Client Info PDU */
     PCSSP_CREDENTIALS NlaCredentials;
@@ -203,7 +200,30 @@ typedef struct _TERMSRV_CLIENT_CONTEXT
                                          _In_ ULONG PixelBufferSize,
                                          _Out_opt_ PULONG BytesReturned);
     BOOL (WINAPI *NtUserRdpCloseSession)(_In_ HANDLE Session);
+    TERMSRV_AUTH_SESSION_CLAIM Claim;
 } TERMSRV_CLIENT_CONTEXT;
+
+/* TRUE once the client random has been exchanged and server output must carry
+ * a basic security header (empty, since ENCRYPTION_LEVEL_LOW leaves the
+ * server-to-client direction unencrypted). */
+static BOOL
+TermSrvServerSecurityHeaderActive(VOID)
+{
+    TERMSRV_CLIENT_CONTEXT *Context = TlsGetValue(g_TermSrvContextTls);
+
+    return Context != NULL && Context->Crypt.Enabled;
+}
+
+/* The connection's TLS layer once Enhanced RDP Security (TLS or CredSSP) is
+ * negotiated: every byte after the X.224 Connection Confirm goes through it.
+ * NULL for standard RDP security. */
+static TERMSRV_TLS *
+TermSrvActiveTls(VOID)
+{
+    TERMSRV_CLIENT_CONTEXT *Context = TlsGetValue(g_TermSrvContextTls);
+
+    return (Context != NULL && Context->EnhancedSecurity) ? Context->Tls : NULL;
+}
 
 typedef struct _TERMSRV_UNICODE_STRING
 {
@@ -343,6 +363,17 @@ static BOOL
 TermSrvStopRequested(
     _In_ HANDLE StopEvent)
 {
+    TERMSRV_CLIENT_CONTEXT *Context = TlsGetValue(g_TermSrvContextTls);
+
+    /* The connection holding the session stops as soon as an authenticated
+     * client wants it. */
+    if (Context != NULL &&
+        Context->Claim.Held &&
+        TermSrvAuthSessionWanted(&Context->Claim))
+    {
+        return TRUE;
+    }
+
     return WaitForSingleObject(StopEvent, 0) == WAIT_OBJECT_0;
 }
 
@@ -591,7 +622,9 @@ TermSrvAdvancePeer(
     if (Context == NULL)
         return;
 
+    EnterCriticalSection(&g_TermSrvPeerLock);
     Status = TermSrvRdpPeerReceive(&Context->Peer, Packet);
+    LeaveCriticalSection(&g_TermSrvPeerLock);
     if (Status != TermSrvRdpSuccess)
         TermSrvLogRdpPeerFailure(Operation, Status);
 }
@@ -612,8 +645,10 @@ TermSrvSocketReceive(
     _Out_writes_bytes_to_(Length, return) UCHAR *Buffer,
     _In_ INT Length)
 {
-    if (g_TermSrvActiveTls != NULL)
-        return TermSrvTlsReceive(g_TermSrvActiveTls, Client, Buffer, Length);
+    TERMSRV_TLS *Tls = TermSrvActiveTls();
+
+    if (Tls != NULL)
+        return TermSrvTlsReceive(Tls, Client, Buffer, Length);
     return recv(Client, (char *)Buffer, Length, 0);
 }
 
@@ -621,7 +656,9 @@ TermSrvSocketReceive(
 static BOOL
 TermSrvSocketPending(VOID)
 {
-    return g_TermSrvActiveTls != NULL && TermSrvTlsPending(g_TermSrvActiveTls);
+    TERMSRV_TLS *Tls = TermSrvActiveTls();
+
+    return Tls != NULL && TermSrvTlsPending(Tls);
 }
 
 static INT
@@ -702,11 +739,12 @@ TermSrvSendPacket(
     _In_reads_bytes_(Length) const UCHAR *Buffer,
     _In_ SIZE_T Length)
 {
+    TERMSRV_TLS *Tls = TermSrvActiveTls();
     SIZE_T TotalSent = 0;
 
-    if (g_TermSrvActiveTls != NULL)
+    if (Tls != NULL)
     {
-        if (!TermSrvTlsSend(g_TermSrvActiveTls, Client, Buffer, Length))
+        if (!TermSrvTlsSend(Tls, Client, Buffer, Length))
         {
             TermSrvLogFailure("TLS send failed");
             return FALSE;
@@ -725,8 +763,20 @@ TermSrvSendPacket(
         {
             if (WSAGetLastError() == WSAEWOULDBLOCK)
             {
-                Sleep(1);
-                continue;
+                fd_set WriteSet;
+                TIMEVAL Timeout;
+
+                /* A client that does not read any more must not keep the
+                 * session from others, or the service from stopping, forever */
+                FD_ZERO(&WriteSet);
+                FD_SET(Client, &WriteSet);
+                Timeout.tv_sec = TERMSRV_HANDSHAKE_TIMEOUT_MS / 1000;
+                Timeout.tv_usec = 0;
+                if (select(0, NULL, &WriteSet, NULL, &Timeout) > 0)
+                    continue;
+
+                TermSrvLogFailure("the client does not read, closing the connection");
+                return FALSE;
             }
 
             TermSrvLogSocketFailure("send");
@@ -3813,9 +3863,11 @@ TermSrvHandleClientFinalization(
             BOOL SyntheticFrameEnabled;
             BOOL SentBitmap;
 
+            EnterCriticalSection(&g_TermSrvPeerLock);
             Status = TermSrvRdpPeerSendBitmapUpdate(&Context->Peer,
                                                     TERMSRV_TEST_BITMAP_WIDTH,
                                                     TERMSRV_TEST_BITMAP_HEIGHT);
+            LeaveCriticalSection(&g_TermSrvPeerLock);
             if (Status != TermSrvRdpSuccess)
                 TermSrvLogRdpPeerFailure("initial win32 frame capture", Status);
 
@@ -4111,8 +4163,6 @@ TermSrvRunActiveLoop(
 
         FD_ZERO(&ReadSet);
         FD_SET(Client, &ReadSet);
-        if (g_TermSrvListenSocket != INVALID_SOCKET)
-            FD_SET(g_TermSrvListenSocket, &ReadSet);
         Timeout.tv_sec = 0;
         Timeout.tv_usec = TermSrvSocketPending() ? 0 : TERMSRV_FRAME_INTERVAL_MS * 1000;
 
@@ -4124,30 +4174,6 @@ TermSrvRunActiveLoop(
         }
         if (SelectResult == 0)
             continue;
-
-        /* There is one session to show. Like a single-session Windows host,
-         * hand it to the client that connects last: tell this one why it is
-         * being dropped and make way for the new connection. */
-        if (SelectResult != SOCKET_ERROR &&
-            g_TermSrvListenSocket != INVALID_SOCKET &&
-            FD_ISSET(g_TermSrvListenSocket, &ReadSet))
-        {
-            UCHAR Body[4];
-            UCHAR Reply[64];
-            SIZE_T BytesWritten;
-
-            TermSrvWriteLe32(Body, TERMSRV_ERRINFO_DISCONNECTED_BY_OTHERCONNECTION);
-            if (TermSrvWriteShareDataPacket(Reply,
-                                            sizeof(Reply),
-                                            TERMSRV_RDP_DATA_TYPE_SET_ERROR_INFO,
-                                            Body,
-                                            sizeof(Body),
-                                            &BytesWritten))
-            {
-                TermSrvSendPacket(Client, Reply, BytesWritten);
-            }
-            return TRUE;
-        }
 
         if (SelectResult == SOCKET_ERROR)
         {
@@ -4229,6 +4255,28 @@ TermSrvRunActiveLoop(
         }
     }
 
+    /* There is one session to show. Like a single-session Windows host, it
+     * goes to the client that authenticated last: tell this one why it is
+     * being dropped. */
+    if (TermSrvAuthSessionWanted(&Context->Claim))
+    {
+        UCHAR Body[4];
+        UCHAR Reply[64];
+        SIZE_T BytesWritten;
+
+        DPRINT1("termsrv: session taken over by another client\n");
+        TermSrvWriteLe32(Body, TERMSRV_ERRINFO_DISCONNECTED_BY_OTHERCONNECTION);
+        if (TermSrvWriteShareDataPacket(Reply,
+                                        sizeof(Reply),
+                                        TERMSRV_RDP_DATA_TYPE_SET_ERROR_INFO,
+                                        Body,
+                                        sizeof(Body),
+                                        &BytesWritten))
+        {
+            TermSrvSendPacket(Client, Reply, BytesWritten);
+        }
+    }
+
     return TRUE;
 }
 
@@ -4241,7 +4289,9 @@ TermSrvRunActiveLoop(
  * before the first frame so an unauthenticated client never sees the
  * desktop. A console that runs Setup (the LiveCD) has no user and no logon
  * screen: verified credentials of a remote user get its desktop, anybody
- * else is told why and disconnected. */
+ * else is told why and disconnected. Only an authenticated client takes the
+ * session from a client that holds it; until then the holder stays connected
+ * and its console stays as it is. */
 /* Tells a client that cannot be given a session why (the licensing step
  * completes first: clients take the Set Error Info PDU while they wait for
  * Demand Active). The caller then closes the connection. */
@@ -4318,7 +4368,8 @@ TermSrvAuthorizeClient(
     _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
     _In_ SOCKET Client,
     _Inout_ TERMSRV_RDPBCGR_OPAQUE_SECURITY_PAYLOAD *ClientInfo,
-    _In_ const TERMSRV_AUTH_CONFIG *Config)
+    _In_ const TERMSRV_AUTH_CONFIG *Config,
+    _In_ HANDLE StopEvent)
 {
     TERMSRV_RDPBCGR_INFO_PACKET *InfoPacket;
     TERMSRV_AUTH_EVIDENCE Evidence;
@@ -4370,6 +4421,17 @@ TermSrvAuthorizeClient(
 
     SecureZeroMemory(InfoPacket, sizeof(*InfoPacket));
     HeapFree(GetProcessHeap(), 0, InfoPacket);
+
+    Context->Claim.Authenticated = (Decision == TermSrvAuthShowDesktop);
+    if (!TermSrvAuthClaimSession(&Context->Claim, StopEvent))
+    {
+        if (!Context->Claim.Authenticated)
+        {
+            DPRINT1("termsrv: refusing unauthenticated client, another client holds the session\n");
+            TermSrvRefuseClient(Client, TermSrvAuthRefusalReason(&Evidence));
+        }
+        return FALSE;
+    }
 
     if (Decision == TermSrvAuthShowDesktop)
     {
@@ -4427,7 +4489,7 @@ TermSrvConsumeOptionalClientInfoAndCliprdrPacket(
         return FALSE;
     }
 
-    if (!TermSrvAuthorizeClient(Context, Client, &ClientInfo, Config))
+    if (!TermSrvAuthorizeClient(Context, Client, &ClientInfo, Config, StopEvent))
         return FALSE;
 
     if (Context->Peer.State == TermSrvRdpStateChannelsJoined)
@@ -4701,9 +4763,12 @@ TermSrvRunEarlyMcsPhase(
  * has a certificate (looked up, or made, the first time a client asks). */
 static ULONG
 TermSrvAvailableProtocols(
+    _Inout_ TERMSRV_CLIENT_CONTEXT *Context,
     _In_ ULONG RequestedProtocols)
 {
     HKEY WinStationKey;
+
+    EnterCriticalSection(&g_TermSrvCertificateLock);
 
     /* A self-signed certificate expires: make the next one when it does. */
     if (g_TermSrvCertificate != NULL &&
@@ -4730,8 +4795,13 @@ TermSrvAvailableProtocols(
             DPRINT1("termsrv: no server certificate, TLS is not available\n");
     }
 
+    /* The connection keeps its own reference, the next one may replace an expired certificate */
+    if (g_TermSrvCertificate != NULL)
+        Context->Certificate = CertDuplicateCertificateContext(g_TermSrvCertificate);
+    LeaveCriticalSection(&g_TermSrvCertificateLock);
+
     /* CredSSP runs over TLS: it needs the certificate as well */
-    return g_TermSrvCertificate != NULL ?
+    return Context->Certificate != NULL ?
            (TermSrvRdpBcgrProtocolSsl | TermSrvRdpBcgrProtocolCredSsp) : 0;
 }
 
@@ -4749,11 +4819,13 @@ TermSrvHandleClient(
     ZeroMemory(&Context, sizeof(Context));
     TermSrvRdpPeerInit(&Context.Peer, SessionManager);
     TermSrvCryptInit(&Context.Crypt);
-    /* Connections are handled serially (see TermSrvListenerLoop), so a single
-     * pointer to the active connection's crypto state lets the low-level server
-     * PDU writers add the basic security header once encryption is negotiated,
-     * without threading the state through every builder. */
-    g_TermSrvActiveCrypt = &Context.Crypt;
+    Context.Claim.TakeoverEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Context.Claim.TakeoverEvent == NULL)
+    {
+        closesocket(Client);
+        return;
+    }
+    TlsSetValue(g_TermSrvContextTls, &Context);
 
     TermSrvSetNonBlocking(Client);
 
@@ -4787,7 +4859,7 @@ TermSrvHandleClient(
             Context.RequestedProtocols = Request.HasNegotiation ? Request.Negotiation.Protocols : 0;
             ProtocolAccepted = TermSrvAuthSelectProtocol(Config,
                                                          Context.RequestedProtocols,
-                                                         TermSrvAvailableProtocols(Context.RequestedProtocols),
+                                                         TermSrvAvailableProtocols(&Context, Context.RequestedProtocols),
                                                          &SelectedProtocol,
                                                          &FailureCode);
             DPRINT1("termsrv: client requested protocols 0x%lx, %s 0x%lx\n",
@@ -4831,7 +4903,7 @@ TermSrvHandleClient(
                 Context.Tls = HeapAlloc(GetProcessHeap(), 0, sizeof(*Context.Tls));
                 if (Context.Tls == NULL ||
                     !TermSrvTlsAccept(Context.Tls,
-                                      g_TermSrvCertificate,
+                                      Context.Certificate,
                                       SelectedProtocol == TermSrvRdpBcgrProtocolCredSsp,
                                       Client,
                                       StopEvent,
@@ -4850,7 +4922,6 @@ TermSrvHandleClient(
                         goto Cleanup;
                     }
                 }
-                g_TermSrvActiveTls = Context.Tls;
                 Context.EnhancedSecurity = TRUE;
                 DPRINT1("termsrv: %s established\n",
                         SelectedProtocol == TermSrvRdpBcgrProtocolCredSsp ? "CredSSP" : "TLS");
@@ -4923,8 +4994,18 @@ TermSrvHandleClient(
     }
 
 Cleanup:
-    g_TermSrvActiveCrypt = NULL;
-    g_TermSrvActiveTls = NULL;
+    TermSrvCliprdrWin32BackendClose(&Context.CliprdrWin32);
+    TermSrvPumpMessages();
+    HeapFree(GetProcessHeap(), 0, Context.PreviousFrame);
+    TermSrvCloseRdpCaptureApi(&Context);
+
+    /* Only now that this connection let go of the console can the next one
+     * capture it. What follows can take a while and concerns this client only. */
+    if (Context.Claim.Held)
+        TermSrvAuthReleaseSession(&Context.Claim);
+    CloseHandle(Context.Claim.TakeoverEvent);
+    TlsSetValue(g_TermSrvContextTls, NULL);
+
     if (Context.NlaCredentials != NULL)
         TermSrvTlsFreeCredentials(Context.NlaCredentials);
     if (Context.Tls != NULL)
@@ -4932,11 +5013,82 @@ Cleanup:
         TermSrvTlsClose(Context.Tls);
         HeapFree(GetProcessHeap(), 0, Context.Tls);
     }
-    TermSrvCliprdrWin32BackendClose(&Context.CliprdrWin32);
-    TermSrvPumpMessages();
-    HeapFree(GetProcessHeap(), 0, Context.PreviousFrame);
-    TermSrvCloseRdpCaptureApi(&Context);
+    if (Context.Certificate != NULL)
+        CertFreeCertificateContext(Context.Certificate);
     TermSrvCloseClientSocket(Client);
+}
+
+typedef struct _TERMSRV_CONNECTION_START
+{
+    SOCKET Client;
+    HANDLE StopEvent;
+    TERMSRV_SESSION_MANAGER *SessionManager;
+    TERMSRV_AUTH_CONFIG Config;
+} TERMSRV_CONNECTION_START;
+
+static DWORD WINAPI
+TermSrvConnectionThread(
+    _In_ LPVOID Parameter)
+{
+    TERMSRV_CONNECTION_START *Start = Parameter;
+
+    TermSrvHandleClient(Start->Client, Start->StopEvent, Start->SessionManager, &Start->Config);
+    HeapFree(GetProcessHeap(), 0, Start);
+
+    EnterCriticalSection(&g_TermSrvConnectionLock);
+    if (--g_TermSrvConnectionCount == 0)
+        SetEvent(g_TermSrvConnectionsDone);
+    LeaveCriticalSection(&g_TermSrvConnectionLock);
+    return 0;
+}
+
+/* Hands an accepted connection to a thread of its own. */
+static VOID
+TermSrvStartConnection(
+    _In_ SOCKET Client,
+    _In_ HANDLE StopEvent,
+    _Inout_ TERMSRV_SESSION_MANAGER *SessionManager,
+    _In_ const TERMSRV_AUTH_CONFIG *Config)
+{
+    TERMSRV_CONNECTION_START *Start;
+    HANDLE Thread;
+
+    EnterCriticalSection(&g_TermSrvConnectionLock);
+    if (g_TermSrvConnectionCount >= TERMSRV_MAX_OUTSTANDING_CONNECTIONS)
+    {
+        LeaveCriticalSection(&g_TermSrvConnectionLock);
+        TermSrvLogFailure("too many outstanding connections, refusing one");
+        closesocket(Client);
+        return;
+    }
+    if (g_TermSrvConnectionCount++ == 0)
+        ResetEvent(g_TermSrvConnectionsDone);
+    LeaveCriticalSection(&g_TermSrvConnectionLock);
+
+    Start = HeapAlloc(GetProcessHeap(), 0, sizeof(*Start));
+    Thread = NULL;
+    if (Start != NULL)
+    {
+        Start->Client = Client;
+        Start->StopEvent = StopEvent;
+        Start->SessionManager = SessionManager;
+        Start->Config = *Config;
+        Thread = CreateThread(NULL, 0, TermSrvConnectionThread, Start, 0, NULL);
+    }
+
+    if (Thread == NULL)
+    {
+        TermSrvLogFailure("connection thread could not be started");
+        HeapFree(GetProcessHeap(), 0, Start);
+        closesocket(Client);
+        EnterCriticalSection(&g_TermSrvConnectionLock);
+        if (--g_TermSrvConnectionCount == 0)
+            SetEvent(g_TermSrvConnectionsDone);
+        LeaveCriticalSection(&g_TermSrvConnectionLock);
+        return;
+    }
+
+    CloseHandle(Thread);
 }
 
 static SOCKET
@@ -4996,7 +5148,6 @@ TermSrvListenerLoop(
                     ListenPort);
             closesocket(ListenSocket);
             ListenSocket = INVALID_SOCKET;
-            g_TermSrvListenSocket = INVALID_SOCKET;
         }
 
         if (Config.DenyConnections)
@@ -5014,7 +5165,6 @@ TermSrvListenerLoop(
                 WaitForSingleObject(StopEvent, TERMSRV_SELECT_TIMEOUT_MS);
                 continue;
             }
-            g_TermSrvListenSocket = ListenSocket;
         }
 
         FD_ZERO(&ReadSet);
@@ -5043,16 +5193,15 @@ TermSrvListenerLoop(
                 break;
             }
 
-            TermSrvHandleClient(Client, StopEvent, SessionManager, &Config);
-
-            if (TermSrvStopRequested(StopEvent))
-                break;
+            TermSrvStartConnection(Client, StopEvent, SessionManager, &Config);
         }
     }
 
-    g_TermSrvListenSocket = INVALID_SOCKET;
     if (ListenSocket != INVALID_SOCKET)
         closesocket(ListenSocket);
+
+    /* The connection threads see StopEvent within a select slice. */
+    WaitForSingleObject(g_TermSrvConnectionsDone, INFINITE);
 
     return ERROR_SUCCESS;
 }
@@ -5070,6 +5219,17 @@ TermSrvListenerRun(
         WaitForSingleObject(StopEvent, INFINITE);
         return ERROR_SUCCESS;
     }
+
+    g_TermSrvContextTls = TlsAlloc();
+    if (g_TermSrvContextTls == TLS_OUT_OF_INDEXES)
+        return GetLastError();
+
+    g_TermSrvConnectionsDone = CreateEventW(NULL, TRUE, TRUE, NULL);
+    if (g_TermSrvConnectionsDone == NULL || !TermSrvAuthSessionInitialize())
+        return GetLastError();
+    InitializeCriticalSection(&g_TermSrvPeerLock);
+    InitializeCriticalSection(&g_TermSrvConnectionLock);
+    InitializeCriticalSection(&g_TermSrvCertificateLock);
 
     Result = WSAStartup(MAKEWORD(2, 2), &WsaData);
     if (Result != 0)

@@ -132,3 +132,38 @@ TermSrvAuthConsoleIsUnlocked(VOID);
  * shown. FALSE if the console could not be secured. */
 BOOL
 TermSrvAuthSecureConsole(VOID);
+
+/* The one session this server shows belongs to one connection at a time.
+ * Like Windows, a connection may only take it away from the connection that
+ * holds it once its user is authenticated (TermSrvAuthShowDesktop); a
+ * connection that has not authenticated gets the session only while nobody
+ * holds it, so it can never drop or lock out the user who is connected. */
+typedef struct _TERMSRV_AUTH_SESSION_CLAIM
+{
+    HANDLE TakeoverEvent;       /* manual-reset; set when the session is wanted elsewhere */
+    BOOL Authenticated;         /* the connection's user is authenticated */
+    BOOL Held;                  /* this connection holds the session */
+} TERMSRV_AUTH_SESSION_CLAIM;
+
+/* Called once per process before any claim. */
+BOOL
+TermSrvAuthSessionInitialize(VOID);
+
+/* Gets the session for Claim. An authenticated claim asks the holder to let
+ * go (sets its TakeoverEvent) and waits for it to call
+ * TermSrvAuthReleaseSession. FALSE when the claim is not authenticated and
+ * another connection holds the session, or when StopEvent is set. */
+BOOL
+TermSrvAuthClaimSession(
+    _Inout_ TERMSRV_AUTH_SESSION_CLAIM *Claim,
+    _In_ HANDLE StopEvent);
+
+/* TRUE when another connection is waiting to take the session from Claim. */
+BOOL
+TermSrvAuthSessionWanted(
+    _In_ const TERMSRV_AUTH_SESSION_CLAIM *Claim);
+
+/* Gives the session up (the connection is gone). */
+VOID
+TermSrvAuthReleaseSession(
+    _Inout_ TERMSRV_AUTH_SESSION_CLAIM *Claim);

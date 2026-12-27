@@ -6,6 +6,7 @@
 
 #include <windows.h>
 #include <wchar.h>
+#include <debug.h>
 
 #include "rdpauth.h"
 
@@ -306,16 +307,20 @@ static BOOL
 TermSrvAuthUseInteractiveWindowStation(VOID)
 {
     static HWINSTA WindowStation = NULL;
+    HWINSTA Opened;
 
+    /* Connections are authorized on threads of their own. */
     if (WindowStation == NULL)
     {
-        WindowStation = OpenWindowStationW(L"WinSta0",
-                                           FALSE,
-                                           WINSTA_ACCESSCLIPBOARD |
-                                           WINSTA_READATTRIBUTES |
-                                           WINSTA_ENUMDESKTOPS);
-        if (WindowStation == NULL)
+        Opened = OpenWindowStationW(L"WinSta0",
+                                    FALSE,
+                                    WINSTA_ACCESSCLIPBOARD |
+                                    WINSTA_READATTRIBUTES |
+                                    WINSTA_ENUMDESKTOPS);
+        if (Opened == NULL)
             return FALSE;
+        if (InterlockedCompareExchangePointer((PVOID *)&WindowStation, Opened, NULL) != NULL)
+            CloseWindowStation(Opened);
     }
 
     return SetProcessWindowStation(WindowStation);
@@ -550,4 +555,87 @@ TermSrvAuthSecureConsole(VOID)
     }
 
     return FALSE;
+}
+
+static CRITICAL_SECTION TermSrvAuthSessionLock;
+static HANDLE TermSrvAuthSessionReleased;
+static TERMSRV_AUTH_SESSION_CLAIM *TermSrvAuthSessionHolder;
+
+BOOL
+TermSrvAuthSessionInitialize(VOID)
+{
+    ASSERT(TermSrvAuthSessionReleased == NULL);
+
+    TermSrvAuthSessionReleased = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (TermSrvAuthSessionReleased == NULL)
+        return FALSE;
+
+    InitializeCriticalSection(&TermSrvAuthSessionLock);
+    return TRUE;
+}
+
+BOOL
+TermSrvAuthClaimSession(
+    _Inout_ TERMSRV_AUTH_SESSION_CLAIM *Claim,
+    _In_ HANDLE StopEvent)
+{
+    HANDLE Handles[2];
+
+    ASSERT(TermSrvAuthSessionReleased != NULL);
+    ASSERT(Claim->TakeoverEvent != NULL);
+    ASSERT(!Claim->Held);
+
+    Handles[0] = TermSrvAuthSessionReleased;
+    Handles[1] = StopEvent;
+
+    for (;;)
+    {
+        EnterCriticalSection(&TermSrvAuthSessionLock);
+
+        if (TermSrvAuthSessionHolder == NULL)
+        {
+            ResetEvent(Claim->TakeoverEvent);
+            Claim->Held = TRUE;
+            TermSrvAuthSessionHolder = Claim;
+            LeaveCriticalSection(&TermSrvAuthSessionLock);
+            return TRUE;
+        }
+
+        if (!Claim->Authenticated)
+        {
+            LeaveCriticalSection(&TermSrvAuthSessionLock);
+            return FALSE;
+        }
+
+        /* The holder releases under the lock, so the event cannot be set
+         * for it before this reset. Several waiters may race for the
+         * session once it is free; the losers ask the winner in turn, so
+         * the connection that authenticated last ends up with it. */
+        ResetEvent(TermSrvAuthSessionReleased);
+        SetEvent(TermSrvAuthSessionHolder->TakeoverEvent);
+        LeaveCriticalSection(&TermSrvAuthSessionLock);
+
+        if (WaitForMultipleObjects(2, Handles, FALSE, INFINITE) != WAIT_OBJECT_0)
+            return FALSE;
+    }
+}
+
+BOOL
+TermSrvAuthSessionWanted(
+    _In_ const TERMSRV_AUTH_SESSION_CLAIM *Claim)
+{
+    ASSERT(Claim->Held);
+    return WaitForSingleObject(Claim->TakeoverEvent, 0) == WAIT_OBJECT_0;
+}
+
+VOID
+TermSrvAuthReleaseSession(
+    _Inout_ TERMSRV_AUTH_SESSION_CLAIM *Claim)
+{
+    EnterCriticalSection(&TermSrvAuthSessionLock);
+    ASSERT(Claim->Held && TermSrvAuthSessionHolder == Claim);
+    TermSrvAuthSessionHolder = NULL;
+    Claim->Held = FALSE;
+    SetEvent(TermSrvAuthSessionReleased);
+    LeaveCriticalSection(&TermSrvAuthSessionLock);
 }

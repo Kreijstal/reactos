@@ -387,6 +387,107 @@ TestCheckCredentials(VOID)
        "Unknown user logged on\n");
 }
 
+typedef struct _CLAIM_THREAD
+{
+    TERMSRV_AUTH_SESSION_CLAIM *Claim;
+    HANDLE StopEvent;
+    BOOL Result;
+} CLAIM_THREAD;
+
+static DWORD WINAPI
+ClaimThread(
+    _In_ LPVOID Parameter)
+{
+    CLAIM_THREAD *Data = Parameter;
+
+    Data->Result = TermSrvAuthClaimSession(Data->Claim, Data->StopEvent);
+    return 0;
+}
+
+static HANDLE
+StartClaim(
+    _Inout_ CLAIM_THREAD *Data,
+    _In_ TERMSRV_AUTH_SESSION_CLAIM *Claim,
+    _In_ HANDLE StopEvent)
+{
+    Data->Claim = Claim;
+    Data->StopEvent = StopEvent;
+    Data->Result = -1;
+    return CreateThread(NULL, 0, ClaimThread, Data, 0, NULL);
+}
+
+/* #1630: a connection that has not authenticated must never take the session
+ * from the connection that holds it; an authenticated one asks the holder to
+ * go and gets the session only once the holder let go of it. */
+static VOID
+TestSessionClaim(VOID)
+{
+    TERMSRV_AUTH_SESSION_CLAIM A, B, C, D;
+    CLAIM_THREAD Data;
+    HANDLE Stop, Thread;
+
+    ok(TermSrvAuthSessionInitialize(), "Initialize failed\n");
+    Stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ZeroMemory(&A, sizeof(A));
+    ZeroMemory(&B, sizeof(B));
+    ZeroMemory(&C, sizeof(C));
+    ZeroMemory(&D, sizeof(D));
+    A.TakeoverEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    B.TakeoverEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    C.TakeoverEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    D.TakeoverEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    A.Authenticated = TRUE;
+    C.Authenticated = TRUE;
+    D.Authenticated = TRUE;
+
+    /* Free session: the first client gets it. */
+    ok(TermSrvAuthClaimSession(&A, Stop), "A did not get the free session\n");
+    ok(A.Held, "A.Held not set\n");
+    ok(!TermSrvAuthSessionWanted(&A), "A asked to leave with nobody waiting\n");
+
+    /* An unauthenticated newcomer is refused and leaves the holder alone. */
+    ok(!TermSrvAuthClaimSession(&B, Stop), "Unauthenticated B took A's session\n");
+    ok(!B.Held, "B.Held set\n");
+    ok(!TermSrvAuthSessionWanted(&A), "Unauthenticated B asked A to leave\n");
+
+    /* An authenticated newcomer asks the holder to leave and waits for it. */
+    Thread = StartClaim(&Data, &C, Stop);
+    ok(WaitForSingleObject(A.TakeoverEvent, 5000) == WAIT_OBJECT_0, "A was not asked to leave\n");
+    ok(TermSrvAuthSessionWanted(&A), "A not told the session is wanted\n");
+    ok(WaitForSingleObject(Thread, 300) == WAIT_TIMEOUT, "C got the session while A held it\n");
+    TermSrvAuthReleaseSession(&A);
+    ok(!A.Held, "A.Held still set\n");
+    ok(WaitForSingleObject(Thread, 5000) == WAIT_OBJECT_0, "C did not get the released session\n");
+    CloseHandle(Thread);
+    ok(Data.Result == TRUE && C.Held, "C claim %d, held %d\n", Data.Result, C.Held);
+    ok(!TermSrvAuthSessionWanted(&C), "C asked to leave with nobody waiting\n");
+
+    ok(!TermSrvAuthClaimSession(&B, Stop), "Unauthenticated B took C's session\n");
+    ok(!TermSrvAuthSessionWanted(&C), "Unauthenticated B asked C to leave\n");
+
+    /* A waiter gives up when the service stops. */
+    Thread = StartClaim(&Data, &D, Stop);
+    ok(WaitForSingleObject(C.TakeoverEvent, 5000) == WAIT_OBJECT_0, "C was not asked to leave\n");
+    SetEvent(Stop);
+    ok(WaitForSingleObject(Thread, 5000) == WAIT_OBJECT_0, "D did not give up on stop\n");
+    CloseHandle(Thread);
+    ok(Data.Result == FALSE && !D.Held, "D claim %d, held %d\n", Data.Result, D.Held);
+    ResetEvent(Stop);
+    TermSrvAuthReleaseSession(&C);
+
+    /* With nobody connected, an unauthenticated client gets the session
+     * (to log on through the logon screen). */
+    ok(TermSrvAuthClaimSession(&B, Stop), "Unauthenticated B did not get the free session\n");
+    ok(!TermSrvAuthSessionWanted(&B), "B asked to leave with nobody waiting\n");
+    TermSrvAuthReleaseSession(&B);
+
+    CloseHandle(A.TakeoverEvent);
+    CloseHandle(B.TakeoverEvent);
+    CloseHandle(C.TakeoverEvent);
+    CloseHandle(D.TakeoverEvent);
+    CloseHandle(Stop);
+}
+
 START_TEST(RdpAuth)
 {
     TestParseInfoPacket();
@@ -395,4 +496,5 @@ START_TEST(RdpAuth)
     TestDecide();
     TestSetupConsole();
     TestCheckCredentials();
+    TestSessionClaim();
 }
