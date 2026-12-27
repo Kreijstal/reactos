@@ -35,6 +35,22 @@ START_TEST(ProtectPagedOut)
     for (i = 0; i < Size / 4096; i++)
         *(PULONGLONG)(pb + i * 4096) = i + 1;
 
+    /* Commit pages again while they are in the page file */
+    for (i = PAGES_CHECKED; i < 2 * PAGES_CHECKED; i++)
+    {
+        PULONGLONG Page = (PULONGLONG)(pb + i * 4096);
+
+        if (VirtualAlloc(Page, 4096, MEM_COMMIT, PAGE_READONLY) != (PVOID)Page)
+            Failed++;
+        else if (*Page != i + 1)
+            Wrong++;
+        if (VirtualAlloc(Page, 4096, MEM_COMMIT, PAGE_READWRITE) != (PVOID)Page)
+            Failed++;
+    }
+    ok(Failed == 0, "VirtualAlloc failed %lu times\n", Failed);
+    ok(Wrong == 0, "%lu pages were wrong after they were committed again\n", Wrong);
+    Failed = Wrong = 0;
+
     /* The oldest pages are in the page file now. Reading brings them back. */
     for (i = 0; i < PAGES_CHECKED; i++)
     {

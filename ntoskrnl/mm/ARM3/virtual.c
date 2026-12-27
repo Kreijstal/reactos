@@ -6275,6 +6275,15 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         }
 
         //
+        // The pages get the new protection, which has to fit the view
+        //
+        if (!MiIsViewProtectionAllowed(FoundVad->u.VadFlags.Protection, ProtectionMask))
+        {
+            Status = STATUS_SECTION_PROTECTION;
+            goto FailPath;
+        }
+
+        //
         // Compute PTE addresses and the quota charge, then grab the commit lock
         //
         PointerPte = MI_GET_PROTOTYPE_PTE_FOR_VPN(FoundVad, StartingAddress >> PAGE_SHIFT);
@@ -6327,8 +6336,10 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         if (QuotaFree) MiReleaseCommitment(QuotaFree);
 
         //
-        // We are done with committing the section pages
+        // We are done with committing the section pages. Those of this view get
+        // the protection, also if they were committed before.
         //
+        ChangeProtection = TRUE;
         Status = STATUS_SUCCESS;
         goto FailPath;
     }
@@ -6478,13 +6489,9 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         else if (!(ChangeProtection) && (Protect != MiGetPageProtection(PointerPte)))
         {
             //
-            // We don't handle these scenarios yet
+            // The page can also be in transition or in the page file
             //
-            if (PointerPte->u.Soft.Valid == 0)
-            {
-                ASSERT(PointerPte->u.Soft.Prototype == 0);
-                ASSERT((PointerPte->u.Soft.PageFileHigh == 0) || (PointerPte->u.Soft.Transition == 1));
-            }
+            ASSERT((PointerPte->u.Hard.Valid == 1) || (PointerPte->u.Soft.Prototype == 0));
 
             //
             // There's a change in protection, remember this for later, but do

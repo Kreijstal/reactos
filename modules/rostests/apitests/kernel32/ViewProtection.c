@@ -259,6 +259,32 @@ static void Test_Reserved(void)
     CloseHandle(hSection);
 }
 
+/* Committing a page of a view again gives it a new protection */
+static void Test_Commit(DWORD Reserve, int How)
+{
+    HANDLE hSection;
+    PBYTE pb;
+
+    hSection = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | Reserve, 0, PAGES * 4096, NULL);
+    pb = MapViewOfFile(hSection, FILE_MAP_WRITE, 0, 0, 0);
+    ok(pb != NULL, "No view: %lu\n", GetLastError());
+    if (Reserve)
+        ok(VirtualAlloc(pb, 8192, MEM_COMMIT, PAGE_READWRITE) == pb, "Commit failed: %lu\n", GetLastError());
+    Touch(pb, How);
+    ok(VirtualAlloc(pb, 4096, MEM_COMMIT, PAGE_READONLY) == pb, "%s: %lu\n", s_Touch[How], GetLastError());
+    ok_hex(QueryProtect(pb), PAGE_READONLY);
+    ok(!CanWrite(pb), "%s: it is writable\n", s_Touch[How]);
+    ok_hex(QueryProtect(pb + 4096), PAGE_READWRITE);
+    ok(VirtualAlloc(pb, 4096, MEM_COMMIT, PAGE_READWRITE) == pb, "%s: %lu\n", s_Touch[How], GetLastError());
+    ok_hex(QueryProtect(pb), PAGE_READWRITE);
+    ok(CanWrite(pb), "%s: it is not writable\n", s_Touch[How]);
+    SetLastError(0xDEAD);
+    ok(VirtualAlloc(pb, 4096, MEM_COMMIT, PAGE_EXECUTE_READWRITE) == NULL, "%s: more access than the view\n", s_Touch[How]);
+    ok(GetLastError() == ERROR_INVALID_PARAMETER, "%s: error %lu\n", s_Touch[How], GetLastError());
+    UnmapViewOfFile(pb);
+    CloseHandle(hSection);
+}
+
 /* A page that was copied belongs to the process alone */
 static void Test_Copied(void)
 {
@@ -304,6 +330,8 @@ START_TEST(ViewProtection)
         Test_Change(How, PAGE_EXECUTE_READ, TRUE, FALSE);
         Test_Change(How, PAGE_EXECUTE_READWRITE, TRUE, TRUE);
         Test_Guard(How);
+        Test_Commit(0, How);
+        Test_Commit(SEC_RESERVE, How);
     }
     Test_Copied();
 }
