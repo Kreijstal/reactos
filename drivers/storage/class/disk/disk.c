@@ -1639,8 +1639,13 @@ Return Value:
         TracePrint((TRACE_LEVEL_VERBOSE, TRACE_FLAG_SCSI, "DiskFlushDispatch: sending sync cache\n"));
 
         SyncCacheStatus = ClassSendSrbSynchronous(Fdo, srb, NULL, 0, TRUE);
-        if (!NT_SUCCESS(SyncCacheStatus))
+        if (SyncCacheStatus == STATUS_INVALID_DEVICE_REQUEST)
         {
+            /*
+             * The disk does not know the command. Any other failure is a flush
+             * that did not happen: whoever asked for it must be told, and the
+             * next flush has to try again.
+             */
             diskData->SyncCacheUnsupported = TRUE;
             SyncCacheStatus = STATUS_SUCCESS;
         }
