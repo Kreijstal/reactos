@@ -146,7 +146,7 @@ SETUP_CreateInterfaceList(
         if (DeviceInstanceW)
         {
             /* Check if device enumerator is not the right one */
-            if (strcmpW(DeviceInstanceW, InstancePath) != 0)
+            if (_wcsicmp(DeviceInstanceW, InstancePath) != 0)
                 continue;
         }
 
@@ -276,8 +276,6 @@ SETUP_CreateInterfaceList(
             }
 
             /* Step 3. Update flags */
-            if (KeyBuffer[1] == '\0')
-                interfaceInfo->Flags |= SPINT_DEFAULT;
             if (LinkedValue)
                 interfaceInfo->Flags |= SPINT_ACTIVE;
 
@@ -389,6 +387,35 @@ GetInterfaceKeyPath(
         wcscat(Path, SubKey);
     }
     return Path;
+}
+
+/* Deletes the key of an interface, or one of its subkeys */
+LONG
+DeleteInterfaceKey(
+    IN struct DeviceInterface *DevItf,
+    IN LPCWSTR SubKey OPTIONAL)
+{
+    LPWSTR Path;
+    HKEY hKey;
+    LONG rc;
+
+    Path = GetInterfaceKeyPath(DevItf, SubKey);
+    if (!Path)
+        return GetLastError();
+
+    hKey = SetupDiOpenClassRegKeyExW(&DevItf->InterfaceClassGuid, KEY_ALL_ACCESS, DIOCR_INTERFACE,
+                                     DevItf->DeviceInfo->set->MachineName, NULL);
+    if (hKey == INVALID_HANDLE_VALUE)
+    {
+        rc = GetLastError();
+    }
+    else
+    {
+        rc = RegDeleteTreeW(hKey, Path);
+        RegCloseKey(hKey);
+    }
+    HeapFree(GetProcessHeap(), 0, Path);
+    return rc;
 }
 
 /***********************************************************************
@@ -766,8 +793,77 @@ SetupDiDeleteDeviceInterfaceData(
     HDEVINFO DeviceInfoSet,
     PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
 {
-    FIXME("SetupDiDeleteDeviceInterfaceData(%p %p) stub\n",
-          DeviceInfoSet, DeviceInterfaceData);
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInterface *DevItf;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInterfaceData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE ||
+        set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInterfaceData || DeviceInterfaceData->cbSize != sizeof(*DeviceInterfaceData) ||
+        !DeviceInterfaceData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    /* Only the list forgets the interface */
+    DevItf = (struct DeviceInterface *)DeviceInterfaceData->Reserved;
+    RemoveEntryList(&DevItf->ListEntry);
+    DestroyDeviceInterface(DevItf);
+    return TRUE;
+}
+
+/***********************************************************************
+ *		SetupDiRemoveDeviceInterface (SETUPAPI.@)
+ */
+BOOL
+WINAPI
+SetupDiRemoveDeviceInterface(
+    HDEVINFO DeviceInfoSet,
+    PSP_DEVICE_INTERFACE_DATA DeviceInterfaceData)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+    struct DeviceInterface *DevItf;
+    LONG rc;
+
+    TRACE("%p %p\n", DeviceInfoSet, DeviceInterfaceData);
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE ||
+        set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    if (!DeviceInterfaceData || DeviceInterfaceData->cbSize != sizeof(*DeviceInterfaceData) ||
+        !DeviceInterfaceData->Reserved)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    DevItf = (struct DeviceInterface *)DeviceInterfaceData->Reserved;
+    if (DevItf->Flags & SPINT_ACTIVE)
+    {
+        SetLastError(ERROR_DEVICE_INTERFACE_ACTIVE);
+        return FALSE;
+    }
+
+    if (!(DevItf->Flags & SPINT_REMOVED))
+    {
+        rc = DeleteInterfaceKey(DevItf, NULL);
+        if (rc != ERROR_SUCCESS)
+        {
+            SetLastError(rc);
+            return FALSE;
+        }
+        DevItf->Flags |= SPINT_REMOVED;
+    }
+    DeviceInterfaceData->Flags = DevItf->Flags;
     return TRUE;
 }
 

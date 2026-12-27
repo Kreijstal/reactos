@@ -126,6 +126,11 @@ struct ClassInstallParams
     PSP_REMOVEDEVICE_PARAMS RemoveDeviceParams;
 };
 
+#if (_WIN32_WINNT < 0x0600)
+/* Exported by advapi32_vista on NT5.2 targets */
+LSTATUS WINAPI RegDeleteTreeW(_In_ HKEY, _In_opt_ LPCWSTR);
+#endif
+
 struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
 {
     LIST_ENTRY ListEntry;
@@ -134,6 +139,11 @@ struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
 
     /* Link to parent DeviceInfoSet */
     struct DeviceInfoSet *set;
+
+    /* Created by SetupDiCreateDeviceInfo: unless it gets registered, it goes away with this element */
+    BOOL Created;
+    /* Removed by SetupDiRemoveDevice */
+    BOOL Removed;
 
     /* Reserved Field of SP_DEVINSTALL_PARAMS_W structure
      * points to a struct DriverInfoElement */
@@ -369,6 +379,11 @@ SETUP_CreateInterfaceList(
     CONST GUID *InterfaceGuid,
     PCWSTR DeviceInstanceW /* OPTIONAL */,
     BOOL OnlyPresentInterfaces);
+
+LONG
+DeleteInterfaceKey(
+    IN struct DeviceInterface *DevItf,
+    IN LPCWSTR SubKey OPTIONAL);
 
 /* misc.c */
 
