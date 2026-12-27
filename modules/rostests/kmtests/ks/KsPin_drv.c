@@ -30,6 +30,7 @@ static const GUID StandardInterface = { STATIC_KSINTERFACESETID_Standard };
 static const GUID StandardMedium = { STATIC_KSMEDIUMSETID_Standard };
 static const GUID TypeWildcard = { STATIC_KSDATAFORMAT_TYPE_WILDCARD };
 static const GUID ConnectionSet = { STATIC_KSPROPSETID_Connection };
+static const GUID ClockSet = { STATIC_KSPROPSETID_Clock };
 
 static PDRIVER_OBJECT AvDriver;
 static PDEVICE_OBJECT Pdo;
@@ -206,7 +207,7 @@ static const KSPIN_DESCRIPTOR_EX Pins[] =
     {
         &StreamPinDispatch, NULL,
         { 0, NULL, 0, NULL, 0, NULL, KSPIN_DATAFLOW_IN, KSPIN_COMMUNICATION_BOTH, NULL, NULL },
-        0, 1, 0, NULL, NULL
+        KSPIN_FLAG_IMPLEMENT_CLOCK, 1, 0, NULL, NULL
     }
 };
 
@@ -1076,9 +1077,13 @@ TestWritePointers(
 
 static
 NTSTATUS
-SetPinState(
-    _In_ HANDLE Pin,
-    _In_ KSSTATE State)
+SendProperty(
+    _In_ HANDLE Handle,
+    _In_ const GUID *Set,
+    _In_ ULONG Id,
+    _In_ ULONG Flags,
+    _Inout_ PVOID Data,
+    _In_ ULONG Length)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatus;
@@ -1091,11 +1096,11 @@ SetPinState(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Property.Set = ConnectionSet;
-    Property.Id = KSPROPERTY_CONNECTION_STATE;
-    Property.Flags = KSPROPERTY_TYPE_SET;
-    Status = ZwDeviceIoControlFile(Pin, Event, NULL, NULL, &IoStatus, IOCTL_KS_PROPERTY,
-                                   &Property, sizeof(Property), &State, sizeof(State));
+    Property.Set = *Set;
+    Property.Id = Id;
+    Property.Flags = Flags;
+    Status = ZwDeviceIoControlFile(Handle, Event, NULL, NULL, &IoStatus, IOCTL_KS_PROPERTY,
+                                   &Property, sizeof(Property), Data, Length);
     if (Status == STATUS_PENDING)
     {
         ZwWaitForSingleObject(Event, FALSE, NULL);
@@ -1103,6 +1108,73 @@ SetPinState(
     }
     ZwClose(Event);
     return Status;
+}
+
+static
+NTSTATUS
+SetPinState(
+    _In_ HANDLE Pin,
+    _In_ KSSTATE State)
+{
+    return SendProperty(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_STATE, KSPROPERTY_TYPE_SET, &State, sizeof(State));
+}
+
+static
+LONGLONG
+GetClockTime(
+    _In_ HANDLE Clock)
+{
+    LONGLONG Time = -1;
+    NTSTATUS Status;
+
+    Status = SendProperty(Clock, &ClockSet, KSPROPERTY_CLOCK_TIME, KSPROPERTY_TYPE_GET, &Time, sizeof(Time));
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    return Time;
+}
+
+/* The clock of a pin runs while the pin does */
+static
+VOID
+TestPinClock(
+    _In_ HANDLE Pin)
+{
+    KSCLOCK_CREATE ClockCreate = { 0 };
+    LARGE_INTEGER Delay;
+    KSSTATE State = -1;
+    LONGLONG Time;
+    HANDLE Clock;
+    NTSTATUS Status;
+
+    Delay.QuadPart = -50 * 10000LL;
+    Status = KsCreateClock(Pin, &ClockCreate, &Clock);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(NT_SUCCESS(Status), "No clock\n"))
+        return;
+
+    ok(GetClockTime(Clock) == 0, "The clock does not start at 0\n");
+    ok_eq_hex(SetPinState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    ok(GetClockTime(Clock) == 0, "The clock runs before the pin\n");
+
+    ok_eq_hex(SetPinState(Pin, KSSTATE_RUN), STATUS_SUCCESS);
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    Time = GetClockTime(Clock);
+    ok(Time >= 30 * 10000 && Time < 50000 * 10000LL, "%ld us after 50 ms\n", (LONG)(Time / 10));
+    Status = SendProperty(Clock, &ClockSet, KSPROPERTY_CLOCK_STATE, KSPROPERTY_TYPE_GET, &State, sizeof(State));
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_int(State, KSSTATE_RUN);
+
+    ok_eq_hex(SetPinState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    Time = GetClockTime(Clock);
+    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    ok(GetClockTime(Clock) == Time, "The clock runs while the pin pauses\n");
+
+    /* The next stream begins at 0 again */
+    ok_eq_hex(SetPinState(Pin, KSSTATE_STOP), STATUS_SUCCESS);
+    ok_eq_hex(SetPinState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    ok(GetClockTime(Clock) == 0, "The clock goes on from the last stream\n");
+    ok_eq_hex(SetPinState(Pin, KSSTATE_STOP), STATUS_SUCCESS);
+    ZwClose(Clock);
 }
 
 /* A pin that stops gives the requests of its client back */
@@ -1193,6 +1265,7 @@ TestStreamPointers(
             {
                 TestWritePointers(Pin, Requests);
                 TestStopPin(Pin, Requests + 11);
+                TestPinClock(Pin);
                 ZwClose(Pin);
             }
             KeClearEvent(&Processed);

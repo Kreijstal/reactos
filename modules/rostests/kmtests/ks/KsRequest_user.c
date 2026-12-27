@@ -607,6 +607,184 @@ START_TEST(KsObjectRequest)
     CloseDevice(Handle, IOCTL_TEST_REQUEST_DEVICE);
 }
 
+#define MS 10000LL
+
+/* ok_eq_ulong would wait twice */
+#define ok_wait(Object, Milliseconds, Expected) do                  \
+{                                                                   \
+    ULONG Wait_ = WaitForSingleObject(Object, Milliseconds);        \
+    ok_eq_ulong(Wait_, (ULONG)(Expected));                          \
+} while (0)
+
+static const GUID ClockProperties = { STATIC_KSPROPSETID_Clock };
+
+static
+VOID
+SetClock(
+    _In_ HANDLE Device,
+    _In_ LONGLONG Time,
+    _In_ KSSTATE State)
+{
+    KSTEST_CLOCK Clock = { Time, State, 0 };
+
+    ok_status(Send(Device, IOCTL_KSTEST_SET_CLOCK, &Clock, sizeof(Clock), NULL, 0), STATUS_SUCCESS);
+}
+
+static
+LONGLONG
+GetClock(
+    _In_ HANDLE Clock,
+    _In_ ULONG Id)
+{
+    LONGLONG Time = -1;
+
+    ok_status(SendId(Clock, IOCTL_KS_PROPERTY, &ClockProperties, Id, KSPROPERTY_TYPE_GET, &Time, sizeof(Time)), STATUS_SUCCESS);
+    return Time;
+}
+
+static
+HANDLE
+OpenClock(
+    _In_ HANDLE Device)
+{
+    WCHAR Name[64];
+    KSCLOCK_CREATE Create = { 0 };
+    const USHORT ClassLength = sizeof(KSSTRING_Clock);
+
+    RtlCopyMemory(Name, KSSTRING_Clock L"\\", ClassLength);
+    RtlCopyMemory((PUCHAR)Name + ClassLength, &Create, sizeof(Create));
+    return Open(Device, Name, ClassLength + sizeof(Create), STATUS_SUCCESS);
+}
+
+static
+NTSTATUS
+AddMark(
+    _In_ HANDLE Clock,
+    _Out_ PKSEVENT_TIME_INTERVAL Data,
+    _In_ HANDLE Object,
+    _In_ LONGLONG Time,
+    _In_ LONGLONG Interval)
+{
+    static const GUID ClockEvents = { STATIC_KSEVENTSETID_Clock };
+
+    RtlZeroMemory(Data, sizeof(*Data));
+    Data->TimeBase = Time;
+    Data->Interval = Interval;
+    if (Interval == 0)
+    {
+        Data->EventData.NotificationType = KSEVENTF_EVENT_HANDLE;
+        Data->EventData.EventHandle.Event = Object;
+        return SendId(Clock, IOCTL_KS_ENABLE_EVENT, &ClockEvents, KSEVENT_CLOCK_POSITION_MARK, KSEVENT_TYPE_ENABLE,
+                      Data, sizeof(KSEVENT_TIME_MARK));
+    }
+    Data->EventData.NotificationType = KSEVENTF_SEMAPHORE_HANDLE;
+    Data->EventData.SemaphoreHandle.Semaphore = Object;
+    Data->EventData.SemaphoreHandle.Adjustment = 1;
+    return SendId(Clock, IOCTL_KS_ENABLE_EVENT, &ClockEvents, KSEVENT_CLOCK_INTERVAL_MARK, KSEVENT_TYPE_ENABLE,
+                  Data, sizeof(*Data));
+}
+
+/* The time of a default clock, and its events */
+START_TEST(KsClockRequest)
+{
+    HANDLE Device = OpenDevice(IOCTL_TEST_REQUEST_DEVICE, KSTEST_REQUEST_DEVICE);
+    HANDLE Clock, Second, Event, SecondEvent, Semaphore;
+    KSEVENT_TIME_INTERVAL Mark, SecondMark, IntervalMark;
+    KSCORRELATED_TIME Correlated, Later;
+    LONGLONG Time, Physical;
+    KSRESOLUTION Resolution;
+    ULONG State = MAXULONG, Count;
+
+    if (!Device)
+        return;
+
+    Event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    SecondEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    Semaphore = CreateSemaphoreW(NULL, 0, 1000, NULL);
+    Clock = OpenClock(Device);
+    Second = OpenClock(Device);
+    if (!Clock || !Second)
+        goto Done;
+
+    /* It starts at 0, and stands still */
+    ok(GetClock(Clock, KSPROPERTY_CLOCK_TIME) == 0, "The time is not 0\n");
+    Physical = GetClock(Clock, KSPROPERTY_CLOCK_PHYSICALTIME);
+    Sleep(50);
+    ok(GetClock(Clock, KSPROPERTY_CLOCK_TIME) == 0, "The stopped clock runs\n");
+    Time = GetClock(Clock, KSPROPERTY_CLOCK_PHYSICALTIME) - Physical;
+    ok(Time >= 30 * MS && Time < 5000 * MS, "50 ms are %ld us\n", (LONG)(Time / 10));
+
+    ok_status(SendId(Clock, IOCTL_KS_PROPERTY, &ClockProperties, KSPROPERTY_CLOCK_STATE, KSPROPERTY_TYPE_GET, &State, sizeof(State)), STATUS_SUCCESS);
+    ok_eq_ulong(State, (ULONG)KSSTATE_STOP);
+    Resolution.Granularity = Resolution.Error = 0;
+    ok_status(SendId(Clock, IOCTL_KS_PROPERTY, &ClockProperties, KSPROPERTY_CLOCK_RESOLUTION, KSPROPERTY_TYPE_GET, &Resolution, sizeof(Resolution)), STATUS_SUCCESS);
+    ok(Resolution.Granularity > 0, "No granularity\n");
+
+    /* Nothing happens while it stands still */
+    ok_status(AddMark(Clock, &Mark, Event, 1100 * MS, 0), STATUS_SUCCESS);
+    ok_status(AddMark(Second, &SecondMark, SecondEvent, 1200 * MS, 0), STATUS_SUCCESS);
+    ok_status(AddMark(Clock, &IntervalMark, Semaphore, 1000 * MS, 50 * MS), STATUS_SUCCESS);
+    ok_status(AddMark(Clock, &IntervalMark, Semaphore, 1000 * MS, -1), STATUS_INVALID_PARAMETER);
+    ok_wait(Event, 100, WAIT_TIMEOUT);
+
+    /* Now it runs */
+    SetClock(Device, 1000 * MS, KSSTATE_PAUSE);
+    ok(GetClock(Clock, KSPROPERTY_CLOCK_TIME) == 1000 * MS, "Wrong time\n");
+    SetClock(Device, -1, KSSTATE_RUN);
+    ok_wait(Event, 5000, WAIT_OBJECT_0);
+    Time = GetClock(Clock, KSPROPERTY_CLOCK_TIME);
+    ok(Time >= 1100 * MS && Time < 6000 * MS, "The event came at %ld us\n", (LONG)(Time / 10));
+
+    /* Closing one client keeps the events of the other */
+    NtClose(Clock);
+    Clock = NULL;
+    ok_wait(SecondEvent, 5000, WAIT_OBJECT_0);
+    Time = GetClock(Second, KSPROPERTY_CLOCK_TIME);
+    ok(Time >= 1200 * MS && Time < 11000 * MS, "The event came at %ld us\n", (LONG)(Time / 10));
+
+    /* 1000, 1050 and 1100 ms at the most, late ones come only once */
+    for (Count = 0; WaitForSingleObject(Semaphore, 0) == WAIT_OBJECT_0; Count++);
+    ok(Count >= 1, "No event of the interval\n");
+    ok_wait(Semaphore, 150, WAIT_TIMEOUT);
+
+    /* Each interval comes, until the event is disabled */
+    ok_status(AddMark(Second, &IntervalMark, Semaphore, 0, 30 * MS), STATUS_SUCCESS);
+    for (Count = 0; Count < 5; Count++)
+        ok_wait(Semaphore, 5000, WAIT_OBJECT_0);
+    ok_status(Send(Second, IOCTL_KS_DISABLE_EVENT, &IntervalMark, sizeof(KSEVENTDATA), NULL, 0), STATUS_SUCCESS);
+    while (WaitForSingleObject(Semaphore, 0) == WAIT_OBJECT_0);
+    ok_wait(Semaphore, 150, WAIT_TIMEOUT);
+
+    /* Both times belong together */
+    ok_status(SendId(Second, IOCTL_KS_PROPERTY, &ClockProperties, KSPROPERTY_CLOCK_CORRELATEDTIME, KSPROPERTY_TYPE_GET, &Correlated, sizeof(Correlated)), STATUS_SUCCESS);
+    Sleep(100);
+    ok_status(SendId(Second, IOCTL_KS_PROPERTY, &ClockProperties, KSPROPERTY_CLOCK_CORRELATEDTIME, KSPROPERTY_TYPE_GET, &Later, sizeof(Later)), STATUS_SUCCESS);
+    Time = (Later.Time - Correlated.Time) - (Later.SystemTime - Correlated.SystemTime);
+    ok(Later.Time > Correlated.Time && Time > -40 * MS && Time < 40 * MS, "They differ by %ld us\n", (LONG)(Time / 10));
+
+    /* It stops where it is, and goes on from there */
+    SetClock(Device, -1, KSSTATE_PAUSE);
+    Time = GetClock(Second, KSPROPERTY_CLOCK_TIME);
+    Sleep(50);
+    ok(GetClock(Second, KSPROPERTY_CLOCK_TIME) == Time, "The paused clock runs\n");
+    SetClock(Device, 0, KSSTATE_STOP);
+    ok(GetClock(Second, KSPROPERTY_CLOCK_TIME) == 0, "The time is not 0\n");
+
+    /* An event is left when the client closes */
+    ok_status(AddMark(Second, &SecondMark, SecondEvent, 20 * MS, 0), STATUS_SUCCESS);
+    SetClock(Device, -1, KSSTATE_RUN);
+
+Done:
+    if (Clock)
+        NtClose(Clock);
+    if (Second)
+        NtClose(Second);
+    CloseHandle(Event);
+    CloseHandle(SecondEvent);
+    CloseHandle(Semaphore);
+    CloseDevice(Device, IOCTL_TEST_REQUEST_DEVICE);
+}
+
 /* The security of an object of ks */
 START_TEST(KsSecurityRequest)
 {
