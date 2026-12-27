@@ -30,6 +30,7 @@ extern void func_dosdev(void);
 extern void func_EnumSystemCodePages(void);
 extern void func_ExceptionFpuState(void);
 extern void func_FiberActCtx(void);
+extern void func_EndedProcessMemory(void);
 extern void func_FindActCtxSectionStringW(void);
 extern void func_DeleteWhileEnum(void);
 extern void func_FileNameInfo(void);
@@ -138,6 +139,7 @@ const struct test winetest_testlist[] =
     { "EnumSystemCodePages",         func_EnumSystemCodePages },
     { "ExceptionFpuState",           func_ExceptionFpuState },
     { "FiberActCtx",                 func_FiberActCtx },
+    { "EndedProcessMemory",          func_EndedProcessMemory },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },
     { "DeleteWhileEnum",             func_DeleteWhileEnum },
     { "FileNameInfo",                func_FileNameInfo },

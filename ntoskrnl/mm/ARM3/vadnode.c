@@ -271,7 +271,8 @@ MiInsertVadEx(
     _In_ ULONG_PTR LowestAddress,
     _In_ ULONG_PTR HighestAddress,
     _In_ ULONG_PTR Alignment,
-    _In_ ULONG AllocationType)
+    _In_ ULONG AllocationType,
+    _In_ SIZE_T CommitCharge)
 {
     ULONG_PTR StartingAddress, EndingAddress;
     PEPROCESS CurrentProcess;
@@ -419,6 +420,18 @@ MiInsertVadEx(
     if (CurrentProcess->VirtualSize > CurrentProcess->PeakVirtualSize)
     {
         CurrentProcess->PeakVirtualSize = CurrentProcess->VirtualSize;
+    }
+
+    /* The process owns the commitment of the caller now. Account for it before
+     * the lock is released: then another thread can free the VAD again, or the
+     * process can end, and both take the commitment from this counter. */
+    if (CommitCharge != 0)
+    {
+        CurrentProcess->CommitCharge += CommitCharge;
+        if (CurrentProcess->CommitCharge > CurrentProcess->CommitChargePeak)
+        {
+            CurrentProcess->CommitChargePeak = CurrentProcess->CommitCharge;
+        }
     }
 
     /* Unlock the address space */
