@@ -297,6 +297,11 @@ typedef struct _PROCESSINFO
     FAST_MUTEX DriverObjListLock;
     LIST_ENTRY DriverObjListHead;
     W32HEAP_USER_MAPPING HeapMappings;
+
+    /* Raw input: the mouse and the keyboard, linked while one is registered */
+    RAWINPUTDEVICE RawInputDevices[2];
+    LIST_ENTRY RawInputListEntry;
+
     struct _GDI_POOL* pPoolDcAttr;
     struct _GDI_POOL* pPoolBrushAttr;
     struct _GDI_POOL* pPoolRgnAttr;
