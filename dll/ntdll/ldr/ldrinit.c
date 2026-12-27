@@ -3004,7 +3004,20 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     if (Peb->BeingDebugged)
     {
         /* Break */
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+        /* Not in DbgBreakPoint, and the debugger can pass it on */
+        _SEH2_TRY
+        {
+            __debugbreak();
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* Go on */
+        }
+        _SEH2_END;
+#else
         DbgBreakPoint();
+#endif
 
         /* Update show snaps again */
         ShowSnaps = Peb->NtGlobalFlag & FLG_SHOW_LDR_SNAPS;
