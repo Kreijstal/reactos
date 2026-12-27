@@ -2051,8 +2051,8 @@ static void test_debugger(const char *argv0)
          * So detect this situation.
          */
 #if defined(__REACTOS__)
-        if (GetNTVersion() >= _WIN32_WINNT_WIN8 || is_reactos()) {
-            skip("These tests run far too long on Windows 8+ x64 and ReactOS.\n");
+        if (GetNTVersion() >= _WIN32_WINNT_WIN8 && !is_reactos()) {
+            skip("These tests run far too long on Windows 8+ x64.\n");
         } else {
 #endif
         for (;;)
