@@ -53,6 +53,7 @@ list(APPEND SOURCE
     NcCaptionPaint.c
     NcPaintRgn.c
     NextDlgItem.c
+    NoForeground.c
     PngIcon.c
     PrivateExtractIcons.c
     RawInput.c
