@@ -3856,6 +3856,8 @@ PNP_UninstallDevInst(
     DWORD ulFlags)
 {
     WCHAR szDriver[MAX_PATH];
+    WCHAR szParent[MAX_DEVICE_ID_LEN];
+    PWSTR pSeparator;
     DWORD dwType, dwSize;
     HKEY hDeviceKey;
     CONFIGRET ret = CR_SUCCESS;
@@ -3900,6 +3902,15 @@ PNP_UninstallDevInst(
     {
         ret = CR_REGISTRY_ERROR;
         goto done;
+    }
+
+    /* The key above it is only for its instances. This fails while there are others */
+    lstrcpynW(szParent, pDeviceID, ARRAYSIZE(szParent));
+    pSeparator = wcsrchr(szParent, L'\\');
+    if (pSeparator && pSeparator != wcschr(szParent, L'\\'))
+    {
+        *pSeparator = UNICODE_NULL;
+        RegDeleteKeyW(hEnumKey, szParent);
     }
 
     if (szDriver[0] != UNICODE_NULL)
