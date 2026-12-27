@@ -84,6 +84,8 @@ SURFACE_vCleanup(PVOID ObjectBody)
         else if (psurf->SurfObj.fjBitmap & BMF_USERMEM)
         {
             /* Bitmap was allocated from usermode memory */
+            if (psurf->hSecure)
+                EngUnsecureMem(psurf->hSecure);
             EngFreeUserMem(pvBits);
         }
         else if (psurf->SurfObj.fjBitmap & BMF_KMSECTION)
@@ -100,6 +102,11 @@ SURFACE_vCleanup(PVOID ObjectBody)
         {
             /* Free a pool allocation */
             EngFreeMem(pvBits);
+        }
+        else if (psurf->hSecureBits)
+        {
+            /* The bits are memory of the program, which can have it back */
+            EngUnsecureMem(psurf->hSecureBits);
         }
     }
 

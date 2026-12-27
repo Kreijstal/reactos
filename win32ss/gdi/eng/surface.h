@@ -36,6 +36,7 @@ typedef struct _SURFACE
   /* reactos specific */
     DWORD biClrImportant;
     DWORD biCompression;
+    HANDLE hSecureBits;       /* Bits that belong to the program (CreateDCFromMemory) */
 } SURFACE, *PSURFACE;
 
 /* flags field */

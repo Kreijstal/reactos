@@ -2197,7 +2197,7 @@ DIB_CreateDIBSection(
     ULONG totalSize;
     BITMAP bm;
     //SIZEL Size;
-    HANDLE hSecure;
+    HANDLE hSecure = NULL;
 
     DPRINT("format (%ld,%ld), planes %u, bpp %u, size %lu, colors %lu (%s)\n",
            bi->biWidth, bi->biHeight, bi->biPlanes, bi->biBitCount,
@@ -2310,8 +2310,14 @@ DIB_CreateDIBSection(
         }
     }
 
-//  hSecure = MmSecureVirtualMemory(bm.bmBits, totalSize, PAGE_READWRITE);
-    hSecure = (HANDLE)0x1; // HACK OF UNIMPLEMENTED KERNEL STUFF !!!!
+    /* The program must not take the memory away while GDI draws on it */
+    hSecure = EngSecureMem(bm.bmBits, totalSize);
+    if (!hSecure)
+    {
+        DPRINT1("Failed to secure %lu bytes at %p\n", totalSize, bm.bmBits);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        goto cleanup;
+    }
 
     // Create Device Dependent Bitmap and add DIB pointer
     //Size.cx = bm.bmWidth;
@@ -2358,9 +2364,15 @@ cleanup:
     if (!res || !bmp || !bm.bmBits || !ppalDIB)
     {
         DPRINT("Got an error res=%p, bmp=%p, bm.bmBits=%p\n", res, bmp, bm.bmBits);
-        if (bm.bmBits)
+        if (bmp)
         {
-            // MmUnsecureVirtualMemory(hSecure); // FIXME: Implement this!
+            /* The bitmap has the bits already and frees them */
+            bm.bmBits = NULL;
+        }
+        else if (bm.bmBits)
+        {
+            if (hSecure)
+                EngUnsecureMem(hSecure);
             if (section)
             {
                 ZwUnmapViewOfSection(NtCurrentProcess(), mapBits);
