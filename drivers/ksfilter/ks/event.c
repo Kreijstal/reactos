@@ -596,24 +596,21 @@ KspFreeEventList(
     if (!Ctx || !Ctx->List)
         return FALSE;
 
-    if (IsListEmpty(Ctx->List))
-        return FALSE;
-
-    /* remove first entry */
-    Entry = RemoveHeadList(Ctx->List);
-    if (!Entry)
+    /* other clients may have events in the same list */
+    for (Entry = Ctx->List->Flink; Entry != Ctx->List; Entry = Entry->Flink)
     {
-        /* list is empty, bye-bye */
-        return FALSE;
+        EventEntry = (PKSEVENT_ENTRY)CONTAINING_RECORD(Entry, KSEVENT_ENTRY, ListEntry);
+
+        if (EventEntry->FileObject == Ctx->FileObject)
+        {
+            RemoveEntryList(&EventEntry->ListEntry);
+            Ctx->EventEntry = EventEntry;
+            return TRUE;
+        }
     }
 
-    /* get event entry */
-    EventEntry = (PKSEVENT_ENTRY)CONTAINING_RECORD(Entry, KSEVENT_ENTRY, ListEntry);
-
-    /* store event entry */
-    Ctx->EventEntry = EventEntry;
-    /* return success */
-    return TRUE;
+    /* none left */
+    return FALSE;
 }
 
 
