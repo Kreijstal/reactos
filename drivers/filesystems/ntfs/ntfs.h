@@ -2310,7 +2310,8 @@ ReadVCN(PDEVICE_EXTENSION Vcb,
 
 NTSTATUS
 FixupUpdateSequenceArray(PDEVICE_EXTENSION Vcb,
-                         PNTFS_RECORD_HEADER Record);
+                         PNTFS_RECORD_HEADER Record,
+                         ULONG RecordSize);
 
 NTSTATUS
 AddFixupArray(PDEVICE_EXTENSION Vcb,
