@@ -1096,7 +1096,7 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
     /* A view a driver keeps read only or mapped stays until it is given back */
     if (MiVadIsHeldMapped(Vad))
     {
-        DPRINT1("Trying to unmap a view a driver holds\n");
+        DPRINT("Trying to unmap a view a driver holds\n");
         if (!Flags)
             MmUnlockAddressSpace(&Process->Vm);
         Status = STATUS_INVALID_PAGE_PROTECTION;
@@ -1144,6 +1144,7 @@ MiUnmapViewOfSection(IN PEPROCESS Process,
     if (!Flags) MmUnlockAddressSpace(&Process->Vm);
 
     /* Destroy the VAD and return success */
+    ASSERT(!Vad->u2.VadFlags2.MultipleSecured);
     ExFreePool(Vad);
     Status = STATUS_SUCCESS;
 

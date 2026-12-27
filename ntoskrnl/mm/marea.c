@@ -545,6 +545,7 @@ MmFreeMemoryArea(
             ASSERT(MI_IS_MEMORY_AREA_VAD(&MemoryArea->VadNode));
             MiLockProcessWorkingSet(PsGetCurrentProcess(), PsGetCurrentThread());
             MiRemoveNode((PMMADDRESS_NODE)&MemoryArea->VadNode, &Process->VadRoot);
+            MiOrphanSecuredRanges(&MemoryArea->VadNode);
             MiUnlockProcessWorkingSet(PsGetCurrentProcess(), PsGetCurrentThread());
         }
         else

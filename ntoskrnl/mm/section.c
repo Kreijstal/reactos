@@ -4626,8 +4626,6 @@ MiRosUnmapViewOfSection(
         SectionSegments = ImageSectionObject->Segments;
         NrSegments = ImageSectionObject->NrSegments;
 
-        MemoryArea->DeleteInProgress = TRUE;
-
         /* Search for the current segment within the section segments
          * and calculate the image base address */
         for (i = 0; i < NrSegments; i++)
@@ -4642,6 +4640,25 @@ MiRosUnmapViewOfSection(
         {
             KeBugCheck(MEMORY_MANAGEMENT);
         }
+
+        /* A view a driver holds part of stays, except when the process ends */
+        for (i = 0; (i < NrSegments) && !Process->VmDeleted; i++)
+        {
+            PMEMORY_AREA SegmentArea;
+
+            SegmentArea = MmLocateMemoryAreaByAddress(AddressSpace,
+                                                      (char*)ImageBaseAddress + (ULONG_PTR)SectionSegments[i].Image.VirtualAddress);
+            if (SegmentArea &&
+                SegmentArea->VadNode.u.VadFlags.VadType == VadImageMap &&
+                ImageSectionObjectFromSegment(SegmentArea->SectionData.Segment) == ImageSectionObject &&
+                MiVadIsHeldMapped(&SegmentArea->VadNode))
+            {
+                DPRINT("Trying to unmap an image a driver holds\n");
+                return STATUS_INVALID_PAGE_PROTECTION;
+            }
+        }
+
+        MemoryArea->DeleteInProgress = TRUE;
 
         for (i = 0; i < NrSegments; i++)
         {
@@ -4679,6 +4696,13 @@ MiRosUnmapViewOfSection(
         SIZE_T ViewSize;
         LARGE_INTEGER ViewOffset;
         ViewOffset.QuadPart = MemoryArea->SectionData.ViewOffset;
+
+        /* A view a driver holds stays, except when the process ends */
+        if (!Process->VmDeleted && MiVadIsHeldMapped(Vad))
+        {
+            DPRINT("Trying to unmap a view a driver holds\n");
+            return STATUS_INVALID_PAGE_PROTECTION;
+        }
 
         InterlockedIncrement64(Segment->ReferenceCount);
 

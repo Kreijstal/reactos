@@ -291,7 +291,11 @@ ImageSectionObjectFromSegment(
 
 typedef struct _MEMORY_AREA
 {
-    MMVAD VadNode;
+    union
+    {
+        MMVAD VadNode;
+        MMVAD_LONG VadLong; /* For the ranges drivers hold */
+    };
 
     ULONG Type;
     ULONG Flags;
@@ -908,8 +912,6 @@ MmSecureVirtualMemoryAgainstUnmap(
     _In_ PEPROCESS Process,
     _In_ PVOID Address,
     _In_ SIZE_T Size);
-
-VOID NTAPI MmReleaseAlpcView(_In_ PVOID Handle);
 
 
 VOID

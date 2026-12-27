@@ -312,7 +312,7 @@ MI_GET_RESERVED_MAPPING_SIZE(_In_ MMPTE PointerPte)
 #define MI_SESSION_TAG_PAGES_MAXIMUM  (MM_ALLOCATION_GRANULARITY / PAGE_SIZE)
 
 //
-// A range of a VAD a driver holds against changes, once there is more than one
+// A range of a VAD a driver holds against changes. Vad is NULL once the VAD is gone.
 //
 typedef struct _MMSECURE_ENTRY
 {
@@ -331,8 +331,14 @@ typedef struct _MMSECURE_ENTRY
 
 VOID
 NTAPI
-MiFreeSecuredRanges(
+MiOrphanSecuredRanges(
     _Inout_ PMMVAD Vad);
+
+VOID
+NTAPI
+MiSplitSecuredRanges(
+    _Inout_ PMMVAD Vad,
+    _Inout_ PMMVAD NewVad);
 
 BOOLEAN
 NTAPI
