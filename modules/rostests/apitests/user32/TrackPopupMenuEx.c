@@ -334,8 +334,82 @@ TEST_Tracking(VOID)
     }
 }
 
+#define TIMER_ID 77
+#define MENU_COUNT 5
+
+static HMENU s_hMenuToDestroy;
+static BOOL s_bDestroyWindow, s_bIdle, s_bTimer;
+
+static LRESULT CALLBACK
+EndMenuWndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    switch (uMsg)
+    {
+        case WM_ENTERIDLE:
+            if (s_bIdle)
+                break;
+            s_bIdle = TRUE;
+            if (s_hMenuToDestroy)
+                ok_int(DestroyMenu(s_hMenuToDestroy), TRUE);
+            if (s_bDestroyWindow)
+                DestroyWindow((HWND)lParam);
+            ok_int(EndMenu(), TRUE);
+            break;
+
+        case WM_TIMER:
+            /* The menu did not end */
+            s_bTimer = TRUE;
+            KillTimer(hwnd, TIMER_ID);
+            EndMenu();
+            break;
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+static void
+TEST_EndMenu(BOOL bDestroyMenu, BOOL bDestroyWindow)
+{
+    HWND hwnd;
+    HMENU hMenu;
+    hwnd = CreateWindowExW(0, L"static", L"", WS_POPUP | WS_VISIBLE, 0, 0, 100, 100, NULL, NULL, NULL, NULL);
+    ok(hwnd != NULL, "No window\n");
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)EndMenuWndProc);
+    SetForegroundWindow(hwnd);
+
+    hMenu = CreatePopupMenu();
+    AppendMenuW(hMenu, MF_STRING, 100, L"(Dummy)");
+
+    s_hMenuToDestroy = bDestroyMenu ? hMenu : NULL;
+    s_bDestroyWindow = bDestroyWindow;
+    s_bIdle = s_bTimer = FALSE;
+    SetTimer(hwnd, TIMER_ID, 3000, NULL);
+    TrackPopupMenuEx(hMenu, 0, 10, 10, hwnd, NULL);
+    KillTimer(hwnd, TIMER_ID);
+    ok(s_bIdle, "%d %d: The menu was not shown\n", bDestroyMenu, bDestroyWindow);
+    ok(!s_bTimer, "%d %d: EndMenu did not end the menu\n", bDestroyMenu, bDestroyWindow);
+
+    if (bDestroyMenu)
+        ok(!IsMenu(hMenu), "The menu still exists\n");
+    else
+        ok_int(DestroyMenu(hMenu), TRUE);
+    DestroyWindow(hwnd);
+}
+
 START_TEST(TrackPopupMenuEx)
 {
+    DWORD cBefore, cAfter;
+    UINT i;
+
+    TEST_EndMenu(FALSE, FALSE);
+    TEST_EndMenu(FALSE, TRUE);
+
+    /* A menu that is destroyed while it is open is freed afterwards */
+    cBefore = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    for (i = 0; i < MENU_COUNT; i++)
+        TEST_EndMenu(TRUE, FALSE);
+    cAfter = GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    /* The system can create an object of its own meanwhile */
+    ok(cAfter < cBefore + MENU_COUNT - 1, "%lu objects before, %lu after\n", cBefore, cAfter);
     TEST_InvalidFlags();
     TEST_InvalidSize();
     TEST_Tracking();
