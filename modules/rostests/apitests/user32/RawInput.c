@@ -215,10 +215,86 @@ static void Test_Sink(HWND hwnd)
     Register(2, RIDEV_REMOVE, NULL);
 }
 
+/* Another process registers the same device */
+static void RawInputChild(void)
+{
+    RAWINPUTDEVICE rid;
+    UINT cDevices = 0;
+    HANDLE hReady, hSent;
+    HWND hwnd;
+
+    hReady = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"RawInputReady");
+    hSent = OpenEventW(SYNCHRONIZE, FALSE, L"RawInputSent");
+    ok(hReady && hSent, "OpenEvent failed: %lu\n", GetLastError());
+
+    ok_int(GetRegisteredRawInputDevices(NULL, &cDevices, sizeof(rid)), 0);
+    ok_int(cDevices, 0);
+
+    hwnd = CreateWindowExW(0, L"static", L"", WS_POPUP, 0, 0, 10, 10, NULL, NULL, NULL, NULL);
+    SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)RawWindowProc);
+    Register(2, RIDEV_INPUTSINK, hwnd);
+    Reset();
+    SetEvent(hReady);
+
+    ok(WaitForSingleObject(hSent, 10000) == WAIT_OBJECT_0, "No input was sent\n");
+    Pump();
+    ok_int(s_cInput, 1);
+    ok(s_Code[0] == RIM_INPUTSINK, "wParam %Iu\n", s_Code[0]);
+    /* It ends without RIDEV_REMOVE */
+}
+
+static void Test_TwoProcesses(HWND hwnd)
+{
+    WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 20];
+    STARTUPINFOW Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Info;
+    RAWINPUTDEVICE rid[2];
+    UINT cDevices = _countof(rid);
+    HANDLE hReady, hSent;
+
+    hReady = CreateEventW(NULL, FALSE, FALSE, L"RawInputReady");
+    hSent = CreateEventW(NULL, FALSE, FALSE, L"RawInputSent");
+    Register(2, 0, hwnd);
+
+    GetModuleFileNameW(NULL, Path, _countof(Path));
+    _snwprintf(CommandLine, _countof(CommandLine), L"\"%s\" RawInput child", Path);
+    if (!CreateProcessW(NULL, CommandLine, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Info))
+    {
+        ok(0, "CreateProcess failed: %lu\n", GetLastError());
+        return;
+    }
+    ok(WaitForSingleObject(hReady, 10000) == WAIT_OBJECT_0, "The child is not ready\n");
+
+    /* Both processes get it */
+    SendMouse(5, 0, 0, MOUSEEVENTF_MOVE);
+    ok_int(s_cInput, 1);
+    ok(s_Code[0] == RIM_INPUT, "wParam %Iu\n", s_Code[0]);
+    SetEvent(hSent);
+    winetest_wait_child_process(Info.hProcess);
+    CloseHandle(Info.hThread);
+    CloseHandle(Info.hProcess);
+
+    /* The end of the child does not change our registration */
+    ok_int(GetRegisteredRawInputDevices(rid, &cDevices, sizeof(rid[0])), 1);
+    ok(rid[0].hwndTarget == hwnd, "The window is %p, expected %p\n", rid[0].hwndTarget, hwnd);
+    SendMouse(-5, 0, 0, MOUSEEVENTF_MOVE);
+    ok_int(s_cInput, 1);
+
+    Register(2, RIDEV_REMOVE, NULL);
+    CloseHandle(hReady);
+    CloseHandle(hSent);
+}
+
 START_TEST(RawInput)
 {
     HWND hwnd;
     POINT pt;
+
+    if (wcsstr(GetCommandLineW(), L" child"))
+    {
+        RawInputChild();
+        return;
+    }
 
     GetCursorPos(&pt);
     hwnd = CreateWindowExW(WS_EX_TOPMOST, L"static", L"", WS_POPUP | WS_VISIBLE, 0, 0,
@@ -233,6 +309,7 @@ START_TEST(RawInput)
 
     Test_Mouse(hwnd);
     Test_Keyboard(hwnd);
+    Test_TwoProcesses(hwnd);
     Test_Sink(hwnd);
 
     DestroyWindow(hwnd);
