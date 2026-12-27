@@ -48,6 +48,10 @@ START_TEST(GetAdaptersAddresses)
             ok(Adapter->FirstUnicastAddress->OnLinkPrefixLength > 0 &&
                Adapter->FirstUnicastAddress->OnLinkPrefixLength <= 32,
                "Adapter %s: prefix length %u\n", Adapter->AdapterName, Adapter->FirstUnicastAddress->OnLinkPrefixLength);
+            ok(Adapter->Ipv4Enabled, "Adapter %s: IPv4 is not enabled\n", Adapter->AdapterName);
+            ok(Adapter->FirstUnicastAddress->PrefixOrigin != IpPrefixOriginOther &&
+               Adapter->FirstUnicastAddress->SuffixOrigin != IpSuffixOriginOther,
+               "Adapter %s: the address has no origin\n", Adapter->AdapterName);
         }
 
         /* And back */
@@ -66,6 +70,11 @@ START_TEST(GetAdaptersAddresses)
         }
     }
     ok(Count > 0, "No adapter\n");
+
+    /* A name that is not wanted is empty and not NULL */
+    ok_long(GetAdaptersAddresses(AF_INET, GAA_FLAG_SKIP_FRIENDLY_NAME, NULL, Addresses, &Size), NO_ERROR);
+    for (Adapter = Addresses; Adapter; Adapter = Adapter->Next)
+        ok(Adapter->FriendlyName != NULL, "Adapter %s: no friendly name\n", Adapter->AdapterName);
     HeapFree(GetProcessHeap(), 0, Addresses);
 }
 

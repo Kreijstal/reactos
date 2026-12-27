@@ -140,6 +140,12 @@ VOID fillInterfaceEntry(const IFInfo *info, PMIB_IFROW entry);
 
 UINT8 prefixLengthFromMask(DWORD Mask);
 
+/* Tells how an adapter with these IP_ADAPTER_* flags got an address */
+VOID getAddressOrigin(DWORD Address, DWORD AdapterFlags, IP_PREFIX_ORIGIN *PrefixOrigin, IP_SUFFIX_ORIGIN *SuffixOrigin);
+
+/* Reads the IP_ADAPTER_* flags of the adapter with this GUID */
+VOID QueryFlags(PUCHAR Interface, DWORD InterfaceLength, LPDWORD Flags);
+
 typedef struct _IP_SET_DATA {
     ULONG NteContext;
     ULONG NewAddress;

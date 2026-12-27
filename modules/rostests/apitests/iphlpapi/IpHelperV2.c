@@ -325,8 +325,32 @@ TestTables(VOID)
     FreeMibTable(Neighbors);
 }
 
+static
+VOID
+TestConversions(VOID)
+{
+    ULONG Mask = 0xdeadbeef, Length;
+    NET_LUID Luid;
+    NET_IFINDEX Index;
+
+    for (Length = 0; Length <= 32; Length++)
+    {
+        ok_long(ConvertLengthToIpv4Mask(Length, &Mask), NO_ERROR);
+        ok_long(Mask, Length ? htonl(0xFFFFFFFF << (32 - Length)) : 0);
+    }
+    ok_long(ConvertLengthToIpv4Mask(33, &Mask), ERROR_INVALID_PARAMETER);
+    ok_long(Mask, INADDR_NONE);
+
+    ok_long(ConvertInterfaceIndexToLuid((NET_IFINDEX)-1, &Luid), ERROR_FILE_NOT_FOUND);
+    Luid.Value = (ULONG64)-1;
+    ok_long(ConvertInterfaceLuidToIndex(&Luid, &Index), ERROR_FILE_NOT_FOUND);
+
+    ok_long(GetCurrentThreadCompartmentId(), NET_IF_COMPARTMENT_ID_PRIMARY);
+}
+
 START_TEST(IpHelperV2)
 {
+    TestConversions();
     TestIpInterfaceEntry();
     TestGetAdapterIndex();
     TestRoutes();
