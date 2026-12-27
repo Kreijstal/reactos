@@ -22,6 +22,7 @@ list(APPEND SOURCE
     StartedDeviceService.c
     StorageControllers.c
     SwDevice.c
+    UnregisteredDevice.c
     UsbControllerRestart.c
     testlist.c)
 

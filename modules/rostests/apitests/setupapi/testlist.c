@@ -24,6 +24,7 @@ extern void func_ServiceStartDelete(void);
 extern void func_StartedDeviceService(void);
 extern void func_StorageControllers(void);
 extern void func_SwDevice(void);
+extern void func_UnregisteredDevice(void);
 extern void func_UsbControllerRestart(void);
 
 const struct test winetest_testlist[] =
@@ -50,6 +51,7 @@ const struct test winetest_testlist[] =
     { "StartedDeviceService", func_StartedDeviceService },
     { "StorageControllers", func_StorageControllers },
     { "SwDevice", func_SwDevice },
+    { "UnregisteredDevice", func_UnregisteredDevice },
     { "UsbControllerRestart", func_UsbControllerRestart },
     { 0, 0 }
 };
