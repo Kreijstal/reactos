@@ -8,6 +8,7 @@ extern void func_acceptexlengths(void);
 extern void func_acceptexcancel(void);
 extern void func_acceptorder(void);
 extern void func_afunix(void);
+extern void func_asyncselect(void);
 extern void func_bind(void);
 extern void func_broadcast(void);
 extern void func_cancelrace(void);
@@ -54,6 +55,7 @@ const struct test winetest_testlist[] =
     { "acceptexlengths", func_acceptexlengths },
     { "acceptorder", func_acceptorder },
     { "afunix", func_afunix },
+    { "asyncselect", func_asyncselect },
     { "bind", func_bind },
     { "broadcast", func_broadcast },
     { "cancelrace", func_cancelrace },
