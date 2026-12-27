@@ -278,6 +278,16 @@ IntReleaseUsedMenu(PMENU Menu, BOOL bDestroy)
         IntDestroyMenuObject(Menu, TRUE);
 }
 
+/* Like UserDerefObjectCo, for a menu that could be destroyed during the callbacks */
+VOID
+FASTCALL
+UserDerefMenuObjectCo(PMENU Menu)
+{
+    UserDerefObjectCo(Menu);
+    if (UserObjectMarkedDestroy(Menu))
+        IntDestroyMenuObject(Menu, TRUE);
+}
+
 BOOL IntDestroyMenu( PMENU pMenu, BOOL bRecurse)
 {
     PMENU SubMenu;
@@ -3998,7 +4008,8 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
             else
             {
                 /* ReactOS Checks */
-                if (!VerifyWnd(mt.OwnerWnd)                            ||
+                if (!fInsideMenuLoop                                   ||
+                    !VerifyWnd(mt.OwnerWnd)                            ||
                     !ValidateHwndNoErr(mt.CurrentMenu->hWnd)           ||
                      //pti->MessageQueue->QF_flags & QF_ACTIVATIONCHANGE || // See CORE-17338
                      capture_win != IntGetCapture() ) // Should not happen, but this is ReactOS...
@@ -5743,10 +5754,16 @@ NtUserEndMenu(VOID)
        else
           gptiCurrent->pMenuState->fInsideMenuLoop = FALSE;
    }*/
-   if (fInsideMenuLoop && top_popup)
+   if (fInsideMenuLoop && ValidateHwndNoErr(top_popup))
    {
       fInsideMenuLoop = FALSE;
       UserPostMessage( top_popup, WM_CANCELMODE, 0, 0);
+   }
+   else if (fInsideMenuLoop && gptiCurrent->MessageQueue->MenuOwner)
+   {
+      /* The window of the menu is gone, but the loop of this thread still waits */
+      fInsideMenuLoop = FALSE;
+      UserPostThreadMessage(gptiCurrent, WM_CANCELMODE, 0, 0);
    }
    UserLeave();
    TRACE("Leave NtUserEndMenu\n");
@@ -6510,7 +6527,7 @@ NtUserTrackPopupMenuEx(
     UserRefObjectCo(pWnd, &WndRef);
     UserRefObjectCo(menu, &MenuRef);
     Ret = IntTrackPopupMenuEx(menu, fuFlags, x, y, pWnd, (lptpm ? &tpm : NULL));
-    UserDerefObjectCo(menu);
+    UserDerefMenuObjectCo(menu);
     UserDerefObjectCo(pWnd);
 
 Exit:

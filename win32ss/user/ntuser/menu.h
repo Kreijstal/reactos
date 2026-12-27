@@ -84,6 +84,7 @@ UserDestroyMenuObject(PVOID Object);
 
 BOOL FASTCALL
 IntDestroyMenuObject(PMENU MenuObject, BOOL bRecurse);
+VOID FASTCALL UserDerefMenuObjectCo(PMENU Menu);
 
 PMENU FASTCALL
 IntCloneMenu(PMENU Source);
