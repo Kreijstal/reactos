@@ -9,6 +9,7 @@ list(APPEND SOURCE
     DevicePowerData.c
     DevQuery.c
     InfCacheRefresh.c
+    InterfacePresent.c
     ProfileItems.c
     SetupDiCreateDeviceInfo.c
     SetupDiDeviceProperty.c
