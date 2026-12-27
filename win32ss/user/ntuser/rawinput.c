@@ -35,7 +35,7 @@ C_ASSERT(sizeof(RAWINPUTHEADER) + sizeof(RAWKEYBOARD) <= sizeof(RAWINPUT));
 #define MAX_RAWINPUT_PER_QUEUE 256
 
 static PAGED_LOOKASIDE_LIST gRawInputLookasideList;
-PRAWINPUTDEVICE global_pRawInputDevices = NULL;
+static LIST_ENTRY gRawInputProcessList; /* PROCESSINFO.RawInputListEntry */
 BOOLEAN RawInputEnabled = FALSE;
 
 /*
@@ -233,21 +233,46 @@ RawInputDeviceIndexFromType(
 static
 PRAWINPUTDEVICE
 RawInputRegistrationFromType(
+    PPROCESSINFO ppi,
     DWORD dwType)
 {
     INT Index = RawInputDeviceIndexFromType(dwType);
 
-    if (!global_pRawInputDevices || Index < 0)
+    /* An entry that is not registered is empty */
+    if (Index < 0 || ppi->RawInputDevices[Index].usUsagePage == 0)
         return NULL;
 
-    if (global_pRawInputDevices[Index].usUsagePage != HID_USAGE_PAGE_GENERIC)
-        return NULL;
+    return &ppi->RawInputDevices[Index];
+}
 
-    if ((dwType == RIM_TYPEMOUSE && global_pRawInputDevices[Index].usUsage != HID_USAGE_GENERIC_MOUSE) ||
-        (dwType == RIM_TYPEKEYBOARD && global_pRawInputDevices[Index].usUsage != HID_USAGE_GENERIC_KEYBOARD))
-        return NULL;
+static
+VOID
+RawInputUpdateProcess(
+    PPROCESSINFO ppi)
+{
+    BOOL Registered = RawInputRegistrationFromType(ppi, RIM_TYPEMOUSE) ||
+                      RawInputRegistrationFromType(ppi, RIM_TYPEKEYBOARD);
 
-    return &global_pRawInputDevices[Index];
+    if (Registered && !ppi->RawInputListEntry.Flink)
+    {
+        InsertTailList(&gRawInputProcessList, &ppi->RawInputListEntry);
+    }
+    else if (!Registered && ppi->RawInputListEntry.Flink)
+    {
+        RemoveEntryList(&ppi->RawInputListEntry);
+        ppi->RawInputListEntry.Flink = NULL;
+    }
+
+    RawInputEnabled = !IsListEmpty(&gRawInputProcessList);
+}
+
+VOID
+FASTCALL
+UserCleanupProcessRawInput(
+    PPROCESSINFO ppi)
+{
+    RtlZeroMemory(ppi->RawInputDevices, sizeof(ppi->RawInputDevices));
+    RawInputUpdateProcess(ppi);
 }
 
 static
@@ -283,9 +308,6 @@ RawInputWarnUnimplementedFlags(
 
     if (IsKeyboard && (Device->dwFlags & RIDEV_APPKEYS))
         DPRINT1("RIDEV_APPKEYS for raw keyboard is accepted but not implemented yet.\n");
-
-    if (Device->dwFlags & RIDEV_EXINPUTSINK)
-        DPRINT1("RIDEV_EXINPUTSINK is only partially implemented.\n");
 
     if (Device->dwFlags & RIDEV_DEVNOTIFY)
         DPRINT1("RIDEV_DEVNOTIFY is accepted but not implemented yet.\n");
@@ -331,6 +353,7 @@ NTSTATUS
 NTAPI
 InitRawInputImpl(VOID)
 {
+    InitializeListHead(&gRawInputProcessList);
     ExInitializePagedLookasideList(&gRawInputLookasideList,
                                    NULL,
                                    NULL,
@@ -433,79 +456,60 @@ UserCleanupRawInput(
     }
 }
 
+/* Finds the window of a process that gets the raw input, if it gets it now */
 static
-BOOL
-FASTCALL
+PWND
 UserGetRawInputTarget(
+    PPROCESSINFO ppi,
     DWORD dwType,
-    PTHREADINFO *ppti,
-    HWND *phwndTarget,
+    PUSER_MESSAGE_QUEUE pFocusQueue,
+    PWND pwndFocus,
     WPARAM *pwParam)
 {
     PRAWINPUTDEVICE Registration;
-    PUSER_MESSAGE_QUEUE pFocusQueue;
-    PWND pWnd = NULL;
-    PTHREADINFO pti;
+    PWND pWnd;
+    BOOL Foreground;
 
-    Registration = RawInputRegistrationFromType(dwType);
+    Registration = RawInputRegistrationFromType(ppi, dwType);
     if (!Registration)
-        return FALSE;
+        return NULL;
 
-    pFocusQueue = IntGetFocusMessageQueue();
-    if (!pFocusQueue)
-        return FALSE;
-
+    Foreground = (pwndFocus && pwndFocus->head.pti->ppi == ppi);
     if (Registration->hwndTarget)
     {
         pWnd = UserGetWindowObject(Registration->hwndTarget);
         if (!pWnd)
-            return FALSE;
+            return NULL;
+        if (pWnd->head.pti->MessageQueue == pFocusQueue)
+            Foreground = TRUE;
     }
     else
     {
-        pWnd = pFocusQueue->spwndFocus;
-        if (!pWnd)
-            pWnd = pFocusQueue->spwndActive;
-        if (!pWnd)
-            return FALSE;
+        /* Without a window the input follows the focus */
+        if (!Foreground)
+            return NULL;
+        pWnd = pwndFocus;
     }
 
-    pti = pWnd->head.pti;
-    if (!pti)
-        return FALSE;
+    if (pFocusQueue->ptiKeyboard && pWnd->head.pti->rpdesk != pFocusQueue->ptiKeyboard->rpdesk)
+        return NULL;
 
-    if (pFocusQueue->ptiKeyboard && pti->rpdesk != pFocusQueue->ptiKeyboard->rpdesk)
-        return FALSE;
-
-    if (Registration->dwFlags & RIDEV_INPUTSINK)
+    if (!Foreground)
     {
-        *pwParam = (pti->MessageQueue == pFocusQueue) ? RIM_INPUT : RIM_INPUTSINK;
-        *phwndTarget = UserHMGetHandle(pWnd);
-        *ppti = pti;
-        return TRUE;
+        /* RIDEV_EXINPUTSINK: only what the foreground process does not take */
+        if (!(Registration->dwFlags & RIDEV_INPUTSINK) &&
+            (!(Registration->dwFlags & RIDEV_EXINPUTSINK) ||
+             (pwndFocus && RawInputRegistrationFromType(pwndFocus->head.pti->ppi, dwType))))
+        {
+            return NULL;
+        }
     }
 
-    if (Registration->dwFlags & RIDEV_EXINPUTSINK)
-    {
-        if (pti->MessageQueue != pFocusQueue)
-            return FALSE; /* FIXME: Needs per-process arbitration like Windows */
-
-        *pwParam = RIM_INPUT;
-        *phwndTarget = UserHMGetHandle(pWnd);
-        *ppti = pti;
-        return TRUE;
-    }
-
-    if (pti->MessageQueue != pFocusQueue)
-        return FALSE;
-
-    *pwParam = RIM_INPUT;
-    *phwndTarget = UserHMGetHandle(pWnd);
-    *ppti = pti;
-    return TRUE;
+    *pwParam = Foreground ? RIM_INPUT : RIM_INPUTSINK;
+    return pWnd;
 }
 
-/* Sends WM_INPUT to the window that is registered for this type of device, if there is one */
+/* Sends WM_INPUT to the window of each process that is registered for this type of device */
 VOID
 FASTCALL
 UserPostRawInput(
@@ -514,28 +518,45 @@ UserPostRawInput(
     CONST VOID *pData,
     UINT cbData)
 {
+    PUSER_MESSAGE_QUEUE pFocusQueue;
+    PLIST_ENTRY Entry;
+    PWND pWnd, pwndFocus;
     PTHREADINFO pti;
-    HWND hwndTarget;
     WPARAM wParam;
     HRAWINPUT hRawInput;
-    MSG Msg = {0};
 
-    if (!UserGetRawInputTarget(dwType, &pti, &hwndTarget, &wParam))
+    pFocusQueue = IntGetFocusMessageQueue();
+    if (!pFocusQueue)
         return;
 
-    hRawInput = UserCreateRawInput(pti, dwType, hDevice, wParam, pData, cbData);
-    if (!hRawInput)
-        return;
+    pwndFocus = pFocusQueue->spwndFocus;
+    if (!pwndFocus)
+        pwndFocus = pFocusQueue->spwndActive;
 
-    Msg.hwnd = hwndTarget;
-    Msg.message = WM_INPUT;
-    Msg.wParam = wParam;
-    Msg.lParam = (LPARAM)hRawInput;
-    Msg.time = EngGetTickCount32();
-    Msg.pt = gpsi->ptCursor;
+    for (Entry = gRawInputProcessList.Flink; Entry != &gRawInputProcessList; Entry = Entry->Flink)
+    {
+        MSG Msg = {0};
 
-    if (!MsqPostMessage(pti, &Msg, TRUE, QS_RAWINPUT, 0, 0))
-        UserFreeRawInput(pti->MessageQueue, hRawInput);
+        pWnd = UserGetRawInputTarget(CONTAINING_RECORD(Entry, PROCESSINFO, RawInputListEntry),
+                                     dwType, pFocusQueue, pwndFocus, &wParam);
+        if (!pWnd)
+            continue;
+
+        pti = pWnd->head.pti;
+        hRawInput = UserCreateRawInput(pti, dwType, hDevice, wParam, pData, cbData);
+        if (!hRawInput)
+            continue;
+
+        Msg.hwnd = UserHMGetHandle(pWnd);
+        Msg.message = WM_INPUT;
+        Msg.wParam = wParam;
+        Msg.lParam = (LPARAM)hRawInput;
+        Msg.time = EngGetTickCount32();
+        Msg.pt = gpsi->ptCursor;
+
+        if (!MsqPostMessage(pti, &Msg, TRUE, QS_RAWINPUT, 0, 0))
+            UserFreeRawInput(pti->MessageQueue, hRawInput);
+    }
 }
 
 /* Copies to the caller of a system call, sets the last error if that fails */
@@ -842,6 +863,7 @@ NtUserGetRegisteredRawInputDevices(
     _In_ UINT cbSize)
 {
     RAWINPUTDEVICE Registrations[2];
+    PPROCESSINFO ppi;
     PRAWINPUTDEVICE Registration;
     UINT cDevices = 0, uiNumDevices, Ret = (UINT)-1;
 
@@ -853,12 +875,14 @@ NtUserGetRegisteredRawInputDevices(
 
     UserEnterShared();
 
+    ppi = PsGetCurrentProcessWin32Process();
+
     /* Snapshot the registrations, ordered by usage like Windows does */
-    Registration = RawInputRegistrationFromType(RIM_TYPEMOUSE);
+    Registration = RawInputRegistrationFromType(ppi, RIM_TYPEMOUSE);
     if (Registration)
         Registrations[cDevices++] = *Registration;
 
-    Registration = RawInputRegistrationFromType(RIM_TYPEKEYBOARD);
+    Registration = RawInputRegistrationFromType(ppi, RIM_TYPEKEYBOARD);
     if (Registration)
         Registrations[cDevices++] = *Registration;
 
@@ -915,21 +939,8 @@ UserRegisterRawInputDevices(
     IN PCRAWINPUTDEVICE pRawInputDevices,
     IN UINT uiNumDevices)
 {
+    PPROCESSINFO ppi = PsGetCurrentProcessWin32Process();
     UINT i;
-
-    if (!global_pRawInputDevices)
-    {
-        global_pRawInputDevices = EngAllocMem(NonPagedPool,
-                                              2 * sizeof(RAWINPUTDEVICE),
-                                              'iwar');
-        if (!global_pRawInputDevices)
-        {
-            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return FALSE;
-        }
-
-        RtlZeroMemory(global_pRawInputDevices, 2 * sizeof(RAWINPUTDEVICE));
-    }
 
     for (i = 0; i < uiNumDevices; ++i)
     {
@@ -970,14 +981,11 @@ UserRegisterRawInputDevices(
             continue;
 
         if (Device->dwFlags & RIDEV_REMOVE)
-            RtlZeroMemory(&global_pRawInputDevices[Index], sizeof(RAWINPUTDEVICE));
+            RtlZeroMemory(&ppi->RawInputDevices[Index], sizeof(RAWINPUTDEVICE));
         else
-            global_pRawInputDevices[Index] = *Device;
+            ppi->RawInputDevices[Index] = *Device;
+        RawInputUpdateProcess(ppi);
     }
-
-    RawInputEnabled =
-        (global_pRawInputDevices[0].usUsage != 0) ||
-        (global_pRawInputDevices[1].usUsage != 0);
 
     return TRUE;
 }
