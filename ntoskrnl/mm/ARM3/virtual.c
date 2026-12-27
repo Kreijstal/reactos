@@ -5732,12 +5732,13 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     PETHREAD CurrentThread = PsGetCurrentThread();
     KAPC_STATE ApcState;
     ULONG ProtectionMask, QuotaCharge = 0, QuotaFree = 0;
-    BOOLEAN Attached = FALSE, ChangeProtection = FALSE, QuotaCharged = FALSE;
+    BOOLEAN Attached = FALSE, ChangeProtection = FALSE, QuotaCharged = FALSE, ForceCommit;
     MMPTE TempPte;
     PMMPTE PointerPte, LastPte;
     PMMPDE PointerPde;
     TABLE_SEARCH_RESULT Result;
     SIZE_T CommitCharge = 0;
+    ULONG JobMessage = 0;
     PAGED_CODE();
 
     /* Check for valid Zero bits */
@@ -6401,15 +6402,26 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
                                               FoundVad,
                                               Process);
     MiUnlockProcessWorkingSetUnsafe(Process, CurrentThread);
+    ForceCommit = (PreviousMode == KernelMode) &&
+                  (Protect & PAGE_GUARD) &&
+                  Process->BreakOnTermination;
     if ((CommitCharge != 0) &&
-        !MiChargeCommitment(CommitCharge,
-                            ((PreviousMode == KernelMode) &&
-                             (Protect & PAGE_GUARD) &&
-                             Process->BreakOnTermination) ? MiCommitForce : MiCommitUser))
+        !MiChargeCommitment(CommitCharge, ForceCommit ? MiCommitForce : MiCommitUser))
     {
         DPRINT1("Committing %Iu pages would exceed the commit limit "
                 "(%Iu of %Iu charged)\n",
                 CommitCharge, MmTotalCommittedPages, MmTotalCommitLimit);
+        Status = STATUS_COMMITMENT_LIMIT;
+        goto FailPath;
+    }
+
+    //
+    // The job of the process can have a memory limit, too
+    //
+    if ((CommitCharge != 0) &&
+        !PsChargeJobCommitment(Process, CommitCharge, ForceCommit, &JobMessage))
+    {
+        MiReleaseCommitment(CommitCharge);
         Status = STATUS_COMMITMENT_LIMIT;
         goto FailPath;
     }
@@ -6508,6 +6520,10 @@ FailPath:
         if (Vad != NULL)
         {
             ExFreePoolWithTag(Vad, 'SdaV');
+        }
+        if (JobMessage != 0)
+        {
+            PsReportJobCommitmentLimit(Process, JobMessage);
         }
     }
 
@@ -7249,7 +7265,11 @@ NtFreeVirtualMemory(IN HANDLE ProcessHandle,
 
     /* Give the commitment back to the system: whatever this range was
      * promised is now available for somebody else to be promised. */
-    if (CommitReduction) MiReleaseCommitment(CommitReduction);
+    if (CommitReduction)
+    {
+        PsReturnJobCommitment(Process, CommitReduction);
+        MiReleaseCommitment(CommitReduction);
+    }
 
     if (FreeType & MEM_RELEASE) Process->VirtualSize -= PRegionSize;
 

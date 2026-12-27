@@ -115,6 +115,8 @@
 //
 #define PSP_JOB_NOT_REALLY_ACTIVE   0x00000001
 #define PSP_JOB_ACCOUNTING_FOLDED   0x00000002
+/* The commitment of the process is counted in its job */
+#define PSP_JOB_REPORT_COMMIT       0x00000010
 
 //
 // Job Flags
@@ -553,6 +555,29 @@ NTAPI
 PspAssignProcessToJob(
     _In_ PEPROCESS Process,
     _In_ PEJOB Job
+);
+
+BOOLEAN
+NTAPI
+PsChargeJobCommitment(
+    _In_ PEPROCESS Process,
+    _In_ SIZE_T Pages,
+    _In_ BOOLEAN Force,
+    _Out_ PULONG Message
+);
+
+VOID
+NTAPI
+PsReturnJobCommitment(
+    _In_ PEPROCESS Process,
+    _In_ SIZE_T Pages
+);
+
+VOID
+NTAPI
+PsReportJobCommitmentLimit(
+    _In_ PEPROCESS Process,
+    _In_ ULONG Message
 );
 
 VOID

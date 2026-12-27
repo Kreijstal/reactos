@@ -1495,6 +1495,7 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
      * process can stay for as long as anyone has a handle to it. */
     if (Process->CommitCharge != 0)
     {
+        PsReturnJobCommitment(Process, Process->CommitCharge);
         MiReleaseCommitment(Process->CommitCharge);
         Process->CommitCharge = 0;
     }
