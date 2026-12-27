@@ -15,6 +15,7 @@
 
 #include <winuser.h>
 #include <wchar.h>
+#include <ws2ipdef.h>
 
 HANDLE GlobalHeap;
 WSPUPCALLTABLE Upcalls;
@@ -1183,7 +1184,7 @@ WSPCloseSocket(IN SOCKET Handle,
 
     /* Set the state to close */
     OldState = Socket->SharedData->State;
-    Socket->SharedData->State = SocketClosed;
+    MsafdSetSharedData(Socket, State, SocketClosed);
 
     /* If SO_LINGER is ON and the Socket is connected, we need to disconnect */
     /* FIXME: Should we do this on Datagram Sockets too? */
@@ -1231,7 +1232,7 @@ WSPCloseSocket(IN SOCKET Handle,
                 WARN("Would block!\n");
                 NtClose(SockEvent);
                 /* The socket stays open: undo the close so far */
-                Socket->SharedData->State = OldState;
+                MsafdSetSharedData(Socket, State, OldState);
                 InterlockedIncrement(&Socket->SharedData->RefCount);
                 SockAbandonClose(Socket);
                 if (lpErrno) *lpErrno = WSAEWOULDBLOCK;
@@ -1292,7 +1293,7 @@ WSPCloseSocket(IN SOCKET Handle,
 
     /* Cleanup Time! */
     Socket->HelperContext = NULL;
-    Socket->SharedData->AsyncDisabledEvents = -1;
+    MsafdSetSharedData(Socket, AsyncDisabledEvents, -1);
     NtClose(Socket->TdiAddressHandle);
     Socket->TdiAddressHandle = NULL;
     NtClose(Socket->TdiConnectionHandle);
@@ -1472,12 +1473,12 @@ MsafdBind(
     NtClose( SockEvent );
     HeapFree(GlobalHeap, 0, BindData);
 
-    Socket->SharedData->SocketLastError = TranslateNtStatusError(Status);
+    MsafdSetSharedData(Socket, SocketLastError, TranslateNtStatusError(Status));
     if (Status != STATUS_SUCCESS)
         return MsafdReturnWithErrno ( Status, lpErrno, 0, NULL );
 
     /* Set up Socket Data */
-    Socket->SharedData->State = SocketBound;
+    MsafdSetSharedData(Socket, State, SocketBound);
     Socket->TdiAddressHandle = (HANDLE)IOSB.Information;
 
     if (Socket->HelperEvents & WSH_NOTIFY_BIND)
@@ -1575,12 +1576,12 @@ MsafdListen(
 
     NtClose( SockEvent );
 
-    Socket->SharedData->SocketLastError = TranslateNtStatusError(Status);
+    MsafdSetSharedData(Socket, SocketLastError, TranslateNtStatusError(Status));
     if (Status != STATUS_SUCCESS)
        return MsafdReturnWithErrno ( Status, lpErrno, 0, NULL );
 
     /* Set to Listening */
-    Socket->SharedData->Listening = TRUE;
+    MsafdSetSharedData(Socket, Listening, TRUE);
 
     if (Socket->HelperEvents & WSH_NOTIFY_LISTEN)
     {
@@ -1921,9 +1922,9 @@ WSPSelect(IN int nfds,
                         Events,
                         Handle);
                     if ((Events & x) == AFD_EVENT_DISCONNECT || (Events & x) == AFD_EVENT_CLOSE)
-                        Socket->SharedData->SocketLastError = WSAECONNRESET;
+                        MsafdSetSharedData(Socket, SocketLastError, WSAECONNRESET);
                     if ((Events & x) == AFD_EVENT_ABORT)
-                        Socket->SharedData->SocketLastError = WSAECONNABORTED;
+                        MsafdSetSharedData(Socket, SocketLastError, WSAECONNABORTED);
                     if( readfds )
                         FD_SET(Handle, readfds);
                     break;
@@ -2398,7 +2399,7 @@ MsafdAccept(
         Status = IOSB.Status;
     }
 
-    Socket->SharedData->SocketLastError = TranslateNtStatusError(Status);
+    MsafdSetSharedData(Socket, SocketLastError, TranslateNtStatusError(Status));
     if (!NT_SUCCESS(Status))
     {
         NtClose(SockEvent);
@@ -2414,8 +2415,8 @@ MsafdAccept(
         return MsafdReturnWithErrno( STATUS_PROTOCOL_NOT_SUPPORTED, lpErrno, 0, NULL );
     }
 
-    AcceptSocketInfo->SharedData->State = SocketConnected;
-    AcceptSocketInfo->SharedData->ConnectTime = GetCurrentTimeInSeconds();
+    MsafdSetSharedData(AcceptSocketInfo, State, SocketConnected);
+    MsafdSetSharedData(AcceptSocketInfo, ConnectTime, GetCurrentTimeInSeconds());
 
     /* The handles of the accepted socket's own TDI objects, for its helper.
      * Without them the helper keeps the socket's options until it has them. */
@@ -2672,14 +2673,14 @@ MsafdConnectAPC(
         return;
     }
 
-    Socket->SharedData->SocketLastError = TranslateNtStatusError(IoStatusBlock->Status);
+    MsafdSetSharedData(Socket, SocketLastError, TranslateNtStatusError(IoStatusBlock->Status));
     if (IoStatusBlock->Status == STATUS_SUCCESS)
     {
-        Socket->SharedData->State = SocketConnected;
+        MsafdSetSharedData(Socket, State, SocketConnected);
         /* The connection's handle for the helper.  Without it the helper
          * keeps the socket's connection options until it has one. */
         MsafdGetTdiHandles(Socket, AFD_CONNECTION_HANDLE);
-        Socket->SharedData->ConnectTime = GetCurrentTimeInSeconds();
+        MsafdSetSharedData(Socket, ConnectTime, GetCurrentTimeInSeconds());
     }
 
     /* Re-enable Async Event */
@@ -2838,7 +2839,9 @@ MsafdConnect(
     */
     if (Socket->SharedData->AsyncEvents & FD_CONNECT)
     {
+        EnterCriticalSection(&Socket->Lock);
         Socket->SharedData->AsyncDisabledEvents |= FD_CONNECT | FD_WRITE;
+        LeaveCriticalSection(&Socket->Lock);
     }
 
     /* Tell AFD that we want Connection Data back, have it allocate a buffer */
@@ -2924,15 +2927,15 @@ MsafdConnect(
             Status = IOSB->Status;
         }
 
-        Socket->SharedData->SocketLastError = TranslateNtStatusError(Status);
+        MsafdSetSharedData(Socket, SocketLastError, TranslateNtStatusError(Status));
         if (Status != STATUS_SUCCESS)
             goto Leave;
 
-        Socket->SharedData->State = SocketConnected;
+        MsafdSetSharedData(Socket, State, SocketConnected);
         /* The connection's handle for the helper.  Without it the helper
          * keeps the socket's connection options until it has one. */
         MsafdGetTdiHandles(Socket, AFD_CONNECTION_HANDLE);
-        Socket->SharedData->ConnectTime = GetCurrentTimeInSeconds();
+        MsafdSetSharedData(Socket, ConnectTime, GetCurrentTimeInSeconds());
     }
 
     /* Get any pending connect data */
@@ -3098,7 +3101,9 @@ MsafdConnectEx(
      */
     if (Socket->SharedData->AsyncEvents & FD_CONNECT)
     {
-        Socket->SharedData->AsyncDisabledEvents |= (FD_CONNECT | FD_WRITE);
+        EnterCriticalSection(&Socket->Lock);
+        Socket->SharedData->AsyncDisabledEvents |= FD_CONNECT | FD_WRITE;
+        LeaveCriticalSection(&Socket->Lock);
     }
 
     IOSB = (PIO_STATUS_BLOCK)lpOverlapped;
@@ -3180,16 +3185,16 @@ MsafdShutdown(
     {
         case SD_RECEIVE:
             DisconnectInfo.DisconnectType = AFD_DISCONNECT_RECV;
-            Socket->SharedData->ReceiveShutdown = TRUE;
+            MsafdSetSharedData(Socket, ReceiveShutdown, TRUE);
             break;
         case SD_SEND:
             DisconnectInfo.DisconnectType= AFD_DISCONNECT_SEND;
-            Socket->SharedData->SendShutdown = TRUE;
+            MsafdSetSharedData(Socket, SendShutdown, TRUE);
             break;
         case SD_BOTH:
             DisconnectInfo.DisconnectType = AFD_DISCONNECT_RECV | AFD_DISCONNECT_SEND;
-            Socket->SharedData->ReceiveShutdown = TRUE;
-            Socket->SharedData->SendShutdown = TRUE;
+            MsafdSetSharedData(Socket, ReceiveShutdown, TRUE);
+            MsafdSetSharedData(Socket, SendShutdown, TRUE);
             break;
     }
 
@@ -3218,7 +3223,7 @@ MsafdShutdown(
 
     NtClose( SockEvent );
 
-    Socket->SharedData->SocketLastError = TranslateNtStatusError(Status);
+    MsafdSetSharedData(Socket, SocketLastError, TranslateNtStatusError(Status));
     return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
 }
 
@@ -3492,6 +3497,95 @@ WSPGetPeerName(IN SOCKET s,
 }
 
 
+/* SIO_ADDRESS_LIST_QUERY: the addresses a socket can be bound to */
+static
+INT
+MsafdGetAddressList(
+    _In_ PSOCKET_INFORMATION Socket,
+    _Out_writes_bytes_opt_(cbOutBuffer) LPVOID lpvOutBuffer,
+    _In_ DWORD cbOutBuffer,
+    _Out_ LPDWORD lpcbRet)
+{
+    LPINTERFACE_INFO Interfaces = NULL;
+    PSOCKET_ADDRESS_LIST List = lpvOutBuffer;
+    struct sockaddr_in *Address;
+    DWORD Size, Bytes = 0, Count = 0, Needed, i;
+    INT Errno, Valid = 0;
+
+    *lpcbRet = 0;
+    if (!IS_INTRESOURCE(lpvOutBuffer) && cbOutBuffer != 0 && cbOutBuffer < sizeof(INT))
+        return WSAEINVAL;
+
+    /* The helper does not tell how large the buffer has to be */
+    if (Socket->SharedData->AddressFamily == AF_INET)
+    {
+        for (Size = 16 * sizeof(*Interfaces); ; Size *= 2)
+        {
+            Interfaces = HeapAlloc(GlobalHeap, 0, Size);
+            if (!Interfaces)
+                return WSAENOBUFS;
+
+            Errno = Socket->HelperData->WSHIoctl(Socket->HelperContext,
+                                                 Socket->Handle,
+                                                 Socket->TdiAddressHandle,
+                                                 Socket->TdiConnectionHandle,
+                                                 SIO_GET_INTERFACE_LIST,
+                                                 NULL,
+                                                 0,
+                                                 Interfaces,
+                                                 Size,
+                                                 &Bytes,
+                                                 NULL,
+                                                 NULL,
+                                                 NULL);
+            if (Errno == NO_ERROR)
+                break;
+
+            HeapFree(GlobalHeap, 0, Interfaces);
+            if (Errno != WSAEFAULT || Size >= 4096 * sizeof(*Interfaces))
+                return Errno;
+        }
+        Count = Bytes / sizeof(*Interfaces);
+    }
+
+    for (i = 0; i < Count; i++)
+    {
+        /* Neither loopback nor an interface that has no address (yet) */
+        if ((Interfaces[i].iiFlags & IFF_LOOPBACK) ||
+            Interfaces[i].iiAddress.AddressIn.sin_addr.s_addr == INADDR_ANY)
+        {
+            continue;
+        }
+        Interfaces[Valid++] = Interfaces[i];
+    }
+
+    Needed = FIELD_OFFSET(SOCKET_ADDRESS_LIST, Address) +
+             Valid * (sizeof(SOCKET_ADDRESS) + sizeof(struct sockaddr_in));
+    *lpcbRet = Needed;
+    if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer < Needed)
+    {
+        Errno = WSAEFAULT;
+    }
+    else
+    {
+        List->iAddressCount = Valid;
+        Address = (struct sockaddr_in *)&List->Address[Valid];
+        for (i = 0; i < (DWORD)Valid; i++)
+        {
+            ZeroMemory(&Address[i], sizeof(Address[i]));
+            Address[i].sin_family = AF_INET;
+            Address[i].sin_addr = Interfaces[i].iiAddress.AddressIn.sin_addr;
+            List->Address[i].lpSockaddr = (LPSOCKADDR)&Address[i];
+            List->Address[i].iSockaddrLength = sizeof(Address[i]);
+        }
+        Errno = NO_ERROR;
+    }
+
+    if (Interfaces)
+        HeapFree(GlobalHeap, 0, Interfaces);
+    return Errno;
+}
+
 static
 INT
 MsafdIoctl(
@@ -3552,7 +3646,7 @@ MsafdIoctl(
                     break;
                 }
             }
-            Socket->SharedData->NonBlocking = NonBlocking ? 1 : 0;
+            MsafdSetSharedData(Socket, NonBlocking, NonBlocking ? 1 : 0);
             NeedsCompletion = FALSE;
             Errno = SetSocketInformation(Socket, AFD_INFO_BLOCKING_MODE, &NonBlocking, NULL, NULL, lpOverlapped, lpCompletionRoutine);
             if (Errno == NO_ERROR)
@@ -3684,33 +3778,9 @@ MsafdIoctl(
 
             break;
         case SIO_ADDRESS_LIST_QUERY:
-            if (IS_INTRESOURCE(lpvOutBuffer) || cbOutBuffer == 0)
-            {
-                cbRet = sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress);
-                Errno = WSAEFAULT;
-                break;
-            }
-            if (cbOutBuffer < sizeof(INT))
-            {
-                Errno = WSAEINVAL;
-                break;
-            }
-
-            cbRet = sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress);
-
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->iAddressCount = 1;
-
-            if (cbOutBuffer < (sizeof(SOCKET_ADDRESS_LIST) + sizeof(Socket->SharedData->WSLocalAddress)))
-            {
-                Errno = WSAEFAULT;
-                break;
-            }
-
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->Address[0].iSockaddrLength = sizeof(Socket->SharedData->WSLocalAddress);
-            ((SOCKET_ADDRESS_LIST*)lpvOutBuffer)->Address[0].lpSockaddr = &Socket->SharedData->WSLocalAddress;
-
-            Errno = NO_ERROR;
-            Ret = NO_ERROR;
+            Errno = MsafdGetAddressList(Socket, lpvOutBuffer, cbOutBuffer, &cbRet);
+            if (Errno == NO_ERROR)
+                Ret = NO_ERROR;
             break;
         default:
             MsafdUpdateSharedTdiHandles(Socket);
@@ -4125,7 +4195,7 @@ MsafdUpdateContext(
         goto Quit;
     }
 
-    Socket->SharedData->State = SharedData.State;
+    MsafdSetSharedData(Socket, State, SharedData.State);
 
     if (SharedData.State != SocketConnected)
     {
@@ -4144,7 +4214,7 @@ MsafdUpdateContext(
     if (!NT_SUCCESS(Status))
         goto Quit;
 
-    Socket->SharedData->ConnectTime = SharedData.ConnectTime;
+    MsafdSetSharedData(Socket, ConnectTime, SharedData.ConnectTime);
 
     /* Re-enable Async Event */
     SockReenableAsyncSelectEvent(Socket, FD_WRITE);
@@ -4243,6 +4313,9 @@ MsafdSetSockOpt(
     IN  INT optlen,
     OUT LPINT lpErrno)
 {
+    struct linger Linger;
+    ULONG Value;
+    BOOL Enable;
     INT Errno;
 
     if (Socket == NULL)
@@ -4275,7 +4348,8 @@ MsafdSetSockOpt(
                   if (lpErrno) *lpErrno = WSAEFAULT;
                   return SOCKET_ERROR;
               }
-              Socket->SharedData->Broadcast = (*optval != 0) ? 1 : 0;
+              Enable = (*optval != 0) ? 1 : 0;
+              MsafdSetSharedData(Socket, Broadcast, Enable);
               return NO_ERROR;
 
            case SO_OOBINLINE:
@@ -4284,7 +4358,8 @@ MsafdSetSockOpt(
                   if (lpErrno) *lpErrno = WSAEFAULT;
                   return SOCKET_ERROR;
               }
-              Socket->SharedData->OobInline = (*optval != 0) ? 1 : 0;
+              Enable = (*optval != 0) ? 1 : 0;
+              MsafdSetSharedData(Socket, OobInline, Enable);
               return NO_ERROR;
 
            case SO_DONTLINGER:
@@ -4293,7 +4368,8 @@ MsafdSetSockOpt(
                   if (lpErrno) *lpErrno = WSAEFAULT;
                   return SOCKET_ERROR;
               }
-              Socket->SharedData->LingerData.l_onoff = (*optval != 0) ? 0 : 1;
+              Enable = (*optval != 0) ? 0 : 1;
+              MsafdSetSharedData(Socket, LingerData.l_onoff, Enable);
               return NO_ERROR;
 
            case SO_REUSEADDR:
@@ -4302,7 +4378,8 @@ MsafdSetSockOpt(
                   if (lpErrno) *lpErrno = WSAEFAULT;
                   return SOCKET_ERROR;
               }
-              Socket->SharedData->ReuseAddresses = (*optval != 0) ? 1 : 0;
+              Enable = (*optval != 0) ? 1 : 0;
+              MsafdSetSharedData(Socket, ReuseAddresses, Enable);
               return NO_ERROR;
 
            case SO_EXCLUSIVEADDRUSE:
@@ -4311,7 +4388,8 @@ MsafdSetSockOpt(
                   if (lpErrno) *lpErrno = WSAEFAULT;
                   return SOCKET_ERROR;
               }
-              Socket->SharedData->ExclusiveAddressUse = (*optval != 0) ? 1 : 0;
+              Enable = (*optval != 0) ? 1 : 0;
+              MsafdSetSharedData(Socket, ExclusiveAddressUse, Enable);
               return NO_ERROR;
 
            case SO_LINGER:
@@ -4320,9 +4398,8 @@ MsafdSetSockOpt(
                   if (lpErrno) *lpErrno = WSAEFAULT;
                   return SOCKET_ERROR;
               }
-              RtlCopyMemory(&Socket->SharedData->LingerData,
-                            optval,
-                            sizeof(struct linger));
+              RtlCopyMemory(&Linger, optval, sizeof(Linger));
+              MsafdSetSharedData(Socket, LingerData, Linger);
               return NO_ERROR;
 
            case SO_SNDBUF:
@@ -4342,7 +4419,8 @@ MsafdSetSockOpt(
                                    NULL,
                                    NULL,
                                    NULL);
-              Socket->SharedData->SizeOfSendBuffer = *(PULONG)optval;
+              Value = *(PULONG)optval;
+              MsafdSetSharedData(Socket, SizeOfSendBuffer, Value);
 
               return NO_ERROR;
 
@@ -4361,7 +4439,8 @@ MsafdSetSockOpt(
                                    NULL,
                                    NULL,
                                    NULL);
-              Socket->SharedData->SizeOfRecvBuffer = *(PULONG)optval;
+              Value = *(PULONG)optval;
+              MsafdSetSharedData(Socket, SizeOfRecvBuffer, Value);
 
               return NO_ERROR;
 
@@ -4378,9 +4457,8 @@ MsafdSetSockOpt(
                   return SOCKET_ERROR;
               }
 
-              RtlCopyMemory(&Socket->SharedData->SocketLastError,
-                            optval,
-                            sizeof(INT));
+              RtlCopyMemory(&Value, optval, sizeof(Value));
+              MsafdSetSharedData(Socket, SocketLastError, Value);
               return NO_ERROR;
 
            case SO_SNDTIMEO:
@@ -4390,9 +4468,8 @@ MsafdSetSockOpt(
                   return SOCKET_ERROR;
               }
 
-              RtlCopyMemory(&Socket->SharedData->SendTimeout,
-                            optval,
-                            sizeof(DWORD));
+              RtlCopyMemory(&Value, optval, sizeof(Value));
+              MsafdSetSharedData(Socket, SendTimeout, Value);
               return NO_ERROR;
 
            case SO_RCVTIMEO:
@@ -4402,9 +4479,8 @@ MsafdSetSockOpt(
                   return SOCKET_ERROR;
               }
 
-              RtlCopyMemory(&Socket->SharedData->RecvTimeout,
-                            optval,
-                            sizeof(DWORD));
+              RtlCopyMemory(&Value, optval, sizeof(Value));
+              MsafdSetSharedData(Socket, RecvTimeout, Value);
               return NO_ERROR;
 
            case SO_KEEPALIVE:
@@ -5338,6 +5414,35 @@ SockFreeAsyncData(PASYNC_DATA AsyncData)
     HeapFree(GetProcessHeap(), 0, AsyncData);
 }
 
+/* Reports an event to the window of the socket, and disables it until
+ * SockReenableAsyncSelectEvent(). It is disabled before the message is posted:
+ * the program can handle the message, and enable the event again, before
+ * lpWPUPostMessage() returns. */
+static
+VOID
+SockPostAsyncSelectMessage(
+    _In_ PSOCKET_INFORMATION Socket,
+    _In_ LONG Event)
+{
+    HWND hWnd = NULL;
+    UINT wMsg = 0;
+    BOOL Post = FALSE;
+
+    EnterCriticalSection(&Socket->Lock);
+    if ((Socket->SharedData->AsyncEvents & Event) &&
+        !(Socket->SharedData->AsyncDisabledEvents & Event))
+    {
+        Socket->SharedData->AsyncDisabledEvents |= Event;
+        hWnd = Socket->SharedData->hWnd;
+        wMsg = Socket->SharedData->wMsg;
+        Post = TRUE;
+    }
+    LeaveCriticalSection(&Socket->Lock);
+
+    if (Post)
+        (Upcalls.lpWPUPostMessage)(hWnd, wMsg, Socket->Handle, WSAMAKESELECTREPLY(Event, 0));
+}
+
 VOID SockAsyncSelectCompletionRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBlock)
 {
 
@@ -5368,92 +5473,38 @@ VOID SockAsyncSelectCompletionRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBl
         switch (AsyncData->AsyncSelectInfo.Handles[0].Events & x)
         {
             case AFD_EVENT_RECEIVE:
-                if (0 != (Socket->SharedData->AsyncEvents & FD_READ) &&
-                    0 == (Socket->SharedData->AsyncDisabledEvents & FD_READ))
-                {
-                    /* Make the Notification */
-                    (Upcalls.lpWPUPostMessage)(Socket->SharedData->hWnd,
-                                               Socket->SharedData->wMsg,
-                                               Socket->Handle,
-                                               WSAMAKESELECTREPLY(FD_READ, 0));
-                    /* Disable this event until the next read(); */
-                    Socket->SharedData->AsyncDisabledEvents |= FD_READ;
-                }
-            break;
-
-            case AFD_EVENT_OOB_RECEIVE:
-            if (0 != (Socket->SharedData->AsyncEvents & FD_OOB) &&
-                0 == (Socket->SharedData->AsyncDisabledEvents & FD_OOB))
-            {
-                /* Make the Notification */
-                (Upcalls.lpWPUPostMessage)(Socket->SharedData->hWnd,
-                                           Socket->SharedData->wMsg,
-                                           Socket->Handle,
-                                           WSAMAKESELECTREPLY(FD_OOB, 0));
-                /* Disable this event until the next read(); */
-                Socket->SharedData->AsyncDisabledEvents |= FD_OOB;
-            }
-            break;
-
-            case AFD_EVENT_SEND:
-                if (0 != (Socket->SharedData->AsyncEvents & FD_WRITE) &&
-                    0 == (Socket->SharedData->AsyncDisabledEvents & FD_WRITE))
-                {
-                    /* Make the Notification */
-                    (Upcalls.lpWPUPostMessage)(Socket->SharedData->hWnd,
-                                               Socket->SharedData->wMsg,
-                                               Socket->Handle,
-                                               WSAMAKESELECTREPLY(FD_WRITE, 0));
-                    /* Disable this event until the next write(); */
-                    Socket->SharedData->AsyncDisabledEvents |= FD_WRITE;
-                }
+                /* Until the next recv() */
+                SockPostAsyncSelectMessage(Socket, FD_READ);
                 break;
 
-                /* FIXME: THIS IS NOT RIGHT!!! HACK HACK HACK! */
+            case AFD_EVENT_OOB_RECEIVE:
+                /* Until the next recv() */
+                SockPostAsyncSelectMessage(Socket, FD_OOB);
+                break;
+
+            case AFD_EVENT_SEND:
+                /* Until the next send() */
+                SockPostAsyncSelectMessage(Socket, FD_WRITE);
+                break;
+
+            /* FIXME: THIS IS NOT RIGHT!!! HACK HACK HACK! */
             case AFD_EVENT_CONNECT:
             case AFD_EVENT_CONNECT_FAIL:
-                if (0 != (Socket->SharedData->AsyncEvents & FD_CONNECT) &&
-                    0 == (Socket->SharedData->AsyncDisabledEvents & FD_CONNECT))
-                {
-                    /* Make the Notification */
-                    (Upcalls.lpWPUPostMessage)(Socket->SharedData->hWnd,
-                        Socket->SharedData->wMsg,
-                        Socket->Handle,
-                        WSAMAKESELECTREPLY(FD_CONNECT, 0));
-                    /* Disable this event forever; */
-                    Socket->SharedData->AsyncDisabledEvents |= FD_CONNECT;
-                }
+                SockPostAsyncSelectMessage(Socket, FD_CONNECT);
                 break;
 
             case AFD_EVENT_ACCEPT:
-                if (0 != (Socket->SharedData->AsyncEvents & FD_ACCEPT) &&
-                    0 == (Socket->SharedData->AsyncDisabledEvents & FD_ACCEPT))
-                {
-                    /* Make the Notification */
-                    (Upcalls.lpWPUPostMessage)(Socket->SharedData->hWnd,
-                                               Socket->SharedData->wMsg,
-                                               Socket->Handle,
-                                               WSAMAKESELECTREPLY(FD_ACCEPT, 0));
-                    /* Disable this event until the next accept(); */
-                    Socket->SharedData->AsyncDisabledEvents |= FD_ACCEPT;
-                }
+                /* Until the next accept() */
+                SockPostAsyncSelectMessage(Socket, FD_ACCEPT);
                 break;
 
             case AFD_EVENT_DISCONNECT:
             case AFD_EVENT_ABORT:
             case AFD_EVENT_CLOSE:
-                if (0 != (Socket->SharedData->AsyncEvents & FD_CLOSE) &&
-                    0 == (Socket->SharedData->AsyncDisabledEvents & FD_CLOSE))
-                {
-                    /* Make the Notification */
-                    (Upcalls.lpWPUPostMessage)(Socket->SharedData->hWnd,
-                                               Socket->SharedData->wMsg,
-                                               Socket->Handle,
-                                               WSAMAKESELECTREPLY(FD_CLOSE, 0));
-                    /* Disable this event forever; */
-                    Socket->SharedData->AsyncDisabledEvents |= FD_CLOSE;
-                }
-                 break;
+                /* For good */
+                SockPostAsyncSelectMessage(Socket, FD_CLOSE);
+                break;
+
             /* FIXME: Support QOS */
         }
     }
@@ -5591,21 +5642,21 @@ SockReenableAsyncSelectEvent (IN PSOCKET_INFORMATION Socket,
                               IN ULONG Event)
 {
     PASYNC_DATA AsyncData;
+    BOOL Poll;
 
-    /* Make sure the event is actually disabled */
-    if (!(Socket->SharedData->AsyncDisabledEvents & Event))
+    /* Re-enable the event if it is disabled */
+    EnterCriticalSection(&Socket->Lock);
+    Poll = (Socket->SharedData->AsyncDisabledEvents & Event) != 0;
+    if (Poll)
     {
-        return;
+        Socket->SharedData->AsyncDisabledEvents &= ~Event;
+        Poll = (Socket->SharedData->AsyncEvents & ~Socket->SharedData->AsyncDisabledEvents) != 0;
     }
-
-    /* Re-enable it */
-    Socket->SharedData->AsyncDisabledEvents &= ~Event;
+    LeaveCriticalSection(&Socket->Lock);
 
     /* Return if no more events are being polled */
-    if ((Socket->SharedData->AsyncEvents & (~Socket->SharedData->AsyncDisabledEvents)) == 0 )
-    {
+    if (!Poll)
         return;
-    }
 
     /* Wait on new events */
     AsyncData = HeapAlloc(GetProcessHeap(), 0, sizeof(ASYNC_DATA));
@@ -5614,13 +5665,14 @@ SockReenableAsyncSelectEvent (IN PSOCKET_INFORMATION Socket,
     /* Create the Asynch Thread if Needed */
     SockCreateOrReferenceAsyncThread();
 
-    /* Increase the sequence number to stop anything else */
-    Socket->SharedData->SequenceNumber++;
-
     /* Set up the Async Data */
     ReferenceSocket(Socket);
     AsyncData->ParentSocket = Socket;
-    AsyncData->SequenceNumber = Socket->SharedData->SequenceNumber;
+
+    /* Increase the sequence number to stop anything else */
+    EnterCriticalSection(&Socket->Lock);
+    AsyncData->SequenceNumber = ++Socket->SharedData->SequenceNumber;
+    LeaveCriticalSection(&Socket->Lock);
 
     /* Begin Async Select by using I/O Completion */
     NtSetIoCompletion(SockAsyncCompletionPort,

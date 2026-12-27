@@ -577,4 +577,14 @@ MsafdWaitForBlockingIo(
     _In_ PIO_STATUS_BLOCK IoStatusBlock,
     _In_ DWORD TimeoutMs);
 
+/* The first WSPDuplicateSocket() moves the shared data of a socket into a
+ * section while it holds the lock of the socket, so a change without the lock
+ * can go to the old copy and be lost. */
+#define MsafdSetSharedData(Socket, Field, Value) \
+do { \
+    EnterCriticalSection(&(Socket)->Lock); \
+    (Socket)->SharedData->Field = (Value); \
+    LeaveCriticalSection(&(Socket)->Lock); \
+} while (0)
+
 #endif /* __MSAFD_H */

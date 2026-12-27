@@ -42,7 +42,7 @@ MsafdAsyncSelect(
     /* Change the Socket to Non Blocking */
     BlockMode = TRUE;
     SetSocketInformation(Socket, AFD_INFO_BLOCKING_MODE, &BlockMode, NULL, NULL, NULL, NULL);
-    Socket->SharedData->NonBlocking = TRUE;
+    MsafdSetSharedData(Socket, NonBlocking, TRUE);
 
     /* Deactivate WSPEventSelect */
     if (Socket->SharedData->AsyncEvents)
@@ -61,11 +61,13 @@ MsafdAsyncSelect(
     SockGetAsyncSelectHelperAfdHandle();
 
     /* Store Socket Data */
+    EnterCriticalSection(&Socket->Lock);
     Socket->SharedData->hWnd = hWnd;
     Socket->SharedData->wMsg = wMsg;
     Socket->SharedData->AsyncEvents = lEvent;
     Socket->SharedData->AsyncDisabledEvents = 0;
     Socket->SharedData->SequenceNumber++;
+    LeaveCriticalSection(&Socket->Lock);
 
     /* Return if there are no more Events */
     if ((Socket->SharedData->AsyncEvents & (~Socket->SharedData->AsyncDisabledEvents)) == 0)
