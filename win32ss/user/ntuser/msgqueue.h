@@ -114,6 +114,7 @@ typedef struct _USER_MESSAGE_QUEUE
 #define QF_TRACKMOUSEFIRING       0x00080000
 #define QF_CAPTURELOCKED          0x00100000
 #define QF_ACTIVEWNDTRACKING      0x00200000
+#define QF_SYSLOCKREFUSED         0x00400000 // A thread could not look at the hardware messages
 
 /* Internal messages codes */
 enum internal_event_message
