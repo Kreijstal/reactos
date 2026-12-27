@@ -652,8 +652,14 @@ static void Test_SetThreadContext(void)
     ResumeThread(Thread);
     SetEvent(ContextEvent);
     ok_int(WaitForSingleObject(Thread, 5000), WAIT_OBJECT_0);
+#ifdef _M_AMD64
+    /* The system call returns to the new rip, but it destroys rcx */
+    ok(GetExitCodeThread(Thread, &Code) && Code == (DWORD)SetContextValue, "waiting: exit code 0x%lx\n", Code);
+    ok(SetContextValue != 0 && SetContextValue != 0x1234, "waiting: value 0x%lx\n", (ULONG)SetContextValue);
+#else
     ok(GetExitCodeThread(Thread, &Code) && Code == 0x1234, "waiting: exit code 0x%lx\n", Code);
     ok(SetContextValue == 0x1234, "waiting: value 0x%lx\n", (ULONG)SetContextValue);
+#endif
     CloseHandle(Thread);
     CloseHandle(ContextEvent);
 

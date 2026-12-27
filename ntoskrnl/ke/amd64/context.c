@@ -399,22 +399,11 @@ KiSetTrapContextInternal(
                          RequestorMode);
 
     /*
-     * A system call returns with sysret, which takes rip and rflags from rcx
-     * and r11 and leaves the other volatile registers zero, and with its
-     * status in rax. For the integer registers that were set the system call
-     * returns through the trap exit (iretq), from the trap frame, with the
-     * selectors of user mode.
+     * The volatile registers that are set on a system call frame can be read
+     * back, but the thread does not get them: the system call returns with
+     * sysret, which destroys rcx and r11, with its status in rax and with
+     * the others cleared. That is what Windows does, too.
      */
-    if (TrapFrame->ExceptionActive == KEXCEPTION_ACTIVE_SERVICE_FRAME &&
-        (Context->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER)
-    {
-        TrapFrame->SegDs = KGDT64_R3_DATA | RPL_MASK;
-        TrapFrame->SegEs = KGDT64_R3_DATA | RPL_MASK;
-        TrapFrame->SegFs = KGDT64_R3_CMTEB | RPL_MASK;
-        TrapFrame->SegGs = KGDT64_R3_DATA | RPL_MASK;
-        TrapFrame->SegSs = KGDT64_R3_DATA | RPL_MASK;
-        TrapFrame->ExceptionActive = KEXCEPTION_ACTIVE_EXCEPTION_FRAME;
-    }
 
     /* The target frame is MAX_SYSCALL_PARAM_SIZE bytes before the trap frame */
     TargetFrame = (ULONG64)TrapFrame - MAX_SYSCALL_PARAM_SIZE ;
