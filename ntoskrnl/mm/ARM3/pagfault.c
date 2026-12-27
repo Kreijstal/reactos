@@ -302,8 +302,10 @@ MiAccessCheck(IN PMMPTE PointerPte,
         /* Attached processes can't expand their stack */
         if (KeIsAttachedProcess()) return STATUS_ACCESS_VIOLATION;
 
-        /* No support for prototype PTEs yet */
-        ASSERT(TempPte.u.Soft.Prototype == 0);
+        /* The PTE of a view can hold a protection of its own, one that points
+         * to the prototype PTE cannot */
+        ASSERT((TempPte.u.Soft.Prototype == 0) ||
+               (TempPte.u.Soft.PageFileHigh == MI_PTE_LOOKUP_NEEDED));
 
         /* Remove the guard page bit, and return a guard page violation */
         TempPte.u.Soft.Protection = ProtectionMask & ~MM_GUARDPAGE;
@@ -3230,9 +3232,12 @@ UserFault:
             /* Do we need to go find the real PTE? */
             if (TempPte.u.Soft.PageFileHigh == MI_PTE_LOOKUP_NEEDED)
             {
-                /* Get the prototype pte and VAD for it */
+                ULONG VadProtection;
+
+                /* Get the prototype pte and VAD for it. The page keeps its own
+                 * protection, which can be another one than that of the view */
                 ProtoPte = MiCheckVirtualAddress(Address,
-                                                 &ProtectionCode,
+                                                 &VadProtection,
                                                  &Vad);
                 if (!ProtoPte)
                 {
