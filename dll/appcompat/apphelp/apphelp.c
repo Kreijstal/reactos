@@ -64,7 +64,8 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
     case DLL_PROCESS_ATTACH:
         g_hInstance = hinst;
         DisableThreadLibraryCalls(hinst);
-        SdbpHeapInit();
+        if (!SdbpHeapInit())
+            return FALSE;
         break;
     case DLL_PROCESS_DETACH:
         SdbpHeapDeinit();

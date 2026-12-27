@@ -27,19 +27,25 @@ static HINSTANCE g_ShimLib_hInstance;
 static HANDLE g_ShimLib_Heap;
 static PSLIST_HEADER g_UsedShims;
 
-void ShimLib_Init(HINSTANCE hInstance)
+BOOL ShimLib_Init(HINSTANCE hInstance)
 {
     g_ShimLib_hInstance = hInstance;
     g_ShimLib_Heap = HeapCreate(0, 0x10000, 0);
+    if (!g_ShimLib_Heap)
+        return FALSE;
 
     g_UsedShims = (PSLIST_HEADER)ShimLib_ShimMalloc(sizeof(SLIST_HEADER));
+    if (!g_UsedShims)
+        return FALSE;
     RtlInitializeSListHead(g_UsedShims);
+    return TRUE;
 }
 
 void ShimLib_Deinit(VOID)
 {
     // Is this a good idea?
-    HeapDestroy(g_ShimLib_Heap);
+    if (g_ShimLib_Heap)
+        HeapDestroy(g_ShimLib_Heap);
 }
 
 PVOID ShimLib_ShimMalloc(SIZE_T dwSize)

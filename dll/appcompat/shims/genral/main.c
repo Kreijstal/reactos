@@ -28,8 +28,7 @@ BOOL WINAPI DllMain(HINSTANCE hInstance, DWORD dwReason, LPVOID lpReserved)
     switch(dwReason)
     {
     case DLL_PROCESS_ATTACH:
-        ShimLib_Init(hInstance);
-        break;
+        return ShimLib_Init(hInstance);
     case DLL_PROCESS_DETACH:
         ShimLib_Deinit();
         break;
