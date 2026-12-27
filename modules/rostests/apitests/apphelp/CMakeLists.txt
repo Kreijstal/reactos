@@ -11,6 +11,7 @@ list(APPEND SOURCE
     db.cpp
     env.c
     layerapi.c
+    lowmemory.c
     register.cpp
     testlist.c
     testdata.rc

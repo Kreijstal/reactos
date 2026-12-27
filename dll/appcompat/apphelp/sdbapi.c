@@ -32,16 +32,21 @@ void SdbpDebugHeapDeinit(void);
 #endif
 
 static HANDLE g_Heap;
-void SdbpHeapInit(void)
+BOOL SdbpHeapInit(void)
 {
     g_Heap = RtlCreateHeap(HEAP_GROWABLE, NULL, 0, 0x10000, NULL, NULL);
+    if (!g_Heap)
+        return FALSE;
 #if SDBAPI_DEBUG_ALLOC
     SdbpDebugHeapInit(g_Heap);
 #endif
+    return TRUE;
 }
 
 void SdbpHeapDeinit(void)
 {
+    if (!g_Heap)
+        return;
 #if SDBAPI_DEBUG_ALLOC
     SdbpDebugHeapDeinit();
 #endif

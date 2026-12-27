@@ -31,7 +31,7 @@ BOOL ShimLib_StrAEqualsWNC(PCSTR szString, PCWSTR wszString);
 HINSTANCE ShimLib_Instance(VOID);
 
 /* Forward events to generic handlers */
-VOID ShimLib_Init(HINSTANCE hInstance);
+BOOL ShimLib_Init(HINSTANCE hInstance);
 VOID ShimLib_Deinit(VOID);
 PHOOKAPI WINAPI ShimLib_GetHookAPIs(LPCSTR szCommandLine,LPCWSTR wszShimName,PDWORD pdwHookCount);
 BOOL WINAPI ShimLib_NotifyShims(DWORD fdwReason, PVOID ptr);

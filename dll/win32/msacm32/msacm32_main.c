@@ -50,6 +50,9 @@ BOOL WINAPI DllMain(HINSTANCE hInstDLL, DWORD fdwReason, LPVOID lpvReserved)
     case DLL_PROCESS_ATTACH:
         DisableThreadLibraryCalls(hInstDLL);
         MSACM_hHeap = HeapCreate(0, 0x10000, 0);
+#ifdef __REACTOS__
+        if (!MSACM_hHeap) return FALSE;
+#endif
         MSACM_hInstance32 = hInstDLL;
         MSACM_RegisterAllDrivers();
 	break;
