@@ -874,14 +874,17 @@ MiFindEmptyAddressRangeDownBasedTree(IN SIZE_T Length,
 }
 
 /**
- * @brief Frees the ranges drivers held in a VAD that is going away.
+ * @brief Separates the ranges drivers hold from a VAD that is going away.
  *
  * @param[in,out] Vad
- * The VAD being destroyed.
+ * The VAD being destroyed. The address space of its process must be locked.
+ *
+ * @remarks The drivers still have the handles, MmUnsecureVirtualMemory frees
+ * the entries.
  */
 VOID
 NTAPI
-MiFreeSecuredRanges(
+MiOrphanSecuredRanges(
     _Inout_ PMMVAD Vad)
 {
     PMMSECURE_ENTRY Secure;
@@ -894,10 +897,54 @@ MiFreeSecuredRanges(
     while (!IsListEmpty(ListHead))
     {
         Secure = CONTAINING_RECORD(RemoveHeadList(ListHead), MMSECURE_ENTRY, List);
-        ExFreePoolWithTag(Secure, 'eSmM');
+        Secure->Vad = NULL;
     }
 
     Vad->u2.VadFlags2.MultipleSecured = 0;
+}
+
+/**
+ * @brief Moves the ranges drivers hold in the second part of a VAD that was
+ * split to the VAD of that part.
+ *
+ * @param[in,out] Vad
+ * The VAD that was split. The address space of its process must be locked.
+ *
+ * @param[in,out] NewVad
+ * The VAD of the second part, which holds no ranges yet.
+ */
+VOID
+NTAPI
+MiSplitSecuredRanges(
+    _Inout_ PMMVAD Vad,
+    _Inout_ PMMVAD NewVad)
+{
+    PMMSECURE_ENTRY Secure;
+    PLIST_ENTRY ListHead, NewListHead, NextEntry;
+
+    if (!Vad->u2.VadFlags2.MultipleSecured)
+        return;
+
+    ListHead = &((PMMVAD_LONG)Vad)->u3.List;
+    NewListHead = &((PMMVAD_LONG)NewVad)->u3.List;
+    InitializeListHead(NewListHead);
+
+    NextEntry = ListHead->Flink;
+    while (NextEntry != ListHead)
+    {
+        Secure = CONTAINING_RECORD(NextEntry, MMSECURE_ENTRY, List);
+        NextEntry = NextEntry->Flink;
+
+        if ((Secure->StartVpn >> PAGE_SHIFT) >= NewVad->StartingVpn)
+        {
+            RemoveEntryList(&Secure->List);
+            InsertTailList(NewListHead, &Secure->List);
+            Secure->Vad = (PMMVAD_LONG)NewVad;
+        }
+    }
+
+    NewVad->u2.VadFlags2.MultipleSecured = !IsListEmpty(NewListHead);
+    Vad->u2.VadFlags2.MultipleSecured = !IsListEmpty(ListHead);
 }
 
 /**
@@ -944,14 +991,14 @@ MiCheckSecuredRange(
     /* Guard page? */
     if (ProtectionMask & MM_DECOMMIT)
     {
-        DPRINT1("Not allowed to change protection on guard page!\n");
+        DPRINT("Not allowed to change protection on guard page!\n");
         return STATUS_INVALID_PAGE_PROTECTION;
     }
 
     /* A driver that only reads the pages lets the caller drop write access */
     if (MmReadWrite[ProtectionMask] < (ReadOnly ? MM_READ_ONLY_ALLOWED : MM_READ_WRITE_ALLOWED))
     {
-        DPRINT1("Invalid protection mask for secured range!\n");
+        DPRINT("Invalid protection mask for secured range!\n");
         return STATUS_INVALID_PAGE_PROTECTION;
     }
 

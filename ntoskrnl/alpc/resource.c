@@ -211,7 +211,7 @@ AlpcpUnprotectView(
     if (Attach)
         KeStackAttachProcess(&View->OwnerProcess->Pcb, &ApcState);
 
-    MmReleaseAlpcView(View->WriteAccessHandle);
+    MmUnsecureVirtualMemory(View->WriteAccessHandle);
 
     if (Attach)
         KeUnstackDetachProcess(&ApcState);
@@ -238,7 +238,7 @@ AlpcpReleaseSecureView(
     if (Attach)
         KeStackAttachProcess(&View->OwnerProcess->Pcb, &ApcState);
 
-    MmReleaseAlpcView(View->SecureViewHandle);
+    MmUnsecureVirtualMemory(View->SecureViewHandle);
 
     if (Attach)
         KeUnstackDetachProcess(&ApcState);

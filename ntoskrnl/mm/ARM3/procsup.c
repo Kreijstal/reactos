@@ -1458,6 +1458,7 @@ MmCleanProcessAddressSpace(IN PEPROCESS Process)
         /* Remove this VAD from the tree */
         ASSERT(VadTree->NumberGenericTableElements >= 1);
         MiRemoveNode((PMMADDRESS_NODE)Vad, VadTree);
+        MiOrphanSecuredRanges(Vad);
 
         /* Only regular VADs supported for now */
         ASSERT(Vad->u.VadFlags.VadType == VadNone);
