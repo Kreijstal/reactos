@@ -2828,6 +2828,9 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
                 PointerPte++;
             }
 
+            /* No processor may use the old protection from now on */
+            MiFlushProcessTb(Process);
+
             /* Unlock the working set */
             MiUnlockProcessWorkingSetUnsafe(Process, Thread);
 
@@ -2975,6 +2978,9 @@ MiProtectVirtualMemory(IN PEPROCESS Process,
             /* Move to the next PTE */
             PointerPte++;
         }
+
+        /* No processor may use the old protection from now on */
+        MiFlushProcessTb(Process);
 
         /* Unlock the working set */
         MiUnlockProcessWorkingSetUnsafe(Process, Thread);

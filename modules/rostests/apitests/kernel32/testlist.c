@@ -68,6 +68,8 @@ extern void func_CrashHelperPipe(void);
 extern void func_Pipes(void);
 extern void func_PrivateNamespace(void);
 extern void func_PrivMoveFileIdentityW(void);
+extern void func_ProtectPagedOut(void);
+extern void func_ProtectThreads(void);
 extern void func_QueryPerformanceCounter(void);
 extern void func_QueueUserAPC(void);
 extern void func_ScsiAdapter(void);
@@ -171,6 +173,8 @@ const struct test winetest_testlist[] =
     { "Pipes",                       func_Pipes },
     { "PrivateNamespace",            func_PrivateNamespace },
     { "PrivMoveFileIdentityW",       func_PrivMoveFileIdentityW },
+    { "ProtectPagedOut",             func_ProtectPagedOut },
+    { "ProtectThreads",              func_ProtectThreads },
     { "QueryPerformanceCounter",     func_QueryPerformanceCounter },
     { "QueueUserAPC",                func_QueueUserAPC },
     { "ScsiAdapter",                 func_ScsiAdapter },

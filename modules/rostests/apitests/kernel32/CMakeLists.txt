@@ -66,6 +66,8 @@ list(APPEND SOURCE
     Pipes.c
     PrivateNamespace.c
     PrivMoveFileIdentityW.c
+    ProtectPagedOut.c
+    ProtectThreads.c
     QueryPerformanceCounter.c
     QueueUserAPC.c
     ReadFile.c
