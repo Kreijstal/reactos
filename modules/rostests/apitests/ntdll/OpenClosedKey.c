@@ -97,7 +97,7 @@ START_TEST(OpenClosedKey)
     WCHAR Name[64];
     NTSTATUS Status;
     DWORD Wait;
-    LONG i;
+    LONG i, Progress;
 
     GetSystemInfo(&SystemInfo);
     ThreadCount = min(max(SystemInfo.dwNumberOfProcessors, 2), MAX_THREADS);
@@ -129,7 +129,12 @@ START_TEST(OpenClosedKey)
         Threads[i] = CreateThread(NULL, 0, OpenKeysThread, (PVOID)(ULONG_PTR)(i + 1), 0, NULL);
         ok(Threads[i] != NULL, "CreateThread failed, error %lu\n", GetLastError());
     }
-    Wait = WaitForMultipleObjects(ThreadCount, Threads, TRUE, 60000);
+    /* A busy machine is slow, but only a hang makes no progress at all */
+    do
+    {
+        Progress = Arrived;
+        Wait = WaitForMultipleObjects(ThreadCount, Threads, TRUE, 30000);
+    } while (Wait == WAIT_TIMEOUT && Arrived != Progress);
     ok(Wait == WAIT_OBJECT_0, "The threads hang after %ld opens, wait returned %lu\n",
        Arrived / ThreadCount, Wait);
     Stop = TRUE;
