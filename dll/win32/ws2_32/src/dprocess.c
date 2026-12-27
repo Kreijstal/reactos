@@ -300,6 +300,10 @@ WsProcDelete(IN PWSPROCESS Process)
         Process->NamespaceCatalog = NULL;
     }
 
+    /* Close the catalog change events */
+    if (Process->ProtocolCatalogEvent) CloseHandle(Process->ProtocolCatalogEvent);
+    if (Process->NamespaceCatalogEvent) CloseHandle(Process->NamespaceCatalogEvent);
+
     /* Delete the thread lock */
     DeleteCriticalSection(&Process->ThreadLock);
 

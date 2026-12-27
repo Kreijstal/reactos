@@ -37,6 +37,7 @@ extern void func_send(void);
 extern void func_sendbound(void);
 extern void func_sendflood(void);
 extern void func_sockopt(void);
+extern void func_startuphandles(void);
 extern void func_streamclose(void);
 extern void func_threadexit(void);
 extern void func_udpburst(void);
@@ -84,6 +85,7 @@ const struct test winetest_testlist[] =
     { "sendbound", func_sendbound },
     { "sendflood", func_sendflood },
     { "sockopt", func_sockopt },
+    { "startuphandles", func_startuphandles },
     { "streamclose", func_streamclose },
     { "threadexit", func_threadexit },
     { "udpburst", func_udpburst },

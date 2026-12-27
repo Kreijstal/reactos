@@ -35,6 +35,7 @@ list(APPEND SOURCE
     sendbound.c
     sendflood.c
     sockopt.c
+    startuphandles.c
     streamclose.c
     threadexit.c
     udpburst.c
