@@ -702,7 +702,7 @@ co_UserTrackSystemMenu(_In_ PWND pWnd, _In_ LONG nClickPos, _In_opt_ PUINT puCmd
     IntTrackPopupMenuEx(pMenu, TPM_LEFTBUTTON | TPM_RIGHTBUTTON | TPM_SYSTEM_MENU,
                         LOWORD(nClickPos), HIWORD(nClickPos), pWnd, NULL);
 
-    UserDerefObjectCo(pMenu);
+    UserDerefMenuObjectCo(pMenu);
     UserDerefObjectCo(pWnd);
     return TRUE;
 }
