@@ -100,7 +100,7 @@ LogReadRawPage(PLOG_READER Reader, ULONG Offset, PUCHAR Page)
         Hdr->Header.UsaOffset < sizeof(NTFS_LFS_PAGE_HEADER) ||
         Hdr->Header.UsaOffset + Hdr->Header.UsaCount * sizeof(USHORT) > NTFS_LFS_PAGE_DATA_OFFSET)
         return STATUS_FILE_CORRUPT_ERROR;
-    if (!NT_SUCCESS(FixupUpdateSequenceArray(Vcb, &Hdr->Header)))
+    if (!NT_SUCCESS(FixupUpdateSequenceArray(Vcb, &Hdr->Header, Reader->PageSize)))
         return STATUS_FILE_CORRUPT_ERROR;
     return STATUS_SUCCESS;
 }
@@ -654,7 +654,7 @@ LogDiskLsn(PLOG_READER Reader, PNTFS_LFS_RECORD_HEADER Rec)
         File->Ntfs.UsaCount != Vcb->NtfsInfo.BytesPerFileRecord / Vcb->NtfsInfo.BytesPerSector + 1 ||
         File->Ntfs.UsaOffset < sizeof(NTFS_RECORD_HEADER) ||
         File->Ntfs.UsaOffset + File->Ntfs.UsaCount * sizeof(USHORT) > Vcb->NtfsInfo.BytesPerFileRecord ||
-        !NT_SUCCESS(FixupUpdateSequenceArray(Vcb, &File->Ntfs)))
+        !NT_SUCCESS(FixupUpdateSequenceArray(Vcb, &File->Ntfs, Vcb->NtfsInfo.BytesPerFileRecord)))
         return 0;
     return File->Ntfs.Lsn;
 }

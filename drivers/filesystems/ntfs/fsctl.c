@@ -38,6 +38,30 @@
 
 /* FUNCTIONS ****************************************************************/
 
+/* The size of a file or index record as the boot sector has it: a number of
+ * clusters, or below 0 the binary logarithm of the size. 0 if it is not valid. */
+static
+ULONG
+NtfsDecodeRecordSize(CHAR ClustersPerRecord,
+                     ULONG BytesPerSector,
+                     ULONG BytesPerCluster)
+{
+    LONG Clusters = (SCHAR)ClustersPerRecord;
+    ULONG Size;
+
+    if (Clusters > 0)
+        Size = Clusters * BytesPerCluster;
+    else if (Clusters >= -16)
+        Size = 1UL << -Clusters;
+    else
+        return 0;
+
+    if (Size < BytesPerSector || Size > 0x10000 || (Size & (Size - 1)) != 0)
+        return 0;
+
+    return Size;
+}
+
 /*
  * Whether a boot sector describes a volume this driver mounts. Mount reads the
  * boot sector twice (recognition, then the volume data); a format can rewrite
@@ -85,13 +109,32 @@ NtfsIsBootSectorNtfs(PBOOT_SECTOR BootSector)
      * 1709 and later format clusters over 64 KiB) */
     ClusterSize = BootSector->BPB.BytesPerSector *
                   NtfsDecodeSectorsPerCluster(BootSector->BPB.SectorsPerCluster);
-    if (ClusterSize < 512 || ClusterSize > NTFS_MAX_CLUSTER_SIZE ||
+    if (BootSector->BPB.BytesPerSector < 512 ||
+        ClusterSize < 512 || ClusterSize > NTFS_MAX_CLUSTER_SIZE ||
         (ClusterSize & (ClusterSize - 1)) != 0)
     {
         DPRINT1("Cluster size failed: %hu, %hu, %hu\n",
                 BootSector->BPB.BytesPerSector,
                 BootSector->BPB.SectorsPerCluster,
                 ClusterSize);
+        return FALSE;
+    }
+
+    if (NtfsDecodeRecordSize(BootSector->EBPB.ClustersPerMftRecord,
+                             BootSector->BPB.BytesPerSector, ClusterSize) == 0 ||
+        NtfsDecodeRecordSize(BootSector->EBPB.ClustersPerIndexRecord,
+                             BootSector->BPB.BytesPerSector, ClusterSize) == 0)
+    {
+        DPRINT1("Record size failed: %d, %d\n",
+                BootSector->EBPB.ClustersPerMftRecord,
+                BootSector->EBPB.ClustersPerIndexRecord);
+        return FALSE;
+    }
+
+    if (BootSector->EBPB.MftLocation >=
+        BootSector->EBPB.SectorCount / (ClusterSize / BootSector->BPB.BytesPerSector))
+    {
+        DPRINT1("The MFT is outside of the volume: %I64u\n", BootSector->EBPB.MftLocation);
         return FALSE;
     }
 
@@ -183,6 +226,32 @@ NtfsQueryMftZoneReservation(VOID)
 }
 
 
+/* Frees what NtfsGetVolumeData got. The lookaside list lies in the device
+ * extension: it must be out of the system's list before the device goes. */
+static
+VOID
+NtfsFreeVolumeData(PNTFS_VCB Vcb)
+{
+    if (Vcb->VolumeFcb != NULL)
+        NtfsDestroyFCB(Vcb->VolumeFcb);
+    Vcb->VolumeFcb = NULL;
+
+    if (Vcb->UpCaseTable != NULL)
+        ExFreePoolWithTag(Vcb->UpCaseTable, TAG_NTFS);
+    Vcb->UpCaseTable = NULL;
+
+    if (Vcb->MFTContext != NULL)
+        ReleaseAttributeContext(Vcb->MFTContext);
+    Vcb->MFTContext = NULL;
+
+    if (Vcb->MasterFileTable != NULL)
+        ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Vcb->MasterFileTable);
+    Vcb->MasterFileTable = NULL;
+
+    ExDeleteNPagedLookasideList(&Vcb->FileRecLookasideList);
+}
+
+
 static
 NTSTATUS
 NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
@@ -253,14 +322,12 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     NtfsInfo->MftStart.QuadPart = BootSector->EBPB.MftLocation;
     NtfsInfo->MftMirrStart.QuadPart = BootSector->EBPB.MftMirrLocation;
     NtfsInfo->SerialNumber = BootSector->EBPB.SerialNumber;
-    if (BootSector->EBPB.ClustersPerMftRecord > 0)
-        NtfsInfo->BytesPerFileRecord = BootSector->EBPB.ClustersPerMftRecord * NtfsInfo->BytesPerCluster;
-    else
-        NtfsInfo->BytesPerFileRecord = 1 << (-BootSector->EBPB.ClustersPerMftRecord);
-    if (BootSector->EBPB.ClustersPerIndexRecord > 0)
-        NtfsInfo->BytesPerIndexRecord = BootSector->EBPB.ClustersPerIndexRecord * NtfsInfo->BytesPerCluster;
-    else
-        NtfsInfo->BytesPerIndexRecord = 1 << (-BootSector->EBPB.ClustersPerIndexRecord);
+    NtfsInfo->BytesPerFileRecord = NtfsDecodeRecordSize(BootSector->EBPB.ClustersPerMftRecord,
+                                                        NtfsInfo->BytesPerSector,
+                                                        NtfsInfo->BytesPerCluster);
+    NtfsInfo->BytesPerIndexRecord = NtfsDecodeRecordSize(BootSector->EBPB.ClustersPerIndexRecord,
+                                                         NtfsInfo->BytesPerSector,
+                                                         NtfsInfo->BytesPerCluster);
 
     DPRINT("Boot sector information:\n");
     DPRINT("  BytesPerSector:         %hu\n", BootSector->BPB.BytesPerSector);
@@ -280,34 +347,32 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     DeviceExt->MasterFileTable = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
     if (DeviceExt->MasterFileTable == NULL)
     {
-        ExDeleteNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Failed;
     }
 
-    Status = NtfsReadSectors(DeviceObject,
-                             NtfsInfo->MftStart.u.LowPart * NtfsInfo->SectorsPerCluster,
-                             NtfsInfo->BytesPerFileRecord / NtfsInfo->BytesPerSector,
-                             NtfsInfo->BytesPerSector,
-                             (PVOID)DeviceExt->MasterFileTable,
-                             TRUE);
+    Status = NtfsReadDisk(DeviceObject,
+                          NtfsInfo->MftStart.QuadPart * NtfsInfo->BytesPerCluster,
+                          NtfsInfo->BytesPerFileRecord,
+                          NtfsInfo->BytesPerSector,
+                          (PVOID)DeviceExt->MasterFileTable,
+                          TRUE);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed reading MFT.\n");
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, DeviceExt->MasterFileTable);
-        ExDeleteNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-        return Status;
+        goto Failed;
     }
 
     /* The raw read bypasses ReadFileRecord, so restore the update sequence
      * array here. Every later lookup walks this cached record, and $MFT's
      * own mapping pairs may run across a sector tail. */
-    Status = FixupUpdateSequenceArray(DeviceExt, &DeviceExt->MasterFileTable->Ntfs);
+    Status = FixupUpdateSequenceArray(DeviceExt,
+                                      &DeviceExt->MasterFileTable->Ntfs,
+                                      NtfsInfo->BytesPerFileRecord);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Invalid update sequence array in MFT record 0.\n");
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, DeviceExt->MasterFileTable);
-        ExDeleteNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-        return Status;
+        goto Failed;
     }
 
     /* Non-resident $MFT attribute lists need the storage device during lookup. */
@@ -323,18 +388,15 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Can't find data attribute for Master File Table.\n");
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, DeviceExt->MasterFileTable);
-        ExDeleteNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-        return Status;
+        goto Failed;
     }
 
     VolumeRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
     if (VolumeRecord == NULL)
     {
         DPRINT1("Allocation failed for volume record\n");
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, DeviceExt->MasterFileTable);
-        ExDeleteNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Failed;
     }
 
     /* Read Volume File (MFT index 3) */
@@ -345,9 +407,7 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     {
         DPRINT1("Failed reading volume file\n");
         ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, VolumeRecord);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, DeviceExt->MasterFileTable);
-        ExDeleteNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-        return Status;
+        goto Failed;
     }
 
     /* Enumerate attributes */
@@ -359,7 +419,9 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     /* Get volume name */
     Status = FindAttribute(DeviceExt, VolumeRecord, AttributeVolumeName, L"", 0, &AttrCtxt, NULL);
 
-    if (NT_SUCCESS(Status) && AttrCtxt->pRecord->Resident.ValueLength != 0)
+    if (NT_SUCCESS(Status) &&
+        !AttrCtxt->pRecord->IsNonResident &&
+        AttrCtxt->pRecord->Resident.ValueLength != 0)
     {
         Attribute = AttrCtxt->pRecord;
         DPRINT("Data length %lu\n", AttributeDataLength(Attribute));
@@ -386,9 +448,8 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     {
         DPRINT1("Failed allocating volume FCB\n");
         ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, VolumeRecord);
-        ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, DeviceExt->MasterFileTable);
-        ExDeleteNPagedLookasideList(&DeviceExt->FileRecLookasideList);
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Failed;
     }
 
     VolumeFcb->Flags = FCB_IS_VOLUME;
@@ -401,7 +462,9 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     /* Get volume information */
     Status = FindAttribute(DeviceExt, VolumeRecord, AttributeVolumeInformation, L"", 0, &AttrCtxt, NULL);
 
-    if (NT_SUCCESS(Status) && AttrCtxt->pRecord->Resident.ValueLength != 0)
+    if (NT_SUCCESS(Status) &&
+        !AttrCtxt->pRecord->IsNonResident &&
+        AttrCtxt->pRecord->Resident.ValueLength >= RTL_SIZEOF_THROUGH_FIELD(VOLINFO_ATTRIBUTE, Flags))
     {
         Attribute = AttrCtxt->pRecord;
         DPRINT("Data length %lu\n", AttributeDataLength (Attribute));
@@ -427,9 +490,13 @@ NtfsGetVolumeData(PDEVICE_OBJECT DeviceObject,
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to load $UpCase (Status %lx)\n", Status);
-        return Status;
+        goto Failed;
     }
 
+    return Status;
+
+Failed:
+    NtfsFreeVolumeData(DeviceExt);
     return Status;
 }
 
@@ -477,7 +544,7 @@ NtfsReloadVolumeRecords(PDEVICE_EXTENSION Vcb)
     Status = NtfsReadDiskCached(Vcb, Vcb->NtfsInfo.MftStart.QuadPart * Vcb->NtfsInfo.BytesPerCluster,
                                 Vcb->NtfsInfo.BytesPerFileRecord, (PUCHAR)Record);
     if (NT_SUCCESS(Status))
-        Status = FixupUpdateSequenceArray(Vcb, &Record->Ntfs);
+        Status = FixupUpdateSequenceArray(Vcb, &Record->Ntfs, Vcb->NtfsInfo.BytesPerFileRecord);
     if (NT_SUCCESS(Status))
         Status = FindAttribute(Vcb, Record, AttributeData, L"", 0, &Context, &Vcb->MftDataOffset);
     if (!NT_SUCCESS(Status))
@@ -595,7 +662,7 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     PNTFS_CCB Ccb = NULL;
     PNTFS_VCB Vcb = NULL;
     NTSTATUS Status;
-    BOOLEAN Lookaside = FALSE;
+    BOOLEAN VolumeData = FALSE;
     BOOLEAN MftResources = FALSE;
     GET_LENGTH_INFORMATION VolumeLength;
     ULONG LengthSize = sizeof(VolumeLength);
@@ -639,19 +706,27 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     ExInitializeResourceLite(&Vcb->MftRecordResource);
     MftResources = TRUE;
 
+    KeInitializeSpinLock(&Vcb->FcbListLock);
+    InitializeListHead(&Vcb->FcbListHead);
+    InitializeListHead(&Vcb->FileLockList);
+    {
+        ULONG Bucket;
+        for (Bucket = 0; Bucket < NTFS_FILE_LOCK_BUCKETS; Bucket++)
+            InitializeListHead(&Vcb->FileLockBuckets[Bucket]);
+    }
+
     Status = NtfsGetVolumeData(DeviceToMount,
                                Vcb);
     if (!NT_SUCCESS(Status))
         goto ByeBye;
 
-    Lookaside = TRUE;
+    VolumeData = TRUE;
     ExInitializeResourceLite(&Vcb->IoResource);
     ExInitializeResourceLite(&Vcb->PagingResource);
     ExInitializeResourceLite(&Vcb->DirResource);
     ExInitializeResourceLite(&Vcb->IndexResource);
     ExInitializeResourceLite(&Vcb->BitmapResource);
     ExInitializeResourceLite(&Vcb->QuotaResource);
-    KeInitializeSpinLock(&Vcb->FcbListLock);
 
     InitializeListHead(&Vcb->NotifyList);
     _SEH2_TRY
@@ -689,13 +764,6 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     Vcb->StreamFileObject = IoCreateStreamFileObject(NULL,
                                                      Vcb->StorageDevice);
 
-    InitializeListHead(&Vcb->FcbListHead);
-    InitializeListHead(&Vcb->FileLockList);
-    {
-        ULONG Bucket;
-        for (Bucket = 0; Bucket < NTFS_FILE_LOCK_BUCKETS; Bucket++)
-            InitializeListHead(&Vcb->FileLockBuckets[Bucket]);
-    }
     Status = NtfsInitializeFcbHash(Vcb);
     if (!NT_SUCCESS(Status))
         goto ByeBye;
@@ -834,15 +902,13 @@ ByeBye:
         {
             if (Vcb->NotifySync != NULL)
                 FsRtlNotifyUninitializeSync(&Vcb->NotifySync);
+            if (VolumeData)
+                NtfsDestroyAllFCBs(Vcb);
             NtfsUninitializeFcbHash(Vcb);
             NtfsFreeVolumeBitmap(Vcb);
             NtfsUninitializeSecurity(Vcb);
-        }
-
-        if (Vcb != NULL && Vcb->UpCaseTable != NULL)
-        {
-            ExFreePoolWithTag(Vcb->UpCaseTable, TAG_NTFS);
-            Vcb->UpCaseTable = NULL;
+            if (VolumeData)
+                NtfsFreeVolumeData(Vcb);
         }
 
         if (Vcb != NULL && Vcb->SpareVpb != NULL)
@@ -857,7 +923,7 @@ ByeBye:
             ExDeleteResourceLite(&Vcb->MftContextResource);
             ExDeleteResourceLite(&Vcb->MftAllocationResource);
         }
-        if (Lookaside)
+        if (VolumeData)
         {
             ExDeleteResourceLite(&Vcb->BitmapResource);
             ExDeleteResourceLite(&Vcb->QuotaResource);
@@ -865,7 +931,6 @@ ByeBye:
             ExDeleteResourceLite(&Vcb->DirResource);
             ExDeleteResourceLite(&Vcb->PagingResource);
             ExDeleteResourceLite(&Vcb->IoResource);
-            ExDeleteNPagedLookasideList(&Vcb->FileRecLookasideList);
         }
 
         if (Vcb != NULL && Vcb->RealDevice != NULL)
@@ -896,15 +961,9 @@ NtfsFreeVolume(PNTFS_VCB Vcb)
     NtfsFreeVolumeBitmap(Vcb);
     NtfsUninitializeSecurity(Vcb);
 
-    if (Vcb->UpCaseTable != NULL)
-        ExFreePoolWithTag(Vcb->UpCaseTable, TAG_NTFS);
     if (Vcb->SpareVpb != NULL)
         ExFreePoolWithTag(Vcb->SpareVpb, TAG_VPB);
-    if (Vcb->MFTContext != NULL)
-        ReleaseAttributeContext(Vcb->MFTContext);
-    if (Vcb->MasterFileTable != NULL)
-        ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Vcb->MasterFileTable);
-    ExDeleteNPagedLookasideList(&Vcb->FileRecLookasideList);
+    NtfsFreeVolumeData(Vcb);
 
     ExDeleteResourceLite(&Vcb->UsnResource);
     ExDeleteResourceLite(&Vcb->MftRecordResource);

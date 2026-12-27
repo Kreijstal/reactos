@@ -63,7 +63,7 @@ PrintAllVCNs(PDEVICE_EXTENSION Vcb,
     // loop through all the nodes
     for (i = 0; i < BufferSize; i += NodeSize)
     {
-        NTSTATUS Status = FixupUpdateSequenceArray(Vcb, &CurrentNode->Ntfs);
+        NTSTATUS Status = FixupUpdateSequenceArray(Vcb, &CurrentNode->Ntfs, NodeSize);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("ERROR: Fixing fixup failed!\n");
@@ -720,7 +720,7 @@ CreateBTreeNodeFromIndexNode(PDEVICE_EXTENSION Vcb,
     // entry names must be that index buffer; anything else is a corrupt index.
     Status = STATUS_FILE_CORRUPT_ERROR;
     if (BytesRead == IndexBufferSize && NodeBuffer->Ntfs.Type == NRH_INDX_TYPE && NodeBuffer->VCN == *VCN)
-        Status = FixupUpdateSequenceArray(Vcb, &NodeBuffer->Ntfs);
+        Status = FixupUpdateSequenceArray(Vcb, &NodeBuffer->Ntfs, IndexBufferSize);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR: Index buffer at VCN %I64u is unreadable or corrupt!\n", *VCN);

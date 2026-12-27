@@ -4146,6 +4146,9 @@ InternalReadNonResidentAttributes(PFIND_ATTR_CONTXT Context)
     }
 
     ListContext = PrepareAttributeContext(Attribute);
+    if (ListContext == NULL)
+        return STATUS_FILE_CORRUPT_ERROR;
+
     ListSize = AttributeDataLength(ListContext->pRecord);
     if (ListSize > 0xFFFFFFFF)
     {
@@ -4180,6 +4183,27 @@ InternalReadNonResidentAttributes(PFIND_ATTR_CONTXT Context)
     return STATUS_SUCCESS;
 }
 
+/* Whether a whole item of the attribute list starts at Item */
+static
+BOOLEAN
+NtfsIsAttributeListItemValid(PFIND_ATTR_CONTXT Context,
+                             PNTFS_ATTRIBUTE_LIST_ITEM Item)
+{
+    ULONG_PTR Remaining;
+
+    if (Item < Context->NonResidentStart || Item >= Context->NonResidentEnd)
+        return FALSE;
+
+    Remaining = (ULONG_PTR)Context->NonResidentEnd - (ULONG_PTR)Item;
+    if (Remaining < sizeof(ULONG) || Item->Type == AttributeEnd)
+        return FALSE;
+
+    return Remaining >= RTL_SIZEOF_THROUGH_FIELD(NTFS_ATTRIBUTE_LIST_ITEM, Instance) &&
+           Item->Length >= RTL_SIZEOF_THROUGH_FIELD(NTFS_ATTRIBUTE_LIST_ITEM, Instance) &&
+           Item->Length <= Remaining &&
+           Item->NameOffset + Item->NameLength * sizeof(WCHAR) <= Item->Length;
+}
+
 static
 PNTFS_ATTRIBUTE_LIST_ITEM
 InternalGetNextAttributeListItem(PFIND_ATTR_CONTXT Context)
@@ -4205,13 +4229,7 @@ InternalGetNextAttributeListItem(PFIND_ATTR_CONTXT Context)
     }
 
     NextItem = (PNTFS_ATTRIBUTE_LIST_ITEM)((PCHAR)Context->NonResidentCur + Context->NonResidentCur->Length);
-    if (NextItem->Length == 0 || NextItem->Type == AttributeEnd)
-    {
-        Context->NonResidentCur = (PVOID)-1;
-        return NULL;
-    }
-
-    if (NextItem < Context->NonResidentStart || NextItem > Context->NonResidentEnd)
+    if (!NtfsIsAttributeListItemValid(Context, NextItem))
     {
         Context->NonResidentCur = (PVOID)-1;
         return NULL;
@@ -4225,7 +4243,8 @@ NTSTATUS
 FindFirstAttributeListItem(PFIND_ATTR_CONTXT Context,
                            PNTFS_ATTRIBUTE_LIST_ITEM *Item)
 {
-    if (Context->NonResidentStart == NULL || Context->NonResidentStart->Type == AttributeEnd)
+    if (Context->NonResidentStart == NULL ||
+        !NtfsIsAttributeListItemValid(Context, Context->NonResidentStart))
     {
         return STATUS_UNSUCCESSFUL;
     }
@@ -4245,6 +4264,39 @@ FindNextAttributeListItem(PFIND_ATTR_CONTXT Context,
         return STATUS_UNSUCCESSFUL;
     }
     return STATUS_SUCCESS;
+}
+
+/* Whether the attribute, its name and its value or mapping pairs lie within the
+ * used part of the file record. The lengths come from the disk. */
+static
+BOOLEAN
+NtfsIsAttributeValid(PNTFS_ATTR_RECORD Attribute,
+                     PNTFS_ATTR_RECORD End)
+{
+    ULONG_PTR Remaining = (ULONG_PTR)End - (ULONG_PTR)Attribute;
+    ULONG Length;
+
+    if (Remaining < RTL_SIZEOF_THROUGH_FIELD(NTFS_ATTR_RECORD, Resident))
+        return FALSE;
+
+    Length = Attribute->Length;
+    if (Length < RTL_SIZEOF_THROUGH_FIELD(NTFS_ATTR_RECORD, Resident) || Length > Remaining)
+        return FALSE;
+
+    if (Attribute->NameLength != 0 &&
+        Attribute->NameOffset + Attribute->NameLength * sizeof(WCHAR) > Length)
+    {
+        return FALSE;
+    }
+
+    if (Attribute->IsNonResident)
+    {
+        return Length >= FIELD_OFFSET(NTFS_ATTR_RECORD, NonResident.CompressedSize) &&
+               Attribute->NonResident.MappingPairsOffset < Length;
+    }
+
+    return Attribute->Resident.ValueOffset <= Length &&
+           Attribute->Resident.ValueLength <= Length - Attribute->Resident.ValueOffset;
 }
 
 static
@@ -4280,10 +4332,14 @@ InternalGetNextAttribute(PFIND_ATTR_CONTXT Context)
         Context->Offset += ((ULONG_PTR)NextAttribute - (ULONG_PTR)Context->CurrAttr);
         Context->CurrAttr = NextAttribute;
 
-        if (Context->CurrAttr < Context->LastAttr &&
+        if ((ULONG_PTR)Context->LastAttr - (ULONG_PTR)Context->CurrAttr >= sizeof(ULONG) &&
             Context->CurrAttr->Type != AttributeEnd)
         {
-            return Context->CurrAttr;
+            if (NtfsIsAttributeValid(Context->CurrAttr, Context->LastAttr))
+                return Context->CurrAttr;
+
+            DPRINT1("Broken attribute 0x%lx at offset 0x%lx!\n",
+                    Context->CurrAttr->Type, Context->Offset);
         }
     }
 
@@ -4317,10 +4373,26 @@ FindFirstAttribute(PFIND_ATTR_CONTXT Context,
     Context->NonResidentEnd = NULL;
     Context->Offset = FileRecord->AttributeOffset;
 
+    if (FileRecord->BytesInUse > Vcb->NtfsInfo.BytesPerFileRecord ||
+        FileRecord->AttributeOffset + sizeof(ULONG) > FileRecord->BytesInUse)
+    {
+        DPRINT1("Broken file record: attributes at 0x%x, 0x%lx bytes in use\n",
+                FileRecord->AttributeOffset, FileRecord->BytesInUse);
+        Context->CurrAttr = (PVOID)-1;
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
+
     if (Context->FirstAttr->Type == AttributeEnd)
     {
         Context->CurrAttr = (PVOID)-1;
         return STATUS_END_OF_FILE;
+    }
+    else if (!NtfsIsAttributeValid(Context->FirstAttr, Context->LastAttr))
+    {
+        DPRINT1("Broken attribute 0x%lx at offset 0x%x!\n",
+                Context->FirstAttr->Type, FileRecord->AttributeOffset);
+        Context->CurrAttr = (PVOID)-1;
+        return STATUS_FILE_CORRUPT_ERROR;
     }
     else if (Context->FirstAttr->Type == AttributeAttributeList)
     {

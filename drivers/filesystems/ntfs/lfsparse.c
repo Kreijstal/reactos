@@ -68,7 +68,7 @@ NtfsLogReadRestart(PDEVICE_EXTENSION Vcb,
         (Header->RestartOffset & (sizeof(ULONGLONG) - 1)) ||
         Header->RestartOffset > PageSize - sizeof(*Restart))
         return STATUS_FILE_CORRUPT_ERROR;
-    Status = FixupUpdateSequenceArray(Vcb, &Header->Header);
+    Status = FixupUpdateSequenceArray(Vcb, &Header->Header, PageSize);
     if (!NT_SUCCESS(Status)) return Status;
     RtlCopyMemory(Restart, Page + Header->RestartOffset, sizeof(*Restart));
     ClientEnd = Restart->ClientArrayOffset + (ULONG)Restart->LogClients * 0xa0;
