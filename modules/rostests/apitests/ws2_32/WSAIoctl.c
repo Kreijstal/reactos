@@ -337,9 +337,70 @@ Test_WSAIoctl_GetSocketHandle(void)
     WSACleanup();
 }
 
+static
+void
+Test_WSAIoctl_AddressList(void)
+{
+    WSADATA wdata;
+    SOCKET sck;
+    union
+    {
+        SOCKET_ADDRESS_LIST List;
+        BYTE Bytes[2048];
+    } Buffer;
+    PMIB_IPADDRTABLE Table = NULL;
+    const struct sockaddr_in *Address;
+    DWORD BytesReturned = 0, Expected = 0, j;
+    INT i;
+
+    ok(WSAStartup(MAKEWORD(2, 2), &wdata) == 0, "WSAStartup failed\n");
+    if (!Test_WSAIoctl_InitTest(&Table))
+    {
+        free(Table);
+        WSACleanup();
+        return;
+    }
+    for (j = 0; j < Table->dwNumEntries; j++)
+    {
+        if (Table->table[j].dwAddr != 0 && (Table->table[j].dwAddr & 0xff) != 127)
+            Expected++;
+    }
+
+    sck = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    ok(sck != INVALID_SOCKET, "socket failed: %d\n", WSAGetLastError());
+    FillMemory(&Buffer, sizeof(Buffer), 0xcc);
+    ok(WSAIoctl(sck, SIO_ADDRESS_LIST_QUERY, NULL, 0, &Buffer, sizeof(Buffer), &BytesReturned, NULL, NULL) == 0,
+       "WSAIoctl failed: %d\n", WSAGetLastError());
+    ok(Buffer.List.iAddressCount == (INT)Expected, "%d addresses, expected %lu\n",
+       Buffer.List.iAddressCount, Expected);
+
+    for (i = 0; i < Buffer.List.iAddressCount && i < 32; i++)
+    {
+        Address = (const struct sockaddr_in *)Buffer.List.Address[i].lpSockaddr;
+        ok(Buffer.List.Address[i].iSockaddrLength == sizeof(*Address), "%d: length %d\n",
+           i, Buffer.List.Address[i].iSockaddrLength);
+        ok((PBYTE)Address >= Buffer.Bytes && (PBYTE)(Address + 1) <= Buffer.Bytes + BytesReturned,
+           "%d: the address %p is not in the buffer\n", i, Address);
+        ok(Address->sin_family == AF_INET, "%d: family %d\n", i, Address->sin_family);
+        ok(Address->sin_port == 0, "%d: port %d\n", i, Address->sin_port);
+        for (j = 0; j < Table->dwNumEntries; j++)
+        {
+            if (Table->table[j].dwAddr == Address->sin_addr.s_addr)
+                break;
+        }
+        ok(j < Table->dwNumEntries, "%d: %08lx is not an address of this computer\n",
+           i, ntohl(Address->sin_addr.s_addr));
+    }
+
+    closesocket(sck);
+    free(Table);
+    WSACleanup();
+}
+
 START_TEST(WSAIoctl)
 {
     Test_WSAIoctl_GetInterfaceList();
     Test_WSAIoctl_SetKeepAlive();
     Test_WSAIoctl_GetSocketHandle();
+    Test_WSAIoctl_AddressList();
 }
