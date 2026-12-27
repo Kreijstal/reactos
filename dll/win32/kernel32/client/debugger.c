@@ -492,9 +492,6 @@ DebugActiveProcessStop(IN DWORD dwProcessId)
     Handle = ProcessIdToHandle(dwProcessId);
     if (!Handle) return FALSE;
 
-    /* Close all the process handles */
-    CloseAllProcessHandles(dwProcessId);
-
     /* Now stop debugging the process */
     Status = DbgUiStopDebugging(Handle);
     Status1 = NtClose(Handle);
@@ -507,6 +504,11 @@ DebugActiveProcessStop(IN DWORD dwProcessId)
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }
+
+    /* Close all the process handles. The debugger can have closed some of them
+     * already, and the handle above can have got the value of one of those, so
+     * this has to come after it was used. */
+    CloseAllProcessHandles(dwProcessId);
 
     /* Success */
     return TRUE;
