@@ -289,7 +289,19 @@ NTAPI
 DbgUiRemoteBreakin(VOID)
 {
     /* Make sure a debugger is enabled; if so, breakpoint */
-    if (NtCurrentPeb()->BeingDebugged) DbgBreakPoint();
+    if (NtCurrentPeb()->BeingDebugged)
+    {
+        /* The debugger can pass it on or go away, which must not end the process */
+        _SEH2_TRY
+        {
+            DbgBreakPoint();
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            /* Go on */
+        }
+        _SEH2_END;
+    }
 
     /* Exit the thread */
     RtlExitUserThread(STATUS_SUCCESS);
