@@ -583,6 +583,12 @@ EngLineTo(
     PEBRUSHOBJ pebo = (PEBRUSHOBJ)pbo;
     ULONG cStyles = pebo->pbrush->dwStyleCount;
 
+    /* Nothing to draw, so there is nothing to lock or free either */
+    if ((x1 == x2) && (y1 == y2))
+    {
+        return TRUE;
+    }
+
     if (x1 < x2)
     {
         DestRect.left = x1;
@@ -614,6 +620,7 @@ EngLineTo(
         Clip = pcoPriv = EngCreateClip();
         if (!Clip)
         {
+            IntEngLeave(&EnterLeave);
             return FALSE;
         }
         IntEngUpdateClipRegion((XCLIPOBJ*)Clip, 0, 0, RectBounds);
@@ -628,11 +635,6 @@ EngLineTo(
     y = y1;
     deltax = x2 - x1;
     deltay = y2 - y1;
-
-    if (0 == deltax && 0 == deltay)
-    {
-        return TRUE;
-    }
 
     if (deltax < 0)
     {
