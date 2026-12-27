@@ -414,6 +414,190 @@ PspSendJobMessageLocked(
                              Quota);
 }
 
+/* The caller must have disabled APCs */
+static
+VOID
+PspLockJobMemoryLimits(
+    _Inout_ PEJOB Job
+)
+{
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ExAcquirePushLockExclusive(&Job->MemoryLimitsLock);
+#else
+    KeAcquireGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+#endif
+}
+
+static
+VOID
+PspUnlockJobMemoryLimits(
+    _Inout_ PEJOB Job
+)
+{
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ExReleasePushLockExclusive(&Job->MemoryLimitsLock);
+#else
+    KeReleaseGuardedMutexUnsafe(&Job->MemoryLimitsLock);
+#endif
+}
+
+/* Adds pages to the usage of the job. The memory limits lock must be held. */
+static
+VOID
+PspAddJobCommitment(
+    _Inout_ PEJOB Job,
+    _In_ SIZE_T Pages,
+    _In_ SIZE_T ProcessPages
+)
+{
+    Job->CurrentJobMemoryUsed += Pages;
+    if (Job->CurrentJobMemoryUsed > Job->PeakJobMemoryUsed)
+        Job->PeakJobMemoryUsed = Job->CurrentJobMemoryUsed;
+    if (ProcessPages > Job->PeakProcessMemoryUsed)
+        Job->PeakProcessMemoryUsed = ProcessPages;
+}
+
+/*!
+ * Counts memory that a process is about to commit in its job, unless that
+ * exceeds the memory limits of the job.
+ *
+ * @param[in] Process
+ *     A pointer to the process. Its CommitCharge does not include Pages yet.
+ *
+ * @param[in] Pages
+ *     The number of pages to commit.
+ *
+ * @param[in] Force
+ *     TRUE to ignore the limits.
+ *
+ * @param[out] Message
+ *     If the function fails, the message for PsReportJobCommitmentLimit.
+ *
+ * @return
+ *     TRUE if the pages may be committed; otherwise, FALSE.
+ *
+ * @remarks
+ *     The caller must hold the address space lock of the process.
+ */
+BOOLEAN
+NTAPI
+PsChargeJobCommitment(
+    _In_ PEPROCESS Process,
+    _In_ SIZE_T Pages,
+    _In_ BOOLEAN Force,
+    _Out_ PULONG Message
+)
+{
+    PEJOB Job;
+
+    *Message = 0;
+
+    if (!FlagOn(Process->JobStatus, PSP_JOB_REPORT_COMMIT))
+        return TRUE;
+
+    Job = Process->Job;
+    ASSERT(Job != NULL);
+
+    KeEnterGuardedRegion();
+    PspLockJobMemoryLimits(Job);
+
+    if (!Force)
+    {
+        if (FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_PROCESS_MEMORY) &&
+            (Process->CommitCharge + Pages > Job->ProcessMemoryLimit))
+        {
+            *Message = JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT;
+        }
+        else if (FlagOn(Job->LimitFlags, JOB_OBJECT_LIMIT_JOB_MEMORY) &&
+                 (Job->CurrentJobMemoryUsed + Pages > Job->JobMemoryLimit))
+        {
+            *Message = JOB_OBJECT_MSG_JOB_MEMORY_LIMIT;
+        }
+    }
+
+    if (*Message == 0)
+        PspAddJobCommitment(Job, Pages, Process->CommitCharge + Pages);
+
+    PspUnlockJobMemoryLimits(Job);
+    KeLeaveGuardedRegion();
+
+    return *Message == 0;
+}
+
+/*!
+ * Takes memory that a process does not commit any more out of the usage of
+ * its job.
+ *
+ * @param[in] Process
+ *     A pointer to the process.
+ *
+ * @param[in] Pages
+ *     The number of pages.
+ *
+ * @remarks
+ *     The caller must hold the address space lock of the process.
+ */
+VOID
+NTAPI
+PsReturnJobCommitment(
+    _In_ PEPROCESS Process,
+    _In_ SIZE_T Pages
+)
+{
+    PEJOB Job;
+
+    if (!FlagOn(Process->JobStatus, PSP_JOB_REPORT_COMMIT))
+        return;
+
+    Job = Process->Job;
+    ASSERT(Job != NULL);
+
+    KeEnterGuardedRegion();
+    PspLockJobMemoryLimits(Job);
+
+    ASSERT(Job->CurrentJobMemoryUsed >= Pages);
+    Job->CurrentJobMemoryUsed -= Pages;
+
+    PspUnlockJobMemoryLimits(Job);
+    KeLeaveGuardedRegion();
+}
+
+/*!
+ * Tells the completion port of a job that a process ran into a memory limit.
+ *
+ * @param[in] Process
+ *     A pointer to the process.
+ *
+ * @param[in] Message
+ *     The message that PsChargeJobCommitment returned.
+ *
+ * @remarks
+ *     The caller must not hold the address space lock of the process.
+ */
+VOID
+NTAPI
+PsReportJobCommitmentLimit(
+    _In_ PEPROCESS Process,
+    _In_ ULONG Message
+)
+{
+    PEJOB Job = Process->Job;
+
+    ASSERT(Job != NULL);
+
+    ExEnterCriticalRegionAndAcquireResourceShared(&Job->JobLock);
+
+    if (Job->CompletionPort)
+    {
+        (VOID)PspSendJobMessageLocked(Job,
+                                      Message,
+                                      Process->UniqueProcessId,
+                                      TRUE);
+    }
+
+    ExReleaseResourceAndLeaveCriticalRegion(&Job->JobLock);
+}
+
 /*!
  * Assigns a process to a job object.
  
@@ -512,6 +696,15 @@ PspAssignProcessToJob(
 
     Job->TotalProcesses++;
     Job->ActiveProcesses++;
+
+    /* From now on the job counts the memory of the process, starting with what
+       it has already */
+    MmLockAddressSpace(&Process->Vm);
+    PspLockJobMemoryLimits(Job);
+    PspAddJobCommitment(Job, Process->CommitCharge, Process->CommitCharge);
+    PspUnlockJobMemoryLimits(Job);
+    InterlockedOr((PLONG)&Process->JobStatus, PSP_JOB_REPORT_COMMIT);
+    MmUnlockAddressSpace(&Process->Vm);
 
     if (Job->CompletionPort && Process->UniqueProcessId)
     {
@@ -630,7 +823,10 @@ PspRemoveProcessFromJob(
     /* Decrement the job's active process count if it is still active */
     ActiveProcessZero = PspDeactivateProcessFromJobLocked(Job, Process);
 
-    /* TODO: Ensure that job limits are respected */
+    /* The process object goes away, nobody else changes its memory any more.
+       A process that never ran can still have some. */
+    PsReturnJobCommitment(Process, Process->CommitCharge);
+    InterlockedAnd((PLONG)&Process->JobStatus, ~PSP_JOB_REPORT_COMMIT);
 
     /* If no active processes remain, notify the job completion port */
     if (ActiveProcessZero && Job->CompletionPort)
@@ -1130,12 +1326,12 @@ PspSetJobLimitsBasicOrExtended(
 
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY)
     {
-        Job->ProcessMemoryLimit = ExtendedLimit->ProcessMemoryLimit >> PAGE_SHIFT;
+        Job->ProcessMemoryLimit = (ULONG)min(ExtendedLimit->ProcessMemoryLimit >> PAGE_SHIFT, MAXULONG);
     }
 
     if (ExtendedLimit->BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY)
     {
-        Job->JobMemoryLimit = ExtendedLimit->JobMemoryLimit >> PAGE_SHIFT;
+        Job->JobMemoryLimit = (ULONG)min(ExtendedLimit->JobMemoryLimit >> PAGE_SHIFT, MAXULONG);
     }
 
     /* Update the job's limit flags with the new ones. This includes dealing
@@ -1416,10 +1612,10 @@ PspQueryJobLimitInformation(
         KeAcquireGuardedMutexUnsafe(&Job->MemoryLimitsLock);
 #endif
 
-        ExtendedLimit->ProcessMemoryLimit = Job->ProcessMemoryLimit << PAGE_SHIFT;
-        ExtendedLimit->JobMemoryLimit = Job->JobMemoryLimit << PAGE_SHIFT;
-        ExtendedLimit->PeakProcessMemoryUsed = Job->PeakProcessMemoryUsed << PAGE_SHIFT;
-        ExtendedLimit->PeakJobMemoryUsed = Job->PeakJobMemoryUsed << PAGE_SHIFT;
+        ExtendedLimit->ProcessMemoryLimit = (SIZE_T)Job->ProcessMemoryLimit << PAGE_SHIFT;
+        ExtendedLimit->JobMemoryLimit = (SIZE_T)Job->JobMemoryLimit << PAGE_SHIFT;
+        ExtendedLimit->PeakProcessMemoryUsed = (SIZE_T)Job->PeakProcessMemoryUsed << PAGE_SHIFT;
+        ExtendedLimit->PeakJobMemoryUsed = (SIZE_T)Job->PeakJobMemoryUsed << PAGE_SHIFT;
 
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
         ExReleasePushLockExclusive(&Job->MemoryLimitsLock);

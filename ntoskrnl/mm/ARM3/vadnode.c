@@ -279,6 +279,7 @@ MiInsertVadEx(
     PETHREAD CurrentThread;
     TABLE_SEARCH_RESULT Result;
     PMMADDRESS_NODE Parent;
+    ULONG JobMessage;
 
     /* Align the view size to pages */
     ViewSize = ALIGN_UP_BY(ViewSize, PAGE_SIZE);
@@ -378,6 +379,15 @@ MiInsertVadEx(
             MmUnlockAddressSpace(&CurrentProcess->Vm);
             return STATUS_CONFLICTING_ADDRESSES;
         }
+    }
+
+    /* The job of the process can have a memory limit */
+    if ((CommitCharge != 0) &&
+        !PsChargeJobCommitment(CurrentProcess, CommitCharge, FALSE, &JobMessage))
+    {
+        MmUnlockAddressSpace(&CurrentProcess->Vm);
+        PsReportJobCommitmentLimit(CurrentProcess, JobMessage);
+        return STATUS_COMMITMENT_LIMIT;
     }
 
     /* Now set the VAD address */

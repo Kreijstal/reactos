@@ -391,10 +391,168 @@ test_SandboxPolicies(void)
     CloseHandle(hJob);
 }
 
+static
+HANDLE
+CreateSuspendedProcess(void)
+{
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION ProcessInfo;
+    WCHAR Path[MAX_PATH];
+
+    GetModuleFileNameW(NULL, Path, _countof(Path));
+    if (!CreateProcessW(Path, NULL, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL,
+                        &StartupInfo, &ProcessInfo))
+    {
+        ok(FALSE, "CreateProcess failed with %lu\n", GetLastError());
+        return NULL;
+    }
+    CloseHandle(ProcessInfo.hThread);
+    return ProcessInfo.hProcess;
+}
+
+static
+BOOL
+SetMemoryLimits(
+    _In_ HANDLE hJob,
+    _In_ DWORD Flags,
+    _In_ SIZE_T ProcessLimit,
+    _In_ SIZE_T JobLimit)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Info;
+
+    ZeroMemory(&Info, sizeof(Info));
+    Info.BasicLimitInformation.LimitFlags = Flags;
+    Info.ProcessMemoryLimit = ProcessLimit;
+    Info.JobMemoryLimit = JobLimit;
+    return SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Info, sizeof(Info));
+}
+
+/* Commits memory in another process, returns the error */
+#define Commit(hProcess, Address, Megabytes) \
+    (SetLastError(0), \
+     VirtualAllocEx(hProcess, Address, (Megabytes) * _1MB, MEM_COMMIT, PAGE_READWRITE) ? \
+        ERROR_SUCCESS : GetLastError())
+
+#define _1MB (1024 * 1024)
+
+/* Looks for a message, skipping those about new and ended processes */
+static
+BOOL
+GetJobMessage(
+    _In_ HANDLE hPort,
+    _In_ DWORD Message,
+    _In_ DWORD ProcessId)
+{
+    LPOVERLAPPED Value;
+    ULONG_PTR Key;
+    DWORD Received;
+
+    while (GetQueuedCompletionStatus(hPort, &Received, &Key, &Value, 0))
+    {
+        if (Received == Message)
+        {
+            ok(PtrToUlong(Value) == ProcessId, "Got process %lu, expected %lu\n", PtrToUlong(Value), ProcessId);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static
+void
+test_MemoryLimits(void)
+{
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION Info;
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT Port;
+    HANDLE hJob, hPort, hProcess1, hProcess2;
+    PUCHAR Reserved, Memory;
+
+    hJob = CreateJobObjectW(NULL, NULL);
+    hPort = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+    Port.CompletionKey = NULL;
+    Port.CompletionPort = hPort;
+    ok(SetInformationJobObject(hJob, JobObjectAssociateCompletionPortInformation, &Port, sizeof(Port)),
+       "Port failed with %lu\n", GetLastError());
+    hProcess1 = CreateSuspendedProcess();
+    hProcess2 = CreateSuspendedProcess();
+    if (!hProcess1 || !hProcess2)
+        return;
+
+#ifdef _WIN64
+    /* The limits are not cut off */
+    ok(SetMemoryLimits(hJob, JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY,
+                       (SIZE_T)8192 * _1MB, (SIZE_T)16384 * _1MB), "Set failed with %lu\n", GetLastError());
+    ok(QueryInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Info, sizeof(Info), NULL),
+       "Query failed with %lu\n", GetLastError());
+    ok(Info.ProcessMemoryLimit == (SIZE_T)8192 * _1MB, "Got %Ix\n", Info.ProcessMemoryLimit);
+    ok(Info.JobMemoryLimit == (SIZE_T)16384 * _1MB, "Got %Ix\n", Info.JobMemoryLimit);
+#endif
+
+    /* What the process has already counts, too */
+    Memory = VirtualAllocEx(hProcess1, NULL, 8 * _1MB, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ok(Memory != NULL, "VirtualAllocEx failed with %lu\n", GetLastError());
+    ok(AssignProcessToJobObject(hJob, hProcess1), "Assign failed with %lu\n", GetLastError());
+    ok(AssignProcessToJobObject(hJob, hProcess2), "Assign failed with %lu\n", GetLastError());
+    ok(SetMemoryLimits(hJob, JOB_OBJECT_LIMIT_PROCESS_MEMORY, 32 * _1MB, 0), "Set failed with %lu\n", GetLastError());
+
+    /* Reserving is free */
+    Reserved = VirtualAllocEx(hProcess1, NULL, 64 * _1MB, MEM_RESERVE, PAGE_READWRITE);
+    ok(Reserved != NULL, "VirtualAllocEx failed with %lu\n", GetLastError());
+
+    ok_long(Commit(hProcess1, Reserved, 16), ERROR_SUCCESS);
+    ok(!GetJobMessage(hPort, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT, 0), "Got a message\n");
+    ok_long(Commit(hProcess1, Reserved + 16 * _1MB, 16), ERROR_COMMITMENT_LIMIT);
+    ok(GetJobMessage(hPort, JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT, GetProcessId(hProcess1)), "Got no message\n");
+    SetLastError(0);
+    ok(VirtualAllocEx(hProcess1, NULL, 16 * _1MB, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) == NULL, "It worked\n");
+    ok_long(GetLastError(), ERROR_COMMITMENT_LIMIT);
+    /* Committing again is free */
+    ok_long(Commit(hProcess1, Reserved, 16), ERROR_SUCCESS);
+    /* The other process has a limit of its own */
+    ok(VirtualAllocEx(hProcess2, NULL, 16 * _1MB, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != NULL,
+       "VirtualAllocEx failed with %lu\n", GetLastError());
+
+    ok(QueryInformationJobObject(hJob, JobObjectExtendedLimitInformation, &Info, sizeof(Info), NULL),
+       "Query failed with %lu\n", GetLastError());
+    ok(Info.PeakProcessMemoryUsed >= 24 * _1MB && Info.PeakProcessMemoryUsed <= 32 * _1MB,
+       "Got %Ix\n", Info.PeakProcessMemoryUsed);
+    ok(Info.PeakJobMemoryUsed >= 40 * _1MB && Info.PeakJobMemoryUsed <= 64 * _1MB,
+       "Got %Ix\n", Info.PeakJobMemoryUsed);
+
+    /* Memory that was given back can be used again */
+    ok(VirtualFreeEx(hProcess1, Memory, 0, MEM_RELEASE), "VirtualFreeEx failed with %lu\n", GetLastError());
+    ok(VirtualFreeEx(hProcess1, Reserved, 8 * _1MB, MEM_DECOMMIT), "VirtualFreeEx failed with %lu\n", GetLastError());
+    ok_long(Commit(hProcess1, Reserved + 16 * _1MB, 16), ERROR_SUCCESS);
+
+    /* Now 24 and 16 MB are used, limit the sum. This is no limit for one process. */
+    ok(SetMemoryLimits(hJob, JOB_OBJECT_LIMIT_JOB_MEMORY, 0, 64 * _1MB), "Set failed with %lu\n", GetLastError());
+    ok_long(Commit(hProcess1, Reserved + 32 * _1MB, 12), ERROR_SUCCESS);
+    ok_long(Commit(hProcess1, Reserved + 44 * _1MB, 12), ERROR_COMMITMENT_LIMIT);
+    ok(GetJobMessage(hPort, JOB_OBJECT_MSG_JOB_MEMORY_LIMIT, GetProcessId(hProcess1)), "Got no message\n");
+
+    /* The memory of an ended process is free for the others */
+    TerminateProcess(hProcess2, 0);
+    ok_long(WaitForSingleObject(hProcess2, 10000), WAIT_OBJECT_0);
+    ok_long(Commit(hProcess1, Reserved + 44 * _1MB, 12), ERROR_SUCCESS);
+
+    /* No limits any more */
+    ok(SetMemoryLimits(hJob, 0, 0, 0), "Set failed with %lu\n", GetLastError());
+    ok(VirtualAllocEx(hProcess1, NULL, 64 * _1MB, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != NULL,
+       "VirtualAllocEx failed with %lu\n", GetLastError());
+
+    TerminateProcess(hProcess1, 0);
+    ok_long(WaitForSingleObject(hProcess1, 10000), WAIT_OBJECT_0);
+    CloseHandle(hProcess1);
+    CloseHandle(hProcess2);
+    CloseHandle(hPort);
+    CloseHandle(hJob);
+}
+
 START_TEST(JobObject)
 {
     test_RoundTrip();
     test_InvalidParameters();
     test_Access();
     test_SandboxPolicies();
+    test_MemoryLimits();
 }
