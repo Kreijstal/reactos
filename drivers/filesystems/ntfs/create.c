@@ -1454,11 +1454,15 @@ NtfsCreateNewFile(
         return Status;
     }
 
-    /* The caller holds DirResource exclusively, so the name is still there */
+    /* The caller holds DirResource exclusively, so the name is still there. It isn't found
+     * when the index of the directory is damaged, its names out of order. */
     Status = NtfsOpenFile(DeviceExt, Path->Buffer, CaseSensitive, &Fcb, &UnusedParent, NULL);
-    ASSERT(NT_SUCCESS(Status));
     if (!NT_SUCCESS(Status))
+    {
+        if (UnusedParent != NULL)
+            NtfsReleaseFCB(DeviceExt, UnusedParent);
         return Status;
+    }
 
     if (Stack->Parameters.Create.EaLength != 0)
     {
@@ -1631,7 +1635,13 @@ NtfsOpenBaseOfStream(
     *Created = TRUE;
 
     Status = NtfsOpenFile(DeviceExt, Path->Buffer, CaseSensitive, BaseFcb, &ParentFcb, NULL);
-    ASSERT(NT_SUCCESS(Status));
+    if (!NT_SUCCESS(Status))
+    {
+        if (ParentFcb != NULL)
+            NtfsReleaseFCB(DeviceExt, ParentFcb);
+        return Status;
+    }
+
     NtfsReportPathChange(DeviceExt, (*BaseFcb)->PathName,
                           FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_ADDED);
 

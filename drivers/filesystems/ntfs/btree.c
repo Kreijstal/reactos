@@ -133,6 +133,7 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
     ULONG BytesWritten;
     ULONG BytesNeeded, BufferLength;
     LARGE_INTEGER DataSize;
+    PFILE_RECORD_HEADER AllocationHolder;
 
     DPRINT("AllocateIndexNode(%p, %p, %lu, %p, %lu, %p) called.\n", DeviceExt,
             FileRecord,
@@ -220,11 +221,21 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
         }
         else
         {
-            Status = SetResidentAttributeDataLength(DeviceExt,
-                                                    BitmapCtx,
-                                                    BitmapOffset,
-                                                    FileRecord,
-                                                    &DataSize);
+            PFILE_RECORD_HEADER BitmapHolder;
+
+            // The bitmap can be in an extension record
+            Status = NtfsReadAttributeHolder(DeviceExt, BitmapCtx, FileRecord, &BitmapHolder);
+            if (NT_SUCCESS(Status))
+            {
+                Status = SetResidentAttributeDataLength(DeviceExt,
+                                                        BitmapCtx,
+                                                        BitmapOffset,
+                                                        BitmapHolder,
+                                                        &DataSize);
+                if (NT_SUCCESS(Status) && BitmapHolder != FileRecord && !BitmapCtx->pRecord->IsNonResident)
+                    Status = UpdateFileRecord(DeviceExt, BitmapHolder->MFTRecordNumber, BitmapHolder);
+                NtfsReleaseAttributeHolder(DeviceExt, FileRecord, BitmapHolder);
+            }
         }
         if (!NT_SUCCESS(Status))
         {
@@ -234,6 +245,16 @@ AllocateIndexNode(PDEVICE_EXTENSION DeviceExt,
             return Status;
         }
     }
+
+    // The attributes of the record may have moved since the index allocation was looked up
+    Status = NtfsResolveAttributeHolder(DeviceExt, IndexAllocationCtx, FileRecord, &AllocationHolder, &IndexAllocationOffset);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(BitmapMem, TAG_NTFS);
+        ReleaseAttributeContext(BitmapCtx);
+        return Status;
+    }
+    NtfsReleaseAttributeHolder(DeviceExt, FileRecord, AllocationHolder);
 
     // Enlarge Index Allocation attribute
     DataSize.QuadPart = IndexAllocationLength + IndexBufferSize;
@@ -501,10 +522,6 @@ CompareIndexEntryKeys(PINDEX_ENTRY_ATTRIBUTE Entry1,
                                  Key2Bytes, Entry2->KeyLength);
 
         case COLLATION_NTOFS_ULONG:
-            ASSERT(Entry1->KeyLength == sizeof(ULONG));
-            ASSERT(Entry2->KeyLength == sizeof(ULONG));
-            return CollateUlongs(Key1Bytes, sizeof(ULONG), Key2Bytes, sizeof(ULONG));
-
         case COLLATION_NTOFS_ULONGS:
         case COLLATION_NTOFS_SECURITY_HASH:
             /* A security hash key is the hash, then the security ID: two ULONGs */
@@ -561,7 +578,8 @@ CollateBinary(PVOID Key1, ULONG Key1Length, PVOID Key2, ULONG Key2Length)
 * @implemented
 *
 * COLLATION_NTOFS_ULONGS: an array of ULONGs, compared as numbers one by one, then the shorter
-* key first. An object ID (a GUID) in $O is collated this way.
+* key first. An object ID (a GUID) in $O is collated this way. Bytes left over, which only a
+* damaged index has, don't count.
 */
 static
 LONG
@@ -569,9 +587,6 @@ CollateUlongs(PVOID Key1, ULONG Key1Length, PVOID Key2, ULONG Key2Length)
 {
     PULONG Ulongs1 = Key1, Ulongs2 = Key2;
     ULONG i;
-
-    ASSERT(Key1Length % sizeof(ULONG) == 0);
-    ASSERT(Key2Length % sizeof(ULONG) == 0);
 
     for (i = 0; i < min(Key1Length, Key2Length) / sizeof(ULONG); i++)
     {
@@ -720,7 +735,7 @@ CreateBTreeNodeFromIndexNode(PDEVICE_EXTENSION Vcb,
     // entry names must be that index buffer; anything else is a corrupt index.
     Status = STATUS_FILE_CORRUPT_ERROR;
     if (BytesRead == IndexBufferSize && NodeBuffer->Ntfs.Type == NRH_INDX_TYPE && NodeBuffer->VCN == *VCN)
-        Status = FixupUpdateSequenceArray(Vcb, &NodeBuffer->Ntfs, IndexBufferSize);
+        Status = NtfsFixupIndexBuffer(Vcb, IndexAllocationAttributeCtx, NodeBuffer, IndexBufferSize);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR: Index buffer at VCN %I64u is unreadable or corrupt!\n", *VCN);
@@ -1845,6 +1860,9 @@ GetIndexEntryVCN(PINDEX_ENTRY_ATTRIBUTE IndexEntry)
 * @param Tree
 * The B_TREE Key belongs to.
 *
+* @param Node
+* The node Key is in.
+*
 * @param Key
 * Key whose child is needed. Keys without NTFS_INDEX_ENTRY_NODE have no child and are left alone.
 *
@@ -1854,7 +1872,7 @@ GetIndexEntryVCN(PINDEX_ENTRY_ATTRIBUTE IndexEntry)
 */
 static
 NTSTATUS
-NtfsLoadChildNode(PB_TREE Tree, PB_TREE_KEY Key)
+NtfsLoadChildNode(PB_TREE Tree, PB_TREE_FILENAME_NODE Node, PB_TREE_KEY Key)
 {
     if (Key->LesserChild != NULL ||
         !BooleanFlagOn(Key->IndexEntry->Flags, NTFS_INDEX_ENTRY_NODE))
@@ -1865,6 +1883,12 @@ NtfsLoadChildNode(PB_TREE Tree, PB_TREE_KEY Key)
     // A child that isn't in memory came from disk, so the index has an allocation
     ASSERT(Tree->Vcb != NULL);
 
+    if (Node->Depth >= NTFS_MAX_INDEX_DEPTH)
+    {
+        DPRINT1("Index %.*S is damaged: its nodes loop\n", Tree->IndexNameLength, Tree->IndexName);
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
+
     Key->LesserChild = CreateBTreeNodeFromIndexNode(Tree->Vcb,
                                                     NULL,
                                                     Tree->IndexAllocationContext,
@@ -1872,6 +1896,7 @@ NtfsLoadChildNode(PB_TREE Tree, PB_TREE_KEY Key)
     if (Key->LesserChild == NULL)
         return STATUS_FILE_CORRUPT_ERROR;
 
+    Key->LesserChild->Depth = Node->Depth + 1;
     return STATUS_SUCCESS;
 }
 
@@ -1969,7 +1994,7 @@ NtfsInsertIndexKey(PB_TREE Tree,
         // Is NewKey < CurrentKey?
         if (Comparison < 0)
         {
-            Status = NtfsLoadChildNode(Tree, CurrentKey);
+            Status = NtfsLoadChildNode(Tree, Node, CurrentKey);
             if (!NT_SUCCESS(Status))
             {
                 DestroyBTreeKey(NewKey);
@@ -2181,7 +2206,7 @@ FindLargestKeyInSubtree(PB_TREE Tree,
     // Anything greater than the last real key lives beneath the end marker
     if (CurrentKey != NULL)
     {
-        Status = NtfsLoadChildNode(Tree, CurrentKey);
+        Status = NtfsLoadChildNode(Tree, Node, CurrentKey);
         if (!NT_SUCCESS(Status))
             return Status;
 
@@ -2288,7 +2313,7 @@ RemoveKeyFromNode(PB_TREE Tree,
      * so without this a removal from a sub-node never reaches the disk. */
     Node->DiskNeedsUpdating = TRUE;
 
-    Status = NtfsLoadChildNode(Tree, Key);
+    Status = NtfsLoadChildNode(Tree, Node, Key);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -2392,7 +2417,7 @@ NtfsRemoveKey(PB_TREE Tree,
     if (CurrentKey == NULL)
         return STATUS_OBJECT_NAME_NOT_FOUND;
 
-    Status = NtfsLoadChildNode(Tree, CurrentKey);
+    Status = NtfsLoadChildNode(Tree, Node, CurrentKey);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -2451,7 +2476,7 @@ NtfsFindKey(PB_TREE Tree,
         CurrentKey = CurrentKey->NextKey;
     }
 
-    Status = NtfsLoadChildNode(Tree, CurrentKey);
+    Status = NtfsLoadChildNode(Tree, Node, CurrentKey);
     if (!NT_SUCCESS(Status))
         return Status;
 
@@ -2516,7 +2541,7 @@ NtfsVisitKeys(PB_TREE Tree,
         // The keys beneath a key sort before it, so they can be in range only if Low does
         if (LowComparison < 0)
         {
-            Status = NtfsLoadChildNode(Tree, CurrentKey);
+            Status = NtfsLoadChildNode(Tree, Node, CurrentKey);
             if (!NT_SUCCESS(Status))
                 return Status;
 
@@ -2611,6 +2636,7 @@ SplitBTreeNode(PB_TREE Tree,
     }
     RtlZeroMemory(*NewRightHandSibling, sizeof(B_TREE_FILENAME_NODE));
     (*NewRightHandSibling)->DiskNeedsUpdating = TRUE;
+    (*NewRightHandSibling)->Depth = Node->Depth;
 
 
     // Find the last key before the median

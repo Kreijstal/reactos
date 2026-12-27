@@ -75,6 +75,9 @@ KMT_TESTFUNC Test_IoDeviceInterface;
 KMT_TESTFUNC Test_IoDeviceProperty;
 KMT_TESTFUNC Test_IoEnumerateDevices;
 KMT_TESTFUNC Test_IoMountLoadDriver;
+KMT_TESTFUNC Test_NtfsAttributeList;
+KMT_TESTFUNC Test_NtfsDamagedIndex;
+KMT_TESTFUNC Test_NtfsDamagedRecord;
 KMT_TESTFUNC Test_NtfsDamagedVolume;
 KMT_TESTFUNC Test_IoEvent;
 KMT_TESTFUNC Test_IoFilesystem;
@@ -312,6 +315,9 @@ const KMT_TEST TestList[] =
     { "IoDeviceProperty",                   Test_IoDeviceProperty },
     { "IoEnumerateDevices",                 Test_IoEnumerateDevices },
     { "IoMountLoadDriver",                  Test_IoMountLoadDriver },
+    { "NtfsAttributeList",                  Test_NtfsAttributeList },
+    { "NtfsDamagedIndex",                   Test_NtfsDamagedIndex },
+    { "NtfsDamagedRecord",                  Test_NtfsDamagedRecord },
     { "NtfsDamagedVolume",                  Test_NtfsDamagedVolume },
     { "IoEvent",                            Test_IoEvent },
     { "IoFilesystem",                       Test_IoFilesystem },

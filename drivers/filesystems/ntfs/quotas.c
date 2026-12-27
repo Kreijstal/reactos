@@ -444,7 +444,7 @@ NtfsFileQuotaCharge(PDEVICE_EXTENSION Vcb, PFILE_RECORD_HEADER Base, PULONGLONG 
                 break;
             }
         }
-        Status = ReadFileRecord(Vcb, Indices[i++], Record);
+        Status = NtfsReadExtensionRecord(Vcb, Base, Indices[i++], Record);
     }
     if (Record != Base) ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Record);
     if (Indices != NULL) ExFreePoolWithTag(Indices, TAG_NTFS);

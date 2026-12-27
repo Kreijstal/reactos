@@ -87,7 +87,7 @@ AddBitmap(PNTFS_VCB Vcb,
     Attribute->Resident.ValueOffset = ValueOffset;
     RtlCopyMemory((PCHAR)((ULONG_PTR)Attribute + NameOffset), Name, NameLength * sizeof(WCHAR));
 
-    return NtfsInsertAttributeRecord(Vcb, FileRecord, Attribute, NULL);
+    return NtfsAddAttributeToFile(Vcb, FileRecord, Attribute);
 }
 
 /**
@@ -870,7 +870,7 @@ NtfsRebuildAttributeListOnce(PNTFS_VCB Vcb,
             break;
         }
 
-        Status = ReadFileRecord(Vcb, Indices[i], Record);
+        Status = NtfsReadExtensionRecord(Vcb, BaseRecord, Indices[i], Record);
         if (NT_SUCCESS(Status) &&
             ((PNTFS_ATTR_RECORD)((ULONG_PTR)Record + Record->AttributeOffset))->Type == AttributeEnd)
         {
@@ -1228,7 +1228,7 @@ NtfsKeepFileNameInBase(PNTFS_VCB Vcb,
 
     for (i = 0; NT_SUCCESS(Status) && i < Count; i++)
     {
-        Status = ReadFileRecord(Vcb, Indices[i], Extension);
+        Status = NtfsReadExtensionRecord(Vcb, BaseRecord, Indices[i], Extension);
         if (!NT_SUCCESS(Status))
             break;
 
@@ -1337,7 +1337,7 @@ NtfsAddAttributeToFile(PNTFS_VCB Vcb,
 
     for (i = 0; NT_SUCCESS(Status) && i < Count; i++)
     {
-        Status = ReadFileRecord(Vcb, Indices[i], Extension);
+        Status = NtfsReadExtensionRecord(Vcb, BaseRecord, Indices[i], Extension);
         if (NT_SUCCESS(Status) &&
             Vcb->NtfsInfo.BytesPerFileRecord - Extension->BytesInUse >= Needed)
         {
@@ -1598,20 +1598,20 @@ AddFileName(PFILE_RECORD_HEADER FileRecord,
 * @name AddIndexAllocation
 * @implemented
 *
-* Adds an empty $INDEX_ALLOCATION of an index to a file record, where its type and name sort
-* it.
+* Adds an empty $INDEX_ALLOCATION of an index to a file, and to its $ATTRIBUTE_LIST if it has
+* one: an attribute that isn't in there doesn't exist for other systems.
 *
 * @param Vcb
 * Pointer to an NTFS_VCB for the destination volume.
 *
 * @param FileRecord
-* Pointer to a complete file record to add the attribute to. The caller writes it back.
+* Pointer to the base record of the file. The caller writes it back.
 *
 * @param Name
 * Name of the index, NameLength characters long. Most often, this will be L"$I30".
 *
 * @return
-* STATUS_SUCCESS, or STATUS_DISK_FULL if the record has no room for it.
+* STATUS_SUCCESS, or an error of NtfsAddAttributeToFile().
 */
 NTSTATUS
 AddIndexAllocation(PNTFS_VCB Vcb,
@@ -1639,7 +1639,7 @@ AddIndexAllocation(PNTFS_VCB Vcb,
     Attribute->NonResident.HighestVCN = (LONGLONG)-1;
     RtlCopyMemory((PCHAR)((ULONG_PTR)Attribute + NameOffset), Name, NameLength * sizeof(WCHAR));
 
-    return NtfsInsertAttributeRecord(Vcb, FileRecord, Attribute, NULL);
+    return NtfsAddAttributeToFile(Vcb, FileRecord, Attribute);
 }
 
 /**
@@ -1972,8 +1972,10 @@ NtfsLoadAttributeExtents(PNTFS_VCB Vcb,
         return STATUS_SUCCESS;
 
     Status = NtfsGetLaterExtents(Vcb, BaseRecord, First, &Extents, &Count);
-    if (!NT_SUCCESS(Status) || Count == 0)
+    if (!NT_SUCCESS(Status))
         return Status;
+    if (Count == 0)
+        return STATUS_FILE_CORRUPT_ERROR;
 
     Record = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
     if (Record == NULL)
@@ -1995,14 +1997,9 @@ NtfsLoadAttributeExtents(PNTFS_VCB Vcb,
 
         if (Extents[i].Index != BaseRecord->MFTRecordNumber)
         {
-            Status = ReadFileRecord(Vcb, Extents[i].Index, Record);
+            Status = NtfsReadExtensionRecord(Vcb, BaseRecord, Extents[i].Index, Record);
             if (!NT_SUCCESS(Status))
                 break;
-            if ((Record->BaseFileRecord & NTFS_MFT_MASK) != BaseRecord->MFTRecordNumber)
-            {
-                Status = STATUS_FILE_CORRUPT_ERROR;
-                break;
-            }
             Holder = Record;
         }
 
@@ -2024,6 +2021,9 @@ NtfsLoadAttributeExtents(PNTFS_VCB Vcb,
         if (NT_SUCCESS(Status) && NextVcn != (ULONGLONG)Extent->NonResident.HighestVCN + 1)
             Status = STATUS_FILE_CORRUPT_ERROR;
     }
+
+    if (NT_SUCCESS(Status) && NextVcn != TotalVcns)
+        Status = STATUS_FILE_CORRUPT_ERROR;
 
     if (NT_SUCCESS(Status))
     {
@@ -2329,7 +2329,7 @@ NtfsStoreAttributeExtents(PNTFS_VCB Vcb,
                     break;
                 }
                 Extents[i].OwnRecord = TRUE;
-                Status = ReadFileRecord(Vcb, Extents[i].Index, Extents[i].Record);
+                Status = NtfsReadExtensionRecord(Vcb, BaseRecord, Extents[i].Index, Extents[i].Record);
             }
         }
 
@@ -3324,8 +3324,9 @@ NtfsShortenExtents(PNTFS_VCB Vcb,
         Destination->NonResident.InitializedSize = min(Destination->NonResident.InitializedSize, Destination->NonResident.DataSize);
         if (Destination->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE))
         {
-            ASSERT(Destination->NonResident.CompressedSize >= (ULONGLONG)Freed * Vcb->NtfsInfo.BytesPerCluster);
-            Destination->NonResident.CompressedSize -= (ULONGLONG)Freed * Vcb->NtfsInfo.BytesPerCluster;
+            /* On a damaged volume it may be too small already */
+            Destination->NonResident.CompressedSize -= min(Destination->NonResident.CompressedSize,
+                                                           (ULONGLONG)Freed * Vcb->NtfsInfo.BytesPerCluster);
         }
 
         Status = NtfsStoreAttributeExtents(Vcb, AttrContext, Holder, AttrOffset, BaseRecord, NewCount, Written);
@@ -3435,8 +3436,9 @@ NtfsFreeAttributeClusters(PNTFS_VCB Vcb,
 
         if (Destination->Flags & (NTFS_ATTR_COMPRESSION_MASK | NTFS_ATTR_SPARSE))
         {
-            ASSERT(Destination->NonResident.CompressedSize >= (ULONGLONG)Freed * Vcb->NtfsInfo.BytesPerCluster);
-            Destination->NonResident.CompressedSize -= (ULONGLONG)Freed * Vcb->NtfsInfo.BytesPerCluster;
+            /* On a damaged volume it may be too small already */
+            Destination->NonResident.CompressedSize -= min(Destination->NonResident.CompressedSize,
+                                                           (ULONGLONG)Freed * Vcb->NtfsInfo.BytesPerCluster);
         }
 
         Status = UpdateFileRecord(Vcb, AttrContext->FileMFTIndex & NTFS_MFT_MASK, WriteImage);
@@ -4297,6 +4299,338 @@ NtfsIsAttributeValid(PNTFS_ATTR_RECORD Attribute,
 
     return Attribute->Resident.ValueOffset <= Length &&
            Attribute->Resident.ValueLength <= Length - Attribute->Resident.ValueOffset;
+}
+
+/* Whether the runs of a non-resident attribute map the VCNs it says they do, to clusters
+ * the volume has, and its sizes agree with that. Of an attribute split into extents, not
+ * Whole, only the first one has sizes, and they are those of all extents. */
+static
+BOOLEAN
+NtfsAreRunsValid(PDEVICE_EXTENSION Vcb,
+                 PNTFS_ATTR_RECORD Attribute,
+                 BOOLEAN Whole)
+{
+    ULONGLONG ClusterCount = Vcb->NtfsInfo.ClusterCount;
+    ULONGLONG Vcn = Attribute->NonResident.LowestVCN;
+    ULONGLONG RunLength, Allocated;
+    LONGLONG Lcn = 0, RunOffset;
+    BOOLEAN IsSparse;
+    PUCHAR Run = (PUCHAR)Attribute + Attribute->NonResident.MappingPairsOffset;
+    PUCHAR End = (PUCHAR)Attribute + Attribute->Length;
+
+    if (Vcn > MAXLONGLONG)
+        return FALSE;
+
+    for (;;)
+    {
+        if (Run >= End)
+            return FALSE;
+        if (*Run == 0)
+            break;
+        if ((*Run & 0xF) == 0 || (*Run & 0xF) > sizeof(ULONGLONG) ||
+            (*Run >> 4) > sizeof(LONGLONG) ||
+            End - Run <= 1 + (*Run & 0xF) + (*Run >> 4))
+        {
+            return FALSE;
+        }
+
+        Run = DecodeRun(Run, &RunOffset, &RunLength, &IsSparse);
+        if (RunLength == 0 || RunLength > MAXLONGLONG - Vcn)
+            return FALSE;
+        Vcn += RunLength;
+
+        if (!IsSparse)
+        {
+            /* Lcn is one of the volume: neither comparison can overflow */
+            if (RunOffset < -Lcn || RunOffset >= (LONGLONG)ClusterCount - Lcn)
+                return FALSE;
+            Lcn += RunOffset;
+            if (RunLength > ClusterCount - Lcn)
+                return FALSE;
+        }
+    }
+
+    if (Vcn != (ULONGLONG)Attribute->NonResident.HighestVCN + 1)
+        return FALSE;
+
+    if (Attribute->NonResident.LowestVCN != 0)
+        return TRUE;
+
+    Allocated = Attribute->NonResident.AllocatedSize / Vcb->NtfsInfo.BytesPerCluster;
+    return Attribute->NonResident.AllocatedSize % Vcb->NtfsInfo.BytesPerCluster == 0 &&
+           (Whole ? Vcn == Allocated : Vcn <= Allocated) &&
+           (ULONGLONG)Attribute->NonResident.DataSize <= Attribute->NonResident.AllocatedSize &&
+           (ULONGLONG)Attribute->NonResident.InitializedSize <= Attribute->NonResident.AllocatedSize;
+}
+
+/* Whether a $FILE_NAME of Length bytes holds the name it says it does */
+static
+BOOLEAN
+NtfsIsFileNameValid(PFILENAME_ATTRIBUTE FileName,
+                    ULONG Length)
+{
+    if (Length < FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) ||
+        FileName->NameLength == 0 ||
+        FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + FileName->NameLength * sizeof(WCHAR) > Length)
+    {
+        return FALSE;
+    }
+
+    /* 8.3 */
+    return FileName->NameType != NTFS_FILE_NAME_DOS || FileName->NameLength <= 12;
+}
+
+/* Whether the entries of an index node lie within the Size bytes that start at its header,
+ * the last one marked as such. FileNames says that the keys are file names. */
+static
+BOOLEAN
+NtfsAreIndexEntriesValid(PINDEX_HEADER_ATTRIBUTE Header,
+                         ULONG Size,
+                         BOOLEAN FileNames)
+{
+    PINDEX_ENTRY_ATTRIBUTE Entry;
+    ULONG Offset, ChildLength;
+
+    if (Header->TotalSizeOfEntries > Size ||
+        Header->FirstEntryOffset < sizeof(*Header) ||
+        Header->FirstEntryOffset % sizeof(ULONGLONG) != 0)
+    {
+        return FALSE;
+    }
+
+    for (Offset = Header->FirstEntryOffset;
+         Offset < Header->TotalSizeOfEntries &&
+         Header->TotalSizeOfEntries - Offset >= FIELD_OFFSET(INDEX_ENTRY_ATTRIBUTE, FileName);
+         Offset += Entry->Length)
+    {
+        Entry = (PINDEX_ENTRY_ATTRIBUTE)((PUCHAR)Header + Offset);
+        ChildLength = (Entry->Flags & NTFS_INDEX_ENTRY_NODE) ? sizeof(ULONGLONG) : 0;
+
+        if (Entry->Length < FIELD_OFFSET(INDEX_ENTRY_ATTRIBUTE, FileName) + ChildLength ||
+            Entry->Length % sizeof(ULONGLONG) != 0 ||
+            Entry->Length > Header->TotalSizeOfEntries - Offset)
+        {
+            return FALSE;
+        }
+
+        if (Entry->Flags & NTFS_INDEX_ENTRY_END)
+            return TRUE;
+
+        if (FIELD_OFFSET(INDEX_ENTRY_ATTRIBUTE, FileName) + Entry->KeyLength + ChildLength > Entry->Length)
+            return FALSE;
+
+        if (FileNames)
+        {
+            if (!NtfsIsFileNameValid(&Entry->FileName, Entry->KeyLength))
+                return FALSE;
+        }
+        else if (Entry->Data.ViewIndex.DataLength != 0 &&
+                 (ULONG)Entry->Data.ViewIndex.DataOffset + Entry->Data.ViewIndex.DataLength > Entry->Length)
+        {
+            return FALSE;
+        }
+    }
+
+    return FALSE;
+}
+
+static
+BOOLEAN
+NtfsIsDirectoryIndex(PNTFS_ATTR_RECORD Attribute)
+{
+    return Attribute->NameLength == 4 &&
+           RtlEqualMemory((PUCHAR)Attribute + Attribute->NameOffset, L"$I30", 4 * sizeof(WCHAR));
+}
+
+static
+BOOLEAN
+NtfsIsIndexRootValid(PDEVICE_EXTENSION Vcb,
+                     PNTFS_ATTR_RECORD Attribute)
+{
+    PINDEX_ROOT_ATTRIBUTE Root = (PINDEX_ROOT_ATTRIBUTE)((PUCHAR)Attribute + Attribute->Resident.ValueOffset);
+    BOOLEAN FileNames = NtfsIsDirectoryIndex(Attribute);
+
+    if (Attribute->Resident.ValueLength < sizeof(*Root) ||
+        Root->SizeOfEntry != Vcb->NtfsInfo.BytesPerIndexRecord ||
+        (FileNames && Root->AttributeType != AttributeFileName))
+    {
+        return FALSE;
+    }
+
+    /* File names are sorted as such, and nothing else is */
+    switch (Root->CollationRule)
+    {
+        case COLLATION_FILE_NAME:
+            if (!FileNames)
+                return FALSE;
+            break;
+
+        case COLLATION_BINARY:
+        case COLLATION_NTOFS_ULONG:
+        case COLLATION_NTOFS_SID:
+        case COLLATION_NTOFS_SECURITY_HASH:
+        case COLLATION_NTOFS_ULONGS:
+            if (FileNames)
+                return FALSE;
+            break;
+
+        default:
+            return FALSE;
+    }
+
+    return NtfsAreIndexEntriesValid(&Root->Header,
+                                    Attribute->Resident.ValueLength - FIELD_OFFSET(INDEX_ROOT_ATTRIBUTE, Header),
+                                    FileNames);
+}
+
+/**
+* @name NtfsCheckFileRecord
+*
+* Checks a file record that was read from the disk, its update sequence array already
+* applied: its attributes, and the values that the rest of the driver looks into without
+* asking again. The record gets its number, which volumes before NTFS 3.1 don't store.
+*
+* @return
+* STATUS_SUCCESS, or STATUS_FILE_CORRUPT_ERROR.
+*/
+NTSTATUS
+NtfsCheckFileRecord(PDEVICE_EXTENSION Vcb,
+                    ULONGLONG Index,
+                    PFILE_RECORD_HEADER Record)
+{
+    PNTFS_ATTR_RECORD Attribute, End;
+    ULONG Offset, ValueLength;
+    PVOID Value;
+    BOOLEAN HasInformation = FALSE, HasList = FALSE, Valid = TRUE;
+
+    Record->MFTRecordNumber = (ULONG)Index;
+
+    if (Record->BytesInUse > Vcb->NtfsInfo.BytesPerFileRecord ||
+        Record->AttributeOffset < sizeof(FILE_RECORD_HEADER) ||
+        Record->AttributeOffset % ATTR_RECORD_ALIGNMENT != 0)
+    {
+        goto Corrupt;
+    }
+
+    End = (PNTFS_ATTR_RECORD)((PUCHAR)Record + Record->BytesInUse);
+    for (Offset = Record->AttributeOffset; ; Offset += Attribute->Length)
+    {
+        /* The end marker has to be there */
+        if (Offset + sizeof(ULONG) > Record->BytesInUse)
+            goto Corrupt;
+
+        Attribute = (PNTFS_ATTR_RECORD)((PUCHAR)Record + Offset);
+        if (Attribute->Type == AttributeEnd)
+            break;
+
+        if (!NtfsIsAttributeValid(Attribute, End) || Attribute->Length % ATTR_RECORD_ALIGNMENT != 0)
+            goto Corrupt;
+
+        if (Attribute->Type == AttributeAttributeList)
+            HasList = TRUE;
+
+        /* Without an attribute list, which comes before all that can be split, there are no
+         * further extents. The clusters of a file that is gone don't matter. */
+        if (Attribute->IsNonResident && (Record->Flags & FRH_IN_USE) &&
+            !NtfsAreRunsValid(Vcb, Attribute,
+                              Record->BaseFileRecord == 0 &&
+                              (!HasList || Attribute->Type == AttributeAttributeList)))
+        {
+            goto Corrupt;
+        }
+
+        /* These are always resident */
+        switch (Attribute->Type)
+        {
+            case AttributeStandardInformation:
+            case AttributeFileName:
+            case AttributeObjectId:
+            case AttributeVolumeName:
+            case AttributeVolumeInformation:
+            case AttributeIndexRoot:
+            case AttributeEAInformation:
+                if (Attribute->IsNonResident)
+                    goto Corrupt;
+                break;
+
+            default:
+                continue;
+        }
+
+        Value = (PUCHAR)Attribute + Attribute->Resident.ValueOffset;
+        ValueLength = Attribute->Resident.ValueLength;
+        switch (Attribute->Type)
+        {
+            case AttributeStandardInformation:
+                Valid = (ValueLength >= FIELD_OFFSET(STANDARD_INFORMATION, QuotaId));
+                HasInformation = TRUE;
+                break;
+
+            case AttributeFileName:
+                Valid = NtfsIsFileNameValid(Value, ValueLength);
+                break;
+
+            case AttributeVolumeInformation:
+                Valid = (ValueLength >= FIELD_OFFSET(VOLINFO_ATTRIBUTE, Unknown2));
+                break;
+
+            case AttributeIndexRoot:
+                Valid = NtfsIsIndexRootValid(Vcb, Attribute);
+                break;
+
+            case AttributeEAInformation:
+                Valid = (ValueLength >= 2 * sizeof(USHORT) + sizeof(ULONG));
+                break;
+
+            default:
+                break;
+        }
+        if (!Valid)
+            goto Corrupt;
+    }
+
+    /* Every file has it, in its base record */
+    if ((Record->Flags & FRH_IN_USE) && Record->BaseFileRecord == 0 && !HasInformation)
+        goto Corrupt;
+
+    return STATUS_SUCCESS;
+
+Corrupt:
+    DPRINT1("File record %I64u is corrupt\n", Index);
+    return STATUS_FILE_CORRUPT_ERROR;
+}
+
+/**
+* @name NtfsFixupIndexBuffer
+*
+* Applies the update sequence array of an index buffer read from the index allocation
+* Context, and checks the buffer and its entries.
+*/
+NTSTATUS
+NtfsFixupIndexBuffer(PDEVICE_EXTENSION Vcb,
+                     PNTFS_ATTR_CONTEXT Context,
+                     PINDEX_BUFFER Buffer,
+                     ULONG BufferSize)
+{
+    NTSTATUS Status;
+
+    if (Buffer->Ntfs.Type != NRH_INDX_TYPE)
+        return STATUS_FILE_CORRUPT_ERROR;
+
+    Status = FixupUpdateSequenceArray(Vcb, &Buffer->Ntfs, BufferSize);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Buffer->Header.AllocatedSize != BufferSize - FIELD_OFFSET(INDEX_BUFFER, Header) ||
+        !NtfsAreIndexEntriesValid(&Buffer->Header,
+                                  BufferSize - FIELD_OFFSET(INDEX_BUFFER, Header),
+                                  NtfsIsDirectoryIndex(Context->pRecord)))
+    {
+        DPRINT1("Index buffer at VCN %I64u is corrupt\n", Buffer->VCN);
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
+
+    return STATUS_SUCCESS;
 }
 
 static
