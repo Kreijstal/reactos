@@ -16,6 +16,8 @@ list(APPEND SOURCE
     CdRomMedia.c
     CommitTwice.c
     DebugActiveProcessStop.c
+    DebugFreeze.c
+    DebugSetContext.c
     DefaultActCtx.c
     DeviceIoControl.c
     DiskFlush.c
