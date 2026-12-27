@@ -51,6 +51,7 @@ extern void func_MultiMonitorWindows(void);
 extern void func_NcCaptionPaint(void);
 extern void func_NcPaintRgn(void);
 extern void func_NextDlgItem(void);
+extern void func_NoForeground(void);
 extern void func_NtUserProbe(void);
 extern void func_PngIcon(void);
 extern void func_PrivateExtractIcons(void);
@@ -143,6 +144,7 @@ const struct test winetest_testlist[] =
     { "NcCaptionPaint", func_NcCaptionPaint },
     { "NcPaintRgn", func_NcPaintRgn },
     { "NextDlgItem", func_NextDlgItem },
+    { "NoForeground", func_NoForeground },
     { "NtUserProbe", func_NtUserProbe },
     { "PngIcon", func_PngIcon },
     { "PrivateExtractIcons", func_PrivateExtractIcons },
