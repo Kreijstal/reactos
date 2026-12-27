@@ -2041,6 +2041,26 @@ static inline BOOL is_mouse_message( UINT message )
              ( message >= WM_LBUTTONDOWN  && message <= WM_RBUTTONDBLCLK ) );
 }
 
+/* Returns the other thread, attached to the queue of pti, whose window a hardware
+ * message is for. NULL if it is for pti, or for no window of this queue. */
+static PTHREADINFO
+IntGetOtherMessageOwner(PTHREADINFO pti, PUSER_MESSAGE Message)
+{
+   PWND pWnd;
+
+   if (pti->MessageQueue->cThreads <= 1 || !Message->Msg.hwnd)
+      return NULL;
+
+   pWnd = ValidateHwndNoErr(Message->Msg.hwnd);
+   if (!pWnd ||
+       pWnd->head.pti == pti ||
+       pWnd->head.pti->MessageQueue != pti->MessageQueue)
+   {
+      return NULL;
+   }
+   return pWnd->head.pti;
+}
+
 BOOL APIENTRY
 co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
                          IN BOOL Remove,
@@ -2083,7 +2103,8 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
    if (MessageQueue->ptiSysLock != pti)
    {
-      ERR("Thread Q is locked to ptiSysLock 0x%p pti 0x%p\n",MessageQueue->ptiSysLock,pti);
+      TRACE("Thread Q is locked to ptiSysLock 0x%p pti 0x%p\n",MessageQueue->ptiSysLock,pti);
+      MessageQueue->QF_flags |= QF_SYSLOCKREFUSED;
       return FALSE;
    }
 
@@ -2111,6 +2132,16 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
          ListHead = ListHead->Flink;
          continue;
       }
+
+      /* The threads that share the queue only get the keys of their own windows.
+       * The other thread was woken when the message was posted. */
+      if (!is_mouse_message(CurrentMessage->Msg.message) &&
+          IntGetOtherMessageOwner(pti, CurrentMessage) != NULL)
+      {
+         ListHead = ListHead->Flink;
+         continue;
+      }
+
 /*
  MSDN:
  1: any window that belongs to the current thread, and any messages on the current thread's message queue whose hwnd value is NULL.
@@ -2210,6 +2241,23 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
    MessageQueue->ptiSysLock = NULL;
    pti->pcti->CTI_flags &= ~CTI_THREADSYSLOCK;
+
+   if (MessageQueue->QF_flags & QF_SYSLOCKREFUSED)
+   {
+      /* Let the threads that came in the meantime look again */
+      MessageQueue->QF_flags &= ~QF_SYSLOCKREFUSED;
+      for (ListHead = MessageQueue->HardwareMessagesListHead.Flink;
+           ListHead != &MessageQueue->HardwareMessagesListHead;
+           ListHead = ListHead->Flink)
+      {
+         PTHREADINFO ptiOwner;
+
+         CurrentMessage = CONTAINING_RECORD(ListHead, USER_MESSAGE, ListEntry);
+         ptiOwner = IntGetOtherMessageOwner(pti, CurrentMessage);
+         if (ptiOwner)
+            KeSetEvent(ptiOwner->pEventQueueServer, IO_NO_INCREMENT, FALSE);
+      }
+   }
    return Ret;
 }
 

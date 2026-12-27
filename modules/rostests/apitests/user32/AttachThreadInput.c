@@ -646,6 +646,22 @@ void Test_SendInput()
         COMPARE_CACHE_(&data[0].cache, Thread0_chain);
         COMPARE_CACHE_(&data[1].cache, empty_chain);
 
+        /* Thread 1 does not get the keys of thread 0 when it looks for messages first */
+        EMPTY_CACHE_(&data[0].cache);
+        EMPTY_CACHE_(&data[1].cache);
+
+        keybd_event(VK_SHIFT, 0,0,0);
+        keybd_event(VK_SHIFT, 0,KEYEVENTF_KEYUP,0);
+        SendMessageTimeout(data[1].hWnd, WM_APP, 0, 0, SMTO_NORMAL, 1000, NULL);
+        PostThreadMessage(data[1].tid, WM_APP, 0, 0);
+        Sleep(100);
+        ok(HIWORD(GetQueueStatus(QS_KEY)) == QS_KEY, "The keys are gone\n");
+        FlushMessages();
+
+        COMPARE_CACHE_(&data[0].cache, Thread0_chain);
+        COMPARE_CACHE_(&data[1].cache, empty_chain);
+        ok(HIWORD(GetQueueStatus(QS_KEY)) == 0, "There are still keys\n");
+
         ret = AttachThreadInput( data[0].tid, data[1].tid , FALSE);
         ok(ret==1, "expected AttachThreadInput to succeed\n");
     }
