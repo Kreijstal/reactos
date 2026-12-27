@@ -102,7 +102,8 @@ typedef struct _NTFS_LOG_WRITER
     ULONG TailSlot;             /* the tail-copy page written next (0, 1) */
     BOOLEAN RestartQueued;
     ULONG RestartOffset;
-    BOOLEAN RestartDirty;       /* the restart area on disk is dirty */
+    BOOLEAN RestartDirty;       /* the last restart page queued is dirty */
+    BOOLEAN DiskDirty;          /* and so is the one on disk */
     PNTFS_ATTR_CONTEXT Data;
     LFS_WRITE_CONTEXT Codec;
     PUCHAR Restart;             /* one page: the queued restart */
@@ -366,9 +367,6 @@ NtfsLogForceLocked(PNTFS_LOG_WRITER Writer)
         if (NT_SUCCESS(Status))
             Writer->Unflushed = FALSE;
     }
-    /* Every record queued is on disk. */
-    if (NT_SUCCESS(Status))
-        Writer->DurableLsn = Writer->QueuedLsn;
     if (NT_SUCCESS(Status) && Writer->RestartQueued)
     {
         Status = NtfsLogRange(Writer, Writer->RestartOffset, Writer->Codec.PageSize,
@@ -376,8 +374,16 @@ NtfsLogForceLocked(PNTFS_LOG_WRITER Writer)
         if (NT_SUCCESS(Status))
             Status = Writer->Flush(Writer->Vcb, 0, MAXULONG);
         if (NT_SUCCESS(Status))
+        {
             Writer->RestartQueued = FALSE;
+            Writer->DiskDirty = Writer->RestartDirty;
+        }
     }
+    /* Every record queued is on disk. That only counts once the restart area
+     * says that the log is in use: recovery ignores the records of a clean
+     * one, so the first change of a session must not overtake it. */
+    if (NT_SUCCESS(Status) && Writer->DiskDirty)
+        Writer->DurableLsn = Writer->QueuedLsn;
     return Status;
 }
 
@@ -1149,6 +1155,7 @@ NtfsLfsEnableWriter(PVOID Context)
          * of an earlier session hold no transaction of this one. */
         Writer->Session++;
         Writer->RestartDirty = FALSE;
+        Writer->DiskDirty = FALSE;
         Writer->QueueCount = 0;
         Writer->Unflushed = FALSE;
         Writer->QueuedLsn = Writer->DurableLsn = Writer->Codec.LastLsn;
