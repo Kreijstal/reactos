@@ -178,6 +178,11 @@ void compare_cache(MSG_CACHE* cache, const char* file, int line, MSG_ENTRY *msg_
 
 void record_message(MSG_CACHE* cache, int iwnd, UINT message, MSG_TYPE type, int param1,int param2)
 {
+    /* Windows broadcasts this one whenever a device is installed or removed,
+     * so it can arrive in the middle of any test */
+    if(message == WM_DEVICECHANGE)
+        return;
+
     if(cache->count >= 100)
     {
         return;
