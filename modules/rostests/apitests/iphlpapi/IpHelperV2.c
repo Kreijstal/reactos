@@ -223,11 +223,114 @@ TestRoutes(VOID)
     ok_long(DeleteIpForwardEntry2(&Row), ERROR_NOT_FOUND);
 }
 
+static
+VOID
+TestTables(VOID)
+{
+    PMIB_IPFORWARD_TABLE2 Routes = (PVOID)(ULONG_PTR)0xdeadbeef;
+    PMIB_UNICASTIPADDRESS_TABLE Addresses = (PVOID)(ULONG_PTR)0xdeadbeef;
+    PMIB_IPNET_TABLE2 Neighbors = (PVOID)(ULONG_PTR)0xdeadbeef;
+    MIB_UNICASTIPADDRESS_ROW Row;
+    MIB_IPFORWARD_ROW2 Route;
+    MIB_IPFORWARDROW Gateway;
+    BOOL Loopback = FALSE, Found = FALSE;
+    BYTE Mac[8];
+    ULONG i, Length = sizeof(Mac);
+    NET_LUID Luid;
+    DWORD Error;
+
+    ok_long(GetIpForwardTable2(AF_INET, NULL), ERROR_INVALID_PARAMETER);
+    ok_long(GetIpNetTable2(AF_INET, NULL), ERROR_INVALID_PARAMETER);
+    ok_long(GetUnicastIpAddressTable(AF_INET, NULL), ERROR_INVALID_PARAMETER);
+    ok_long(GetUnicastIpAddressEntry(NULL), ERROR_INVALID_PARAMETER);
+
+    /* The addresses */
+    Error = GetUnicastIpAddressTable(AF_INET, &Addresses);
+    ok_long(Error, NO_ERROR);
+    ok(Error != NO_ERROR || Addresses != (PVOID)(ULONG_PTR)0xdeadbeef, "The table was not returned\n");
+    if (Error != NO_ERROR || Addresses == (PVOID)(ULONG_PTR)0xdeadbeef)
+        return;
+    for (i = 0; i < Addresses->NumEntries; i++)
+    {
+        Row = Addresses->Table[i];
+        ok_int(Row.Address.si_family, AF_INET);
+        ok(Row.Address.Ipv4.sin_addr.S_un.S_addr != 0, "Entry %lu has no address\n", i);
+        ok(Row.OnLinkPrefixLength > 0 && Row.OnLinkPrefixLength <= 32, "Prefix length %u\n", Row.OnLinkPrefixLength);
+        ok_long(ConvertInterfaceIndexToLuid(Row.InterfaceIndex, &Luid), NO_ERROR);
+        ok(Luid.Value == Row.InterfaceLuid.Value, "LUID %I64x, expected %I64x\n", Row.InterfaceLuid.Value, Luid.Value);
+        if (Row.Address.Ipv4.sin_addr.S_un.S_addr == htonl(INADDR_LOOPBACK))
+        {
+            Loopback = TRUE;
+            ok_int(Row.OnLinkPrefixLength, 8);
+        }
+
+        /* The same entry alone */
+        RtlZeroMemory(&Row, sizeof(Row));
+        Row.Address = Addresses->Table[i].Address;
+        Row.InterfaceLuid = Addresses->Table[i].InterfaceLuid;
+        ok_long(GetUnicastIpAddressEntry(&Row), NO_ERROR);
+        ok(!memcmp(&Row, &Addresses->Table[i], sizeof(Row)), "Entry %lu differs\n", i);
+    }
+    ok(Loopback, "No loopback address\n");
+    FreeMibTable(Addresses);
+
+    /* The routes */
+    Error = GetIpForwardTable2(AF_INET, &Routes);
+    ok_long(Error, NO_ERROR);
+    if (GetBestRoute(inet_addr("8.8.8.8"), 0, &Gateway) != NO_ERROR || !Gateway.dwForwardNextHop)
+    {
+        skip("No gateway\n");
+        FreeMibTable(Routes);
+        return;
+    }
+    for (i = 0; Error == NO_ERROR && i < Routes->NumEntries; i++)
+    {
+        Route = Routes->Table[i];
+        ok_long(GetIpForwardEntry2(&Route), NO_ERROR);
+        ok(!memcmp(&Route, &Routes->Table[i], FIELD_OFFSET(MIB_IPFORWARD_ROW2, Age)), "Route %lu differs\n", i);
+        if (!Route.DestinationPrefix.PrefixLength &&
+            Route.NextHop.Ipv4.sin_addr.S_un.S_addr == Gateway.dwForwardNextHop)
+        {
+            Found = TRUE;
+            ok_long(Route.InterfaceIndex, Gateway.dwForwardIfIndex);
+        }
+    }
+    ok(Found, "The default route is missing\n");
+    FreeMibTable(Routes);
+
+    /* The neighbors: the gateway is one after its address was asked for */
+    Error = SendARP(Gateway.dwForwardNextHop, 0, (PVOID)Mac, &Length);
+    if (Error != NO_ERROR)
+    {
+        skip("The gateway does not answer: %lu\n", Error);
+        return;
+    }
+    Found = FALSE;
+    Error = GetIpNetTable2(AF_UNSPEC, &Neighbors);
+    ok_long(Error, NO_ERROR);
+    for (i = 0; Error == NO_ERROR && i < Neighbors->NumEntries; i++)
+    {
+        if (Neighbors->Table[i].Address.si_family != AF_INET ||
+            Neighbors->Table[i].Address.Ipv4.sin_addr.S_un.S_addr != Gateway.dwForwardNextHop)
+        {
+            continue;
+        }
+        Found = TRUE;
+        ok_long(Neighbors->Table[i].InterfaceIndex, Gateway.dwForwardIfIndex);
+        ok_long(Neighbors->Table[i].PhysicalAddressLength, Length);
+        ok(!memcmp(Neighbors->Table[i].PhysicalAddress, Mac, Length), "Wrong address of the gateway\n");
+        ok(Neighbors->Table[i].State != NlnsUnreachable, "The gateway is unreachable\n");
+    }
+    ok(Found, "The gateway is missing\n");
+    FreeMibTable(Neighbors);
+}
+
 START_TEST(IpHelperV2)
 {
     TestIpInterfaceEntry();
     TestGetAdapterIndex();
     TestRoutes();
+    TestTables();
 }
 
 #else
