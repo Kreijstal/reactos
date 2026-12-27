@@ -1016,9 +1016,13 @@ ExRemoveHandleTable(IN PHANDLE_TABLE HandleTable)
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&HandleTableListLock);
 
-    /* Remove the table and reset the list */
-    RemoveEntryList(&HandleTable->HandleTableList);
-    InitializeListHead(&HandleTable->HandleTableList);
+    /* Remove the table and reset the list. Tables that do not contain objects
+     * are taken out when they are created, and get here again at their end. */
+    if (!IsListEmpty(&HandleTable->HandleTableList))
+    {
+        RemoveEntryList(&HandleTable->HandleTableList);
+        InitializeListHead(&HandleTable->HandleTableList);
+    }
 
     /* Release the lock */
     ExReleasePushLockExclusive(&HandleTableListLock);
