@@ -599,6 +599,68 @@ DWORD getInterfaceStatusByIndex(DWORD index, PDWORD status)
     return STATUS_SUCCESS;
 }
 
+BOOL getAdapterDescription(const char *name, WCHAR *Description, DWORD Size)
+{
+    WCHAR KeyName[MAX_PATH], InstanceId[200]; /* MAX_DEVICE_ID_LEN */
+    DWORD Type, Length;
+    HKEY Key;
+    LONG Error;
+
+    _snwprintf( KeyName, ARRAYSIZE(KeyName),
+                L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\%S\\Connection",
+                name );
+    KeyName[ARRAYSIZE(KeyName) - 1] = UNICODE_NULL;
+    if( RegOpenKeyExW( HKEY_LOCAL_MACHINE, KeyName, 0, KEY_QUERY_VALUE, &Key ) != ERROR_SUCCESS )
+        return FALSE;
+    Length = sizeof(InstanceId) - sizeof(WCHAR);
+    Error = RegQueryValueExW( Key, L"PnpInstanceID", NULL, &Type, (LPBYTE)InstanceId, &Length );
+    RegCloseKey( Key );
+    if( Error != ERROR_SUCCESS || Type != REG_SZ )
+        return FALSE;
+    InstanceId[Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    _snwprintf( KeyName, ARRAYSIZE(KeyName), L"SYSTEM\\CurrentControlSet\\Enum\\%s", InstanceId );
+    KeyName[ARRAYSIZE(KeyName) - 1] = UNICODE_NULL;
+    if( RegOpenKeyExW( HKEY_LOCAL_MACHINE, KeyName, 0, KEY_QUERY_VALUE, &Key ) != ERROR_SUCCESS )
+        return FALSE;
+    Length = (Size - 1) * sizeof(WCHAR);
+    Error = RegQueryValueExW( Key, L"DeviceDesc", NULL, &Type, (LPBYTE)Description, &Length );
+    RegCloseKey( Key );
+    if( Error != ERROR_SUCCESS || Type != REG_SZ )
+        return FALSE;
+    Description[Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    return Description[0] != UNICODE_NULL;
+}
+
+VOID fillInterfaceEntry(const IFInfo *info, PMIB_IFROW entry)
+{
+    static const WCHAR Prefix[] = L"\\DEVICE\\TCPIP_";
+    const IFEntry *ent = &info->if_info.ent;
+    CHAR Name[MAX_ADAPTER_DESCRIPTION_LENGTH + 1];
+    WCHAR Description[MAXLEN_IFDESCR];
+    DWORD Length;
+
+    /* All the members from dwIndex on are those of the IFEntry */
+    memcpy( &entry->wszName[MAX_INTERFACE_NAME_LEN],
+            &info->if_info,
+            sizeof(info->if_info) );
+
+    /* What tcpip calls the description is the GUID of the adapter */
+    Length = min( ent->if_descrlen, sizeof(Name) - 1 );
+    memcpy( Name, ent->if_descr, Length );
+    Name[Length] = ANSI_NULL;
+    _snwprintf( entry->wszName, MAX_INTERFACE_NAME_LEN, L"%s%S", Prefix, Name );
+
+    if( ent->if_type != MIB_IF_TYPE_LOOPBACK &&
+        getAdapterDescription( Name, Description, ARRAYSIZE(Description) ) )
+    {
+        Length = WideCharToMultiByte( CP_ACP, 0, Description, -1,
+                                      (LPSTR)entry->bDescr, sizeof(entry->bDescr), NULL, NULL );
+        entry->dwDescrLen = Length ? Length - 1 : 0;
+    }
+}
+
 DWORD getInterfaceEntryByName(const char *name, PMIB_IFROW entry)
 {
     HANDLE tcpFile;
@@ -611,9 +673,7 @@ DWORD getInterfaceEntryByName(const char *name, PMIB_IFROW entry)
         status = getInterfaceInfoByName( tcpFile, (char *)name, &info );
 
         if( NT_SUCCESS(status) ) {
-            memcpy( &entry->wszName[MAX_INTERFACE_NAME_LEN],
-                    &info.if_info,
-                    sizeof(info.if_info) );
+            fillInterfaceEntry( &info, entry );
         }
 
         TRACE("entry->bDescr = %s\n", entry->bDescr);
@@ -636,9 +696,7 @@ DWORD getInterfaceEntryByIndex(DWORD index, PMIB_IFROW entry)
         status = getInterfaceInfoByIndex( tcpFile, index, &info );
 
         if( NT_SUCCESS(status) ) {
-            memcpy( &entry->wszName[MAX_INTERFACE_NAME_LEN],
-                    &info.if_info,
-                    sizeof(info.if_info) );
+            fillInterfaceEntry( &info, entry );
         }
 
         closeTcpFile( tcpFile );

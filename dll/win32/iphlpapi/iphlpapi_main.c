@@ -153,10 +153,33 @@ luidFromInterface(DWORD Index, DWORD Type, const BYTE *Name, ULONG NameLength, P
     RegCloseKey(ClassKey);
 }
 
+/* The name of an interface in tcpip, which is the GUID of an adapter.
+ * wszName is the name of the device: \DEVICE\TCPIP_{GUID} */
+static ULONG
+tcpipNameFromRow(const MIB_IFROW *Row, CHAR Name[MAX_ADAPTER_NAME_LENGTH])
+{
+    static const WCHAR Prefix[] = L"\\DEVICE\\TCPIP_";
+    PCWSTR DeviceName = Row->wszName;
+    int Length;
+
+    if (!_wcsnicmp(DeviceName, Prefix, ARRAYSIZE(Prefix) - 1))
+        DeviceName += ARRAYSIZE(Prefix) - 1;
+    Length = WideCharToMultiByte(CP_ACP, 0, DeviceName, -1, Name, MAX_ADAPTER_NAME_LENGTH, NULL, NULL);
+    if (Length <= 0)
+    {
+        Name[0] = ANSI_NULL;
+        return 0;
+    }
+    return Length - 1;
+}
+
 static VOID
 luidFromMibIfRow(const MIB_IFROW *Row, PNET_LUID InterfaceLuid)
 {
-    luidFromInterface(Row->dwIndex, Row->dwType, Row->bDescr, Row->dwDescrLen, InterfaceLuid);
+    CHAR Name[MAX_ADAPTER_NAME_LENGTH];
+    ULONG Length = tcpipNameFromRow(Row, Name);
+
+    luidFromInterface(Row->dwIndex, Row->dwType, (const BYTE *)Name, Length, InterfaceLuid);
 }
 
 static DWORD
@@ -215,18 +238,19 @@ interfaceNameFromRow(const MIB_IFROW *Row, PWSTR InterfaceName, SIZE_T Length)
     WCHAR converted[IF_MAX_STRING_SIZE + 1];
     SIZE_T required;
     int convertedLength;
+    CHAR tcpipName[MAX_ADAPTER_NAME_LENGTH];
+    ULONG nameLength;
 
     if (!InterfaceName || !Length || Length > IF_MAX_STRING_SIZE + 1)
         return ERROR_INVALID_PARAMETER;
 
-    if (Row->dwDescrLen)
+    nameLength = tcpipNameFromRow(Row, tcpipName);
+    if (nameLength)
     {
-        DWORD descrLen = min(Row->dwDescrLen, IF_MAX_STRING_SIZE);
-
         convertedLength = MultiByteToWideChar(CP_ACP,
                                               0,
-                                              (PCSTR)Row->bDescr,
-                                              descrLen,
+                                              tcpipName,
+                                              nameLength,
                                               converted,
                                               IF_MAX_STRING_SIZE);
         if (convertedLength > 0)
@@ -317,11 +341,7 @@ DWORD WINAPI ConvertInterfaceLuidToNameW(const NET_LUID *InterfaceLuid,
     if (ret != NO_ERROR)
         return ret;
 
-    ZeroMemory(&row, sizeof(row));
-    row.dwIndex = ifInfo.if_info.ent.if_index;
-    row.dwType = ifInfo.if_info.ent.if_type;
-    row.dwDescrLen = min(ifInfo.if_info.ent.if_descrlen, MAX_INTERFACE_DESCRIPTION);
-    CopyMemory(row.bDescr, ifInfo.if_info.ent.if_descr, row.dwDescrLen);
+    fillInterfaceEntry(&ifInfo, &row);
 
     return interfaceNameFromRow(&row, InterfaceName, Length);
 }
@@ -607,9 +627,11 @@ DWORD WINAPI ConvertInterfaceGuidToLuid(const GUID *InterfaceGuid,
     for (i = 0; i < table->dwNumEntries; i++)
     {
         GUID guid;
+        CHAR name[MAX_ADAPTER_NAME_LENGTH];
+        ULONG nameLength = tcpipNameFromRow(&table->table[i], name);
 
-        if (guidFromInterfaceName(table->table[i].bDescr,
-                                  table->table[i].dwDescrLen,
+        if (guidFromInterfaceName((const BYTE *)name,
+                                  nameLength,
                                   &guid) &&
             IsEqualGUID(&guid, InterfaceGuid))
         {
@@ -1382,6 +1404,7 @@ DWORD WINAPI GetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutBufLen)
             for (ndx = 0; ndx < table->numIndexes; ndx++) {
               PIP_ADAPTER_INFO ptr = &pAdapterInfo[ndx];
               DWORD addrLen = sizeof(ptr->Address), type;
+              WCHAR description[MAX_ADAPTER_DESCRIPTION_LENGTH + 1];
               const char *ifname =
                   getInterfaceNameByIndex(table->indexes[ndx]);
               if (!ifname) {
@@ -1393,6 +1416,11 @@ DWORD WINAPI GetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutBufLen)
               strncpy(ptr->AdapterName,ifname,sizeof(ptr->AdapterName));
               consumeInterfaceName(ifname);
               ptr->AdapterName[MAX_ADAPTER_NAME_LENGTH] = '\0';
+              if (getAdapterDescription(ptr->AdapterName, description, ARRAYSIZE(description)))
+              {
+                  WideCharToMultiByte(CP_ACP, 0, description, -1, ptr->Description,
+                                      sizeof(ptr->Description), NULL, NULL);
+              }
               getInterfacePhysicalByIndex(table->indexes[ndx], &addrLen,
                ptr->Address, &type);
               /* MS defines address length and type as UINT in some places and
@@ -2370,7 +2398,7 @@ DWORD WINAPI GetIpAddrTable(PMIB_IPADDRTABLE pIpAddrTable, PULONG pdwSize, BOOL 
             /* FIXME: hardcoded reasm size, not sure where to get it */
             pIpAddrTable->table[ndx].dwReasmSize = 65535;
             pIpAddrTable->table[ndx].unused1 = 0;
-            pIpAddrTable->table[ndx].wType = 0; /* aka unused2 */
+            pIpAddrTable->table[ndx].wType = MIB_IPADDR_PRIMARY; /* aka unused2 */
             pIpAddrTable->dwNumEntries++;
           }
           if (bOrder)

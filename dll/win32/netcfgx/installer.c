@@ -1046,6 +1046,8 @@ NetClassInstaller(
 
     wcscpy(UuidString, L"{");
     wcscat(UuidString, UuidRpcString);
+    /* Programs compare the names of adapters with a GUID in capital letters */
+    _wcsupr(UuidString);
     wcscat(UuidString, L"}");
 
 install:

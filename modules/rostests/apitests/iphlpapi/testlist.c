@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AdapterDescription(void);
 extern void func_AddressIndex(void);
 extern void func_ArpTool(void);
 extern void func_ConnectionName(void);
@@ -17,6 +18,7 @@ extern void func_IcmpFlood(void);
 extern void func_IpForwardEntry(void);
 extern void func_IpHelperV2(void);
 extern void func_NotifyIpInterfaceChange(void);
+extern void func_PacketCounters(void);
 extern void func_PersistentRoutes(void);
 extern void func_RenewAddress(void);
 extern void func_RouteChange(void);
@@ -29,6 +31,7 @@ extern void func_TcpQuery(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AdapterDescription",         func_AdapterDescription },
     { "AddressIndex",               func_AddressIndex },
     { "ArpTool",                    func_ArpTool },
     { "ConnectionName",             func_ConnectionName },
@@ -44,6 +47,7 @@ const struct test winetest_testlist[] =
     { "IpForwardEntry",             func_IpForwardEntry },
     { "IpHelperV2",                 func_IpHelperV2 },
     { "NotifyIpInterfaceChange",    func_NotifyIpInterfaceChange },
+    { "PacketCounters",             func_PacketCounters },
     { "PersistentRoutes",           func_PersistentRoutes },
     { "RenewAddress",               func_RenewAddress },
     { "RouteChange",                func_RouteChange },
