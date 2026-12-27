@@ -15,6 +15,7 @@ list(APPEND SOURCE
     AppContainerPath.c
     CdRomMedia.c
     CommitTwice.c
+    DebugActiveProcessStop.c
     DefaultActCtx.c
     DeviceIoControl.c
     DiskFlush.c
