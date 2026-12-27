@@ -73,11 +73,11 @@
 @ stdcall GetIpErrorString(long ptr ptr)
 @ stdcall GetIpForwardTable(ptr ptr long)
 @ stdcall -version=0x600+ GetIpForwardEntry2(ptr)
-@ stdcall -stub -version=0x600+ GetIpForwardTable2(long ptr)
+@ stdcall -version=0x600+ GetIpForwardTable2(long ptr)
 @ stdcall -version=0x600+ GetIpInterfaceEntry(ptr)
 @ stub GetIpForwardTableFromStack
 @ stdcall GetIpNetTable(ptr ptr long)
-@ stdcall -stub -version=0x600+ GetIpNetTable2(long ptr)
+@ stdcall -version=0x600+ GetIpNetTable2(long ptr)
 @ stub GetIpNetTableFromStack
 @ stdcall GetIpStatistics(ptr)
 @ stdcall GetIpStatisticsEx(ptr long)
@@ -105,8 +105,8 @@
 @ stub  GetUdpStatsFromStackEx
 @ stdcall GetUdpTable(ptr ptr long)
 @ stub GetUdpTableFromStack
-@ stdcall -stub -version=0x600+ GetUnicastIpAddressEntry(ptr)
-@ stdcall -stub -version=0x600+ GetUnicastIpAddressTable(long ptr)
+@ stdcall -version=0x600+ GetUnicastIpAddressEntry(ptr)
+@ stdcall -version=0x600+ GetUnicastIpAddressTable(long ptr)
 @ stdcall GetUniDirectionalAdapterInfo(ptr ptr)
 @ stdcall Icmp6CreateFile()
 @ stdcall Icmp6ParseReplies(ptr long)

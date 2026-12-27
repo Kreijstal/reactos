@@ -940,6 +940,7 @@ GetAdaptersAddresses(
                         UnicastAddress->DadState = IpDadStatePreferred;
                         UnicastAddress->ValidLifetime = 0xFFFFFFFF;
                         UnicastAddress->PreferredLifetime = 0xFFFFFFFF;
+                        UnicastAddress->OnLinkPrefixLength = prefixLengthFromMask(AddrEntries[j].iae_mask);
 
                         /* Set the address */
                         //FIXME: ipv4 only (again...)

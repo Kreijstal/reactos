@@ -4295,7 +4295,7 @@ DWORD WINAPI GetBestInterfaceEx(struct sockaddr *pDestAddr, PDWORD pdwBestIfInde
     return GetBestInterface(((struct sockaddr_in *)pDestAddr)->sin_addr.S_un.S_addr, pdwBestIfIndex);
 }
 
-static UINT8
+UINT8
 prefixLengthFromMask(DWORD Mask)
 {
     UINT8 Length = 0;
@@ -4651,6 +4651,241 @@ static VOID FillIfRow2(const MIB_IFROW *Row, MIB_IF_ROW2 *Row2, MIB_IF_TABLE_LEV
         Row2->OutErrors = Row->dwOutErrors;
         Row2->OutQLen = Row->dwOutQLen;
     }
+}
+
+/* TRUE if a table of this address family can be asked for. The TCP/IP driver has
+ * no IPv6: those tables are empty */
+static BOOL
+isIpFamily(ADDRESS_FAMILY Family)
+{
+    return Family == AF_UNSPEC || Family == AF_INET || Family == AF_INET6;
+}
+
+/******************************************************************
+ *    GetIpForwardTable2 (IPHLPAPI.@)
+ */
+DWORD WINAPI GetIpForwardTable2(ADDRESS_FAMILY Family, MIB_IPFORWARD_TABLE2 **Table)
+{
+    PMIB_IPFORWARDTABLE Routes = NULL;
+    PMIB_IPFORWARD_TABLE2 Result;
+    DWORD Count = 0, i, ret;
+
+    TRACE("Family %u, Table %p\n", Family, Table);
+
+    if (!Table || !isIpFamily(Family))
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+
+    if (Family != AF_INET6)
+    {
+        ret = AllocateAndGetIpForwardTableFromStack(&Routes, FALSE, GetProcessHeap(), 0);
+        if (ret != NO_ERROR)
+            return ret;
+        Count = Routes->dwNumEntries;
+    }
+
+    Result = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_IPFORWARD_TABLE2, Table) + max(Count, 1) * sizeof(Result->Table[0]));
+    if (Result)
+    {
+        for (i = 0; i < Count; i++)
+            forwardRow2FromRow(&Routes->table[i], &Result->Table[i]);
+        Result->NumEntries = Count;
+    }
+
+    if (Routes)
+        HeapFree(GetProcessHeap(), 0, Routes);
+    *Table = Result;
+    return Result ? NO_ERROR : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+/******************************************************************
+ *    GetIpNetTable2 (IPHLPAPI.@)
+ */
+DWORD WINAPI GetIpNetTable2(ADDRESS_FAMILY Family, MIB_IPNET_TABLE2 **Table)
+{
+    PMIB_IPNETTABLE Neighbors = NULL;
+    PMIB_IPNET_TABLE2 Result;
+    PMIB_IPNET_ROW2 Row;
+    DWORD Count = 0, i, ret;
+
+    TRACE("Family %u, Table %p\n", Family, Table);
+
+    if (!Table || !isIpFamily(Family))
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+
+    if (Family != AF_INET6)
+    {
+        ret = AllocateAndGetIpNetTableFromStack(&Neighbors, TRUE, GetProcessHeap(), 0);
+        if (ret != NO_ERROR && ret != ERROR_NO_DATA)
+            return ret;
+        if (ret == NO_ERROR)
+            Count = Neighbors->dwNumEntries;
+    }
+
+    Result = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_IPNET_TABLE2, Table) + max(Count, 1) * sizeof(Result->Table[0]));
+    if (Result)
+    {
+        for (i = 0; i < Count; i++)
+        {
+            Row = &Result->Table[i];
+            Row->Address.Ipv4.sin_family = AF_INET;
+            Row->Address.Ipv4.sin_addr.S_un.S_addr = Neighbors->table[i].dwAddr;
+            Row->InterfaceIndex = Neighbors->table[i].dwIndex;
+            ConvertInterfaceIndexToLuid(Row->InterfaceIndex, &Row->InterfaceLuid);
+            Row->PhysicalAddressLength = min(Neighbors->table[i].dwPhysAddrLen, MAXLEN_PHYSADDR);
+            memcpy(Row->PhysicalAddress, Neighbors->table[i].bPhysAddr, Row->PhysicalAddressLength);
+            switch (Neighbors->table[i].dwType)
+            {
+                case MIB_IPNET_TYPE_STATIC:
+                    Row->State = NlnsPermanent;
+                    break;
+                case MIB_IPNET_TYPE_DYNAMIC:
+                    Row->State = NlnsReachable;
+                    break;
+                case MIB_IPNET_TYPE_INVALID:
+                    Row->State = NlnsUnreachable;
+                    Row->IsUnreachable = TRUE;
+                    break;
+                default:
+                    Row->State = NlnsIncomplete;
+                    break;
+            }
+        }
+        Result->NumEntries = Count;
+    }
+
+    if (Neighbors)
+        HeapFree(GetProcessHeap(), 0, Neighbors);
+    *Table = Result;
+    return Result ? NO_ERROR : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+static DWORD
+getAddressTable(PMIB_IPADDRTABLE *Table)
+{
+    ULONG Size = 0;
+    DWORD ret;
+
+    *Table = NULL;
+    while ((ret = GetIpAddrTable(*Table, &Size, FALSE)) == ERROR_INSUFFICIENT_BUFFER)
+    {
+        if (*Table)
+            HeapFree(GetProcessHeap(), 0, *Table);
+        *Table = HeapAlloc(GetProcessHeap(), 0, Size);
+        if (!*Table)
+            return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (ret != NO_ERROR && *Table)
+    {
+        HeapFree(GetProcessHeap(), 0, *Table);
+        *Table = NULL;
+    }
+    return ret;
+}
+
+/* The same values as in the IP_ADAPTER_UNICAST_ADDRESS of GetAdaptersAddresses */
+static VOID
+unicastRowFromAddress(const MIB_IPADDRROW *Address, PMIB_UNICASTIPADDRESS_ROW Row)
+{
+    SYSTEM_TIMEOFDAY_INFORMATION TimeOfDay;
+
+    ZeroMemory(Row, sizeof(*Row));
+    Row->Address.Ipv4.sin_family = AF_INET;
+    Row->Address.Ipv4.sin_addr.S_un.S_addr = Address->dwAddr;
+    Row->InterfaceIndex = Address->dwIndex;
+    ConvertInterfaceIndexToLuid(Row->InterfaceIndex, &Row->InterfaceLuid);
+    Row->PrefixOrigin = IpPrefixOriginOther;
+    Row->SuffixOrigin = IpSuffixOriginOther;
+    Row->ValidLifetime = 0xFFFFFFFF;
+    Row->PreferredLifetime = 0xFFFFFFFF;
+    Row->OnLinkPrefixLength = prefixLengthFromMask(Address->dwMask);
+    Row->DadState = IpDadStatePreferred;
+
+    /* The driver does not remember when it got the address */
+    if (NT_SUCCESS(NtQuerySystemInformation(SystemTimeOfDayInformation, &TimeOfDay, sizeof(TimeOfDay), NULL)))
+        Row->CreationTimeStamp = TimeOfDay.BootTime;
+}
+
+/******************************************************************
+ *    GetUnicastIpAddressTable (IPHLPAPI.@)
+ */
+DWORD WINAPI GetUnicastIpAddressTable(ADDRESS_FAMILY Family, MIB_UNICASTIPADDRESS_TABLE **Table)
+{
+    PMIB_UNICASTIPADDRESS_TABLE Result;
+    PMIB_IPADDRTABLE Addresses = NULL;
+    DWORD Count = 0, i, ret;
+
+    TRACE("Family %u, Table %p\n", Family, Table);
+
+    if (!Table || !isIpFamily(Family))
+        return ERROR_INVALID_PARAMETER;
+    *Table = NULL;
+
+    if (Family != AF_INET6)
+    {
+        ret = getAddressTable(&Addresses);
+        if (ret != NO_ERROR)
+            return ret;
+        Count = Addresses->dwNumEntries;
+    }
+
+    Result = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY,
+                       FIELD_OFFSET(MIB_UNICASTIPADDRESS_TABLE, Table) + max(Count, 1) * sizeof(Result->Table[0]));
+    if (Result)
+    {
+        for (i = 0; i < Count; i++)
+        {
+            /* An interface without an address has the address zero */
+            if (Addresses->table[i].dwAddr)
+                unicastRowFromAddress(&Addresses->table[i], &Result->Table[Result->NumEntries++]);
+        }
+    }
+
+    if (Addresses)
+        HeapFree(GetProcessHeap(), 0, Addresses);
+    *Table = Result;
+    return Result ? NO_ERROR : ERROR_NOT_ENOUGH_MEMORY;
+}
+
+/******************************************************************
+ *    GetUnicastIpAddressEntry (IPHLPAPI.@)
+ */
+DWORD WINAPI GetUnicastIpAddressEntry(MIB_UNICASTIPADDRESS_ROW *Row)
+{
+    PMIB_IPADDRTABLE Addresses;
+    NET_IFINDEX Index;
+    DWORD i, ret;
+
+    TRACE("Row %p\n", Row);
+
+    if (!Row || (Row->Address.si_family != AF_INET && Row->Address.si_family != AF_INET6))
+        return ERROR_INVALID_PARAMETER;
+    if (resolveInterfaceIndex(&Row->InterfaceLuid, Row->InterfaceIndex, &Index) != NO_ERROR)
+        return ERROR_FILE_NOT_FOUND;
+
+    /* Zero is the index of the loopback interface here, and no interface on Windows */
+    ret = (Row->InterfaceLuid.Value || Row->InterfaceIndex) ? ERROR_NOT_FOUND : ERROR_FILE_NOT_FOUND;
+    if (Row->Address.si_family == AF_INET6)
+        return ret;
+
+    i = getAddressTable(&Addresses);
+    if (i != NO_ERROR)
+        return i;
+    for (i = 0; i < Addresses->dwNumEntries; i++)
+    {
+        if (Addresses->table[i].dwAddr && Addresses->table[i].dwIndex == Index &&
+            Addresses->table[i].dwAddr == Row->Address.Ipv4.sin_addr.S_un.S_addr)
+        {
+            unicastRowFromAddress(&Addresses->table[i], Row);
+            ret = NO_ERROR;
+            break;
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, Addresses);
+    return ret;
 }
 
 /******************************************************************

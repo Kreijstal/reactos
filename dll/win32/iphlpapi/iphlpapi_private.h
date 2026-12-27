@@ -29,6 +29,7 @@
 #include <winnls.h>
 #include <ws2tcpip.h>
 #define NTOS_MODE_USER
+#include <ndk/exfuncs.h>
 #include <ndk/iofuncs.h>
 #include <ndk/obfuncs.h>
 #include <ndk/rtlfuncs.h>
@@ -136,6 +137,8 @@ typedef struct _IFInfo {
 /* Fills an MIB_IFROW: wszName is the name of the device (\DEVICE\TCPIP_{GUID}),
  * bDescr the description of the adapter */
 VOID fillInterfaceEntry(const IFInfo *info, PMIB_IFROW entry);
+
+UINT8 prefixLengthFromMask(DWORD Mask);
 
 typedef struct _IP_SET_DATA {
     ULONG NteContext;

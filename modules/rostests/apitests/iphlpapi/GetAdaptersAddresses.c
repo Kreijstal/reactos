@@ -43,6 +43,13 @@ START_TEST(GetAdaptersAddresses)
            Luid.Value == Adapter->Luid.Value,
            "Adapter %s: LUID %I64x, expected %I64x\n", Adapter->AdapterName, Adapter->Luid.Value, Luid.Value);
 
+        if (Adapter->FirstUnicastAddress && Adapter->FirstUnicastAddress->Address.lpSockaddr->sa_family == AF_INET)
+        {
+            ok(Adapter->FirstUnicastAddress->OnLinkPrefixLength > 0 &&
+               Adapter->FirstUnicastAddress->OnLinkPrefixLength <= 32,
+               "Adapter %s: prefix length %u\n", Adapter->AdapterName, Adapter->FirstUnicastAddress->OnLinkPrefixLength);
+        }
+
         /* And back */
         Index = 0;
         ok(ConvertInterfaceLuidToIndex(&Adapter->Luid, &Index) == NO_ERROR && Index == Adapter->IfIndex,
