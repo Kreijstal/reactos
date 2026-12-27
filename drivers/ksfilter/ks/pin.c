@@ -150,6 +150,7 @@ KSPROPERTY_SET PinPropertySet[] =
 const GUID KSPROPSETID_Connection              = {0x1D58C920L, 0xAC9B, 0x11CF, {0xA5, 0xD6, 0x28, 0xDB, 0x04, 0xC1, 0x00, 0x00}};
 const GUID KSPROPSETID_Stream                  = {0x65aaba60L, 0x98ae, 0x11cf, {0xa1, 0x0d, 0x00, 0x20, 0xaf, 0xd1, 0x56, 0xe4}};
 const GUID KSPROPSETID_Clock                   = {0xDF12A4C0L, 0xAC17, 0x11CF, {0xA5, 0xD6, 0x28, 0xDB, 0x04, 0xC1, 0x00, 0x00}};
+const GUID KSEVENTSETID_Clock                    = {STATIC_KSEVENTSETID_Clock};
 
 NTSTATUS
 NTAPI
@@ -372,6 +373,14 @@ IKsPin_PinStatePropertyHandler(
             /* just set new state */
             This->Pin.DeviceState = *NewState;
             This->Pin.ClientState = *NewState;
+        }
+
+        /* The clock of the pin runs while the pin does */
+        if (NT_SUCCESS(Status) && This->DefaultClock)
+        {
+            if (KsGetDefaultClockState(This->DefaultClock) == KSSTATE_STOP)
+                KsSetDefaultClockTime(This->DefaultClock, 0);
+            KsSetDefaultClockState(This->DefaultClock, *NewState);
         }
 
         /* A stopped pin keeps no frames. Clients wait for them to come back */
@@ -812,7 +821,7 @@ IKsReferenceClock_fnGetTime(
     IKsPinImpl * This = (IKsPinImpl*)CONTAINING_RECORD(iface, IKsPinImpl, lpVtblReferenceClock);
 
 
-    DPRINT1("IKsReferenceClock_fnGetTime\n");
+    DPRINT("IKsReferenceClock_fnGetTime\n");
 
     if (!This->ClockFileObject || !This->ClockTable.GetTime)
     {
@@ -835,7 +844,7 @@ IKsReferenceClock_fnGetPhysicalTime(
 
     IKsPinImpl * This = (IKsPinImpl*)CONTAINING_RECORD(iface, IKsPinImpl, lpVtblReferenceClock);
 
-    DPRINT1("IKsReferenceClock_fnGetPhysicalTime\n");
+    DPRINT("IKsReferenceClock_fnGetPhysicalTime\n");
 
 
     if (!This->ClockFileObject || !This->ClockTable.GetPhysicalTime)
@@ -861,7 +870,7 @@ IKsReferenceClock_fnGetCorrelatedTime(
 
     IKsPinImpl * This = (IKsPinImpl*)CONTAINING_RECORD(iface, IKsPinImpl, lpVtblReferenceClock);
 
-    DPRINT1("IKsReferenceClock_fnGetCorrelatedTime\n");
+    DPRINT("IKsReferenceClock_fnGetCorrelatedTime\n");
 
     if (!This->ClockFileObject || !This->ClockTable.GetCorrelatedTime)
     {
@@ -886,7 +895,7 @@ IKsReferenceClock_fnGetCorrelatedPhysicalTime(
 
     IKsPinImpl * This = (IKsPinImpl*)CONTAINING_RECORD(iface, IKsPinImpl, lpVtblReferenceClock);
 
-    DPRINT1("IKsReferenceClock_fnGetCorrelatedPhysicalTime\n");
+    DPRINT("IKsReferenceClock_fnGetCorrelatedPhysicalTime\n");
 
     if (!This->ClockFileObject || !This->ClockTable.GetCorrelatedPhysicalTime)
     {
@@ -911,13 +920,13 @@ IKsReferenceClock_fnGetResolution(
 
     IKsPinImpl * This = (IKsPinImpl*)CONTAINING_RECORD(iface, IKsPinImpl, lpVtblReferenceClock);
 
-    DPRINT1("IKsReferenceClock_fnGetResolution\n");
+    DPRINT("IKsReferenceClock_fnGetResolution\n");
 
     if (!This->ClockFileObject)
     {
         Resolution->Error = 0;
         Resolution->Granularity = 1;
-        DPRINT1("IKsReferenceClock_fnGetResolution Using HACK\n");
+        DPRINT("IKsReferenceClock_fnGetResolution Using HACK\n");
         return STATUS_SUCCESS;
     }
 
@@ -945,12 +954,12 @@ IKsReferenceClock_fnGetState(
 
     IKsPinImpl * This = (IKsPinImpl*)CONTAINING_RECORD(iface, IKsPinImpl, lpVtblReferenceClock);
 
-    DPRINT1("IKsReferenceClock_fnGetState\n");
+    DPRINT("IKsReferenceClock_fnGetState\n");
 
     if (!This->ClockFileObject)
     {
         *State = This->Pin.ClientState;
-        DPRINT1("IKsReferenceClock_fnGetState Using HACK\n");
+        DPRINT("IKsReferenceClock_fnGetState Using HACK\n");
         return STATUS_SUCCESS;
     }
 
@@ -960,7 +969,7 @@ IKsReferenceClock_fnGetState(
 
 
     Property.Set = KSPROPSETID_Clock;
-    Property.Id = KSPROPERTY_CLOCK_RESOLUTION;
+    Property.Id = KSPROPERTY_CLOCK_STATE;
     Property.Flags = KSPROPERTY_TYPE_GET;
 
     return KsSynchronousIoControlDevice(This->ClockFileObject, KernelMode, IOCTL_KS_PROPERTY, &Property, sizeof(KSPROPERTY), State, sizeof(KSSTATE), &BytesReturned);
@@ -2694,6 +2703,9 @@ IKsPin_DispatchCreateClock(
             {
                 Status = KsAllocateDefaultClockEx(&This->DefaultClock, (PVOID)&This->Pin, NULL, NULL, NULL, NULL, 0);
             }
+
+            if (NT_SUCCESS(Status))
+                KsSetDefaultClockState(This->DefaultClock, This->Pin.DeviceState);
         }
 
         if (NT_SUCCESS(Status))
