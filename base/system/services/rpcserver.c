@@ -722,8 +722,13 @@ ScmCanonDriverImagePath(DWORD dwStartType,
         return NO_ERROR;
     }
 
-    /* It seems to be a DOS path, convert it */
-    if (!RtlDosPathNameToNtPathName_U(lpServiceName, &NtServiceName, NULL, NULL))
+    /* Take an NT path as it is; anything else seems to be a DOS path, convert it */
+    if (!_wcsnicmp(L"\\??\\", lpServiceName, 4))
+    {
+        if (!RtlCreateUnicodeString(&NtServiceName, lpServiceName))
+            return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    else if (!RtlDosPathNameToNtPathName_U(lpServiceName, &NtServiceName, NULL, NULL))
     {
         DPRINT("RtlDosPathNameToNtPathName_U() failed\n");
         return ERROR_INVALID_PARAMETER;
