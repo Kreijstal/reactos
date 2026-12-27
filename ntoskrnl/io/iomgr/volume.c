@@ -734,6 +734,7 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
                             (Status == STATUS_USER_APC))
                         {
                             /* Don't mount if we were interrupted */
+                            IopInterlockedDecrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
                             ObDereferenceObject(AttachedDeviceObject);
                             return Status;
                         }
@@ -743,10 +744,14 @@ IopMountVolume(IN PDEVICE_OBJECT DeviceObject,
                     KeEnterCriticalRegion();
                     ExAcquireResourceSharedLite(&IopDatabaseResource, TRUE);
 
+                    /* The volume needs no protection any more, a reference left here would keep it forever */
+                    IopInterlockedDecrementUlong(LockQueueIoDatabaseLock, (PULONG)&DeviceObject->ReferenceCount);
+
                     /* When we released the lock, make sure nobody beat us */
                     if (DeviceObject->Vpb->Flags & VPB_MOUNTED)
                     {
-                        /* Someone did, break out */
+                        /* Someone did, break out. The file system has its own reference */
+                        ObDereferenceObject(AttachedDeviceObject);
                         Status = STATUS_SUCCESS;
                         break;
                     }
