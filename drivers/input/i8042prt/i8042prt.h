@@ -77,6 +77,8 @@ typedef struct _I8042_MOUSE_EXTENSION *PI8042_MOUSE_EXTENSION;
 #define MOUSE_CONNECTED      0x20 /* Mouse received IOCTL_INTERNAL_MOUSE_CONNECT */
 #define MOUSE_STARTED        0x40 /* Mouse FDO received IRP_MN_START_DEVICE */
 #define MOUSE_INITIALIZED    0x80 /* Mouse interrupt is connected */
+#define KEYBOARD_REMOVED     0x100 /* The keyboard line was turned off with its FDO */
+#define MOUSE_REMOVED        0x200 /* The mouse line was turned off with its FDO */
 
 typedef struct _PORT_DEVICE_EXTENSION
 {
@@ -160,6 +162,7 @@ typedef struct _I8042_KEYBOARD_EXTENSION
 	ULONG LastPowerKey;
 	UNICODE_STRING PowerInterfaceName;
 	PIO_WORKITEM PowerWorkItem;
+	KEVENT PowerWorkDone; /* The work item is not queued */
 	PIRP PowerIrp;
 
 	/* Debug items */
@@ -235,6 +238,7 @@ typedef struct _I8042_HOOK_WORKITEM
 #define MOUSE_LINE_TEST    0xA9
 #define CTRL_SELF_TEST     0xAA
 #define KBD_CLK_DISABLE    0xAD
+#define MOU_CLK_DISABLE    0xA7
 #define KBD_CLK_ENABLE     0xAE
 #define CTRL_WRITE_MOUSE   0xD4
 
@@ -287,6 +291,7 @@ typedef struct _I8042_HOOK_WORKITEM
  * --------------------------------------------------*/
 
 #define MOU_ENAB           0xF4
+#define MOU_DISAB          0xF5
 #define MOU_CMD_RESET      0xFF
 
 /*-----------------------------------------------------

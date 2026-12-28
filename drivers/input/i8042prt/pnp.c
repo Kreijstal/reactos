@@ -413,6 +413,7 @@ cleanup:
         if (PortDeviceExtension->MouseInterrupt.Object)
         {
             IoDisconnectInterrupt(PortDeviceExtension->MouseInterrupt.Object);
+            PortDeviceExtension->MouseInterrupt.Object = NULL;
             PortDeviceExtension->HighestDIRQLInterrupt = PortDeviceExtension->KeyboardInterrupt.Object;
         }
     }
@@ -431,6 +432,51 @@ EnableInterrupts(
         return STATUS_UNSUCCESSFUL;
 
     return STATUS_SUCCESS;
+}
+
+/*
+ * Turns the line of the keyboard or the mouse on or off, while the other
+ * device may be in use. Nothing is left in the output buffer: the controller
+ * raises no new (edge-triggered) interrupt as long as it is full.
+ */
+static VOID
+i8042SwitchLine(
+    IN PPORT_DEVICE_EXTENSION DeviceExtension,
+    IN BOOLEAN IsKeyboard,
+    IN BOOLEAN Enable)
+{
+    UCHAR FlagsToDisable = 0, FlagsToEnable = 0;
+    UCHAR Interrupt = IsKeyboard ? CCB_KBD_INT_ENAB : CCB_MOUSE_INT_ENAB;
+    UCHAR Line = IsKeyboard ? CCB_KBD_DISAB : CCB_MOUSE_DISAB;
+    KIRQL Irql;
+
+    if (Enable)
+    {
+        FlagsToEnable = Interrupt;
+        FlagsToDisable = Line;
+    }
+    else
+    {
+        FlagsToDisable = Interrupt;
+        FlagsToEnable = Line;
+    }
+
+    Irql = KeAcquireInterruptSpinLock(DeviceExtension->HighestDIRQLInterrupt);
+
+    /* Neither device may send while the controller answers. This changes the
+     * mode as well, so give the other device its line back below. */
+    i8042Write(DeviceExtension, DeviceExtension->ControlPort, KBD_CLK_DISABLE);
+    i8042Write(DeviceExtension, DeviceExtension->ControlPort, MOU_CLK_DISABLE);
+    i8042Flush(DeviceExtension);
+    if (IsKeyboard && (DeviceExtension->Flags & MOUSE_INITIALIZED))
+        FlagsToDisable |= CCB_MOUSE_DISAB;
+    if (!IsKeyboard && (DeviceExtension->Flags & KEYBOARD_INITIALIZED))
+        FlagsToDisable |= CCB_KBD_DISAB;
+
+    if (!i8042ChangeMode(DeviceExtension, FlagsToDisable, FlagsToEnable))
+        WARN_(I8042PRT, "Cannot switch the %s line\n", IsKeyboard ? "keyboard" : "mouse");
+
+    KeReleaseInterruptSpinLock(DeviceExtension->HighestDIRQLInterrupt, Irql);
 }
 
 static NTSTATUS
@@ -501,6 +547,11 @@ StartProcedure(
         if (NT_SUCCESS(Status))
         {
             DeviceExtension->Flags |= KEYBOARD_INITIALIZED;
+            if (DeviceExtension->Flags & KEYBOARD_REMOVED)
+            {
+                i8042SwitchLine(DeviceExtension, TRUE, TRUE);
+                DeviceExtension->Flags &= ~KEYBOARD_REMOVED;
+            }
         }
         else
         {
@@ -515,13 +566,17 @@ StartProcedure(
     {
         /* Mouse is ready to be initialized */
         Status = i8042ConnectMouseInterrupt(DeviceExtension->MouseExtension);
-        if (NT_SUCCESS(Status))
-        {
-            DeviceExtension->Flags |= MOUSE_INITIALIZED;
-        }
-        else
+        if (!NT_SUCCESS(Status))
         {
             WARN_(I8042PRT, "i8042ConnectMouseInterrupt failed: %lx\n", Status);
+            return Status;
+        }
+
+        DeviceExtension->Flags |= MOUSE_INITIALIZED;
+        if (DeviceExtension->Flags & MOUSE_REMOVED)
+        {
+            i8042SwitchLine(DeviceExtension, FALSE, TRUE);
+            DeviceExtension->Flags &= ~MOUSE_REMOVED;
         }
 
         /* Start the mouse */
@@ -704,6 +759,110 @@ i8042PnpStartDevice(
     return Status;
 }
 
+/*
+ * Takes the interrupt service routine, the DPCs, the timers and the work item
+ * away from a device that is about to be deleted. The controller belongs to
+ * both devices, and the other one goes on working.
+ */
+static VOID
+i8042StopDevice(
+    IN PFDO_DEVICE_EXTENSION DeviceExtension)
+{
+    PPORT_DEVICE_EXTENSION PortDeviceExtension = DeviceExtension->PortDeviceExtension;
+    PI8042_KEYBOARD_EXTENSION KeyboardExtension = (PI8042_KEYBOARD_EXTENSION)DeviceExtension;
+    PI8042_MOUSE_EXTENSION MouseExtension = (PI8042_MOUSE_EXTENSION)DeviceExtension;
+    BOOLEAN IsKeyboard = (DeviceExtension->Type == Keyboard);
+    INTERRUPT_DATA *Interrupt, *OtherInterrupt;
+    PKINTERRUPT InterruptObject;
+    LARGE_INTEGER Interval;
+    PIRP WaitingIrp;
+    KIRQL OldIrql;
+    ULONG i;
+
+    if (IsKeyboard ? (PortDeviceExtension->KeyboardExtension != KeyboardExtension) :
+                     (DeviceExtension->Type != Mouse || PortDeviceExtension->MouseExtension != MouseExtension))
+    {
+        /* It was never connected to its class driver */
+        return;
+    }
+
+    /* The controller may still be sending a packet for us */
+    Interval.QuadPart = -10 * 10000;
+    for (i = 0; i < 50 && PortDeviceExtension->CurrentIrpDevice == DeviceExtension->Fdo; i++)
+        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+
+    Interrupt = IsKeyboard ? &PortDeviceExtension->KeyboardInterrupt : &PortDeviceExtension->MouseInterrupt;
+    OtherInterrupt = IsKeyboard ? &PortDeviceExtension->MouseInterrupt : &PortDeviceExtension->KeyboardInterrupt;
+    if (PortDeviceExtension->Flags & (IsKeyboard ? KEYBOARD_INITIALIZED : MOUSE_INITIALIZED))
+    {
+        i8042SwitchLine(PortDeviceExtension, IsKeyboard, FALSE);
+
+        /* Both interrupts have the same lock and synchronization level */
+        InterruptObject = Interrupt->Object;
+        if (OtherInterrupt->Object != NULL)
+        {
+            PortDeviceExtension->HighestDIRQLInterrupt = OtherInterrupt->Object;
+            /* Wait for the DPCs that may still use ours for the lock */
+            KeFlushQueuedDpcs();
+        }
+        IoDisconnectInterrupt(InterruptObject);
+    }
+
+    if (IsKeyboard)
+    {
+        KeFlushQueuedDpcs();
+        KeWaitForSingleObject(&KeyboardExtension->PowerWorkDone, Executive, KernelMode, FALSE, NULL);
+    }
+    else
+    {
+        KeAcquireSpinLock(&MouseExtension->ScrollTimerLock, &OldIrql);
+        MouseExtension->ScrollStopping = TRUE;
+        KeCancelTimer(&MouseExtension->ScrollTimer);
+        KeReleaseSpinLock(&MouseExtension->ScrollTimerLock, OldIrql);
+
+        /* The DPC sets the timer, but only if an interrupt asked for it */
+        KeFlushQueuedDpcs();
+        KeCancelTimer(&MouseExtension->TimerMouseTimeout);
+        KeFlushQueuedDpcs();
+    }
+
+    /* Nothing of ours runs any more */
+    if (OtherInterrupt->Object == NULL)
+        PortDeviceExtension->HighestDIRQLInterrupt = NULL;
+    RtlZeroMemory(Interrupt, sizeof(*Interrupt));
+
+    if (IsKeyboard)
+    {
+        PortDeviceExtension->Flags &= ~(KEYBOARD_CONNECTED | KEYBOARD_STARTED | KEYBOARD_INITIALIZED);
+        PortDeviceExtension->Flags |= KEYBOARD_REMOVED;
+        PortDeviceExtension->KeyboardExtension = NULL;
+
+        WaitingIrp = InterlockedExchangePointer((PVOID)&KeyboardExtension->PowerIrp, NULL);
+        if (WaitingIrp)
+        {
+            WaitingIrp->IoStatus.Status = STATUS_DEVICE_REMOVED;
+            WaitingIrp->IoStatus.Information = 0;
+            IoCompleteRequest(WaitingIrp, IO_NO_INCREMENT);
+        }
+        if (KeyboardExtension->PowerInterfaceName.MaximumLength != 0)
+        {
+            IoSetDeviceInterfaceState(&KeyboardExtension->PowerInterfaceName, FALSE);
+            RtlFreeUnicodeString(&KeyboardExtension->PowerInterfaceName);
+        }
+        IoFreeWorkItem(KeyboardExtension->PowerWorkItem);
+        IoFreeWorkItem(KeyboardExtension->DebugWorkItem);
+        ExFreePoolWithTag(KeyboardExtension->KeyboardBuffer, I8042PRT_TAG);
+    }
+    else
+    {
+        PortDeviceExtension->Flags &= ~(MOUSE_CONNECTED | MOUSE_STARTED | MOUSE_INITIALIZED);
+        /* It is still there, even if it did not answer the last reset */
+        PortDeviceExtension->Flags |= MOUSE_REMOVED | MOUSE_PRESENT;
+        PortDeviceExtension->MouseExtension = NULL;
+        ExFreePoolWithTag(MouseExtension->MouseBuffer, I8042PRT_TAG);
+    }
+}
+
 static VOID
 i8042RemoveDevice(
     IN PDEVICE_OBJECT DeviceObject)
@@ -714,18 +873,6 @@ i8042RemoveDevice(
 
     DriverExtension = (PI8042_DRIVER_EXTENSION)IoGetDriverObjectExtension(DeviceObject->DriverObject, DeviceObject->DriverObject);
     DeviceExtension = (PFDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-
-    if (DeviceExtension->Type == Mouse &&
-        (DeviceExtension->PortDeviceExtension->Flags & MOUSE_CONNECTED) &&
-        ((PI8042_MOUSE_EXTENSION)DeviceExtension)->MouseType == Elantech)
-    {
-        PI8042_MOUSE_EXTENSION MouseExtension = (PI8042_MOUSE_EXTENSION)DeviceExtension;
-        KeAcquireSpinLock(&MouseExtension->ScrollTimerLock, &OldIrql);
-        MouseExtension->ScrollStopping = TRUE;
-        KeCancelTimer(&MouseExtension->ScrollTimer);
-        KeReleaseSpinLock(&MouseExtension->ScrollTimerLock, OldIrql);
-        KeFlushQueuedDpcs();
-    }
 
     KeAcquireSpinLock(&DriverExtension->DeviceListLock, &OldIrql);
     RemoveEntryList(&DeviceExtension->ListEntry);
@@ -829,6 +976,8 @@ i8042Pnp(
         case IRP_MN_REMOVE_DEVICE:
         {
             TRACE_(I8042PRT, "IRP_MJ_PNP / IRP_MN_REMOVE_DEVICE\n");
+            i8042StopDevice(DeviceObject->DeviceExtension);
+            Irp->IoStatus.Status = STATUS_SUCCESS;
             Status = ForwardIrpAndForget(DeviceObject, Irp);
             i8042RemoveDevice(DeviceObject);
             return Status;

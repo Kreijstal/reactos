@@ -227,34 +227,82 @@ NTSTATUS
 i8042MouInitialize(
 	IN PI8042_MOUSE_EXTENSION DeviceExtension)
 {
-	NTSTATUS Status;
-	UCHAR Value;
+	PPORT_DEVICE_EXTENSION PortDeviceExtension = DeviceExtension->Common.PortDeviceExtension;
+	PKINTERRUPT Interrupt = PortDeviceExtension->HighestDIRQLInterrupt;
+	NTSTATUS Status = STATUS_IO_DEVICE_ERROR;
+	UCHAR Command = MOU_ENAB;
+	UCHAR Value = 0;
+	KIRQL Irql = PASSIVE_LEVEL;
+	ULONG i, Quiet;
+
+	/* A mouse that comes back is reset once its interrupt is connected.
+	 * Movements would only be mistaken for the answer to that. */
+	if ((PortDeviceExtension->Flags & MOUSE_REMOVED) && !(i8042HwFlags & FL_INITHACK))
+		Command = MOU_DISAB;
+
+	/* The keyboard may be running already. Keep it quiet, or its interrupt
+	 * service routine takes the answer of the mouse. */
+	if (Interrupt)
+	{
+		Irql = KeAcquireInterruptSpinLock(Interrupt);
+		i8042Write(PortDeviceExtension, PortDeviceExtension->ControlPort, KBD_CLK_DISABLE);
+		i8042Flush(PortDeviceExtension);
+	}
 
 	/* Enable the PS/2 mouse port */
-	i8042Write(DeviceExtension->Common.PortDeviceExtension, DeviceExtension->Common.PortDeviceExtension->ControlPort, MOUSE_ENAB);
+	i8042Write(PortDeviceExtension, PortDeviceExtension->ControlPort, MOUSE_ENAB);
+
+	if (PortDeviceExtension->Flags & MOUSE_REMOVED)
+	{
+		/* It has kept its movements since its line was turned off, and has no
+		 * room for an answer if there are many. Read them until it pauses. */
+		for (i = 0, Quiet = 0; i < 256 && Quiet < 100; Quiet++)
+		{
+			if (NT_SUCCESS(i8042ReadData(PortDeviceExtension, KBD_OBF, &Value)))
+			{
+				i++;
+				Quiet = 0;
+			}
+			KeStallExecutionProcessor(50);
+		}
+		Value = 0;
+	}
 
 	/* Enable the mouse */
-	if(!i8042IsrWritePort(DeviceExtension->Common.PortDeviceExtension, MOU_ENAB, CTRL_WRITE_MOUSE))
+	if (!i8042IsrWritePort(PortDeviceExtension, Command, CTRL_WRITE_MOUSE))
 	{
 		WARN_(I8042PRT, "Failed to enable mouse!\n");
-		return STATUS_IO_DEVICE_ERROR;
+		goto done;
 	}
 
-	Status = i8042ReadDataWait(DeviceExtension->Common.PortDeviceExtension, &Value);
-	if (!NT_SUCCESS(Status))
+	/* The rest of a movement can come before the answer */
+	for (i = 0; i < 32; i++)
 	{
-		WARN_(I8042PRT, "Failed to read the response of MOU_ENAB, status 0x%08lx\n", Status);
-		return Status;
+		Status = i8042ReadDataWait(PortDeviceExtension, &Value);
+		if (!NT_SUCCESS(Status))
+		{
+			WARN_(I8042PRT, "Failed to read the response of the mouse, status 0x%08lx\n", Status);
+			goto done;
+		}
+		if (Value == MOUSE_ACK)
+			break;
+		WARN_(I8042PRT, "Got 0x%02x instead of 0xFA\n", Value);
 	}
+	Status = (Value == MOUSE_ACK) ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 
-	if(Value == MOUSE_ACK)
+done:
+	if (Interrupt)
 	{
-		INFO_(I8042PRT, "Mouse was enabled successfully!\n");
-		return STATUS_SUCCESS;
+		if (!NT_SUCCESS(Status))
+		{
+			/* Nobody would read what it sends, and that would block the keyboard */
+			i8042Write(PortDeviceExtension, PortDeviceExtension->ControlPort, MOU_CLK_DISABLE);
+			i8042Flush(PortDeviceExtension);
+		}
+		i8042Write(PortDeviceExtension, PortDeviceExtension->ControlPort, KBD_CLK_ENABLE);
+		KeReleaseInterruptSpinLock(Interrupt, Irql);
 	}
-
-	WARN_(I8042PRT, "Got 0x%02x instead of 0xFA\n", Value);
-	return STATUS_IO_DEVICE_ERROR;
+	return Status;
 }
 
 static VOID NTAPI
