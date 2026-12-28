@@ -539,8 +539,8 @@ USBSTOR_PdoHandleDeviceRelations(
     return STATUS_SUCCESS;
 }
 
-/* Refuse new SRBs and wait for the ones in flight: called once, by whichever
- * of the PDO's own REMOVE or its parent FDO's REMOVE unlinks it first. */
+/* Refuse new SRBs and wait for the ones in flight: called once, when
+ * the REMOVE of the parent FDO deletes the PDO. */
 VOID
 USBSTOR_PdoWaitForRequests(
     IN PDEVICE_OBJECT PdoDevice)
@@ -560,7 +560,6 @@ USBSTOR_PdoHandlePnp(
     PPDO_DEVICE_EXTENSION DeviceExtension;
     NTSTATUS Status;
     PDEVICE_CAPABILITIES Caps;
-    ULONG bDelete;
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
     DeviceExtension = (PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
@@ -610,26 +609,12 @@ USBSTOR_PdoHandlePnp(
        {
            DPRINT("IRP_MN_REMOVE_DEVICE\n");
 
-           if(*DeviceExtension->PDODeviceObject != NULL)
-           {
-               *DeviceExtension->PDODeviceObject = NULL;
-               bDelete = TRUE;
-           }
-           else
-           {
-               // device object already marked for deletion
-               bDelete = FALSE;
-           }
-
-           Irp->IoStatus.Status = STATUS_SUCCESS;
-           IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-           if (bDelete)
-           {
-               USBSTOR_PdoWaitForRequests(DeviceObject);
-               IoDeleteDevice(DeviceObject);
-           }
-           return STATUS_SUCCESS;
+           // The class driver that claimed the device is gone. The FDO still
+           // reports the device, so it may be started again: the PDO stays
+           // until the FDO is removed (USBSTOR_FdoHandleRemoveDevice).
+           DeviceExtension->Claimed = FALSE;
+           Status = STATUS_SUCCESS;
+           break;
        }
        case IRP_MN_QUERY_CAPABILITIES:
        {
@@ -654,13 +639,8 @@ USBSTOR_PdoHandlePnp(
        case IRP_MN_QUERY_REMOVE_DEVICE:
        case IRP_MN_QUERY_STOP_DEVICE:
        {
-           if (DeviceExtension->Claimed)
-           {
-               Status = STATUS_UNSUCCESSFUL;
-               DPRINT1("[USBSTOR] Request %x fails because device is still claimed\n", IoStack->MinorFunction);
-           }
-           else
-               Status = STATUS_SUCCESS;
+           // the drivers above have agreed already
+           Status = STATUS_SUCCESS;
            break;
        }
        case IRP_MN_START_DEVICE:
@@ -913,7 +893,6 @@ USBSTOR_CreatePDO(
     RtlZeroMemory(PDODeviceExtension, sizeof(PDO_DEVICE_EXTENSION));
     PDODeviceExtension->Common.IsFDO = FALSE;
     PDODeviceExtension->LowerDeviceObject = DeviceObject;
-    PDODeviceExtension->PDODeviceObject = &FDODeviceExtension->ChildPDO[LUN];
     PDODeviceExtension->Self = PDO;
     PDODeviceExtension->LUN = LUN;
     IoInitializeRemoveLock(&PDODeviceExtension->RemoveLock, USB_STOR_TAG, 0, 0);

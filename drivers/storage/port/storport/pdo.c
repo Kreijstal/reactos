@@ -736,6 +736,9 @@ PortPdoPnp(
         {
             DeviceExtension->PnpState = (Stack->MinorFunction == IRP_MN_REMOVE_DEVICE)
                                         ? dsRemoved : dsSurpriseRemoved;
+            /* The class driver that claimed the device is gone; it may be started again */
+            if (Stack->MinorFunction == IRP_MN_REMOVE_DEVICE)
+                InterlockedExchange(&DeviceExtension->IsClaimed, 0);
             Status = STATUS_SUCCESS;
             break;
         }
