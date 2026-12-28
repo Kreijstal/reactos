@@ -2311,11 +2311,11 @@ RamdiskRemoveBusDevice(IN PDEVICE_OBJECT DeviceObject,
     IoReleaseRemoveLockAndWait(&DeviceExtension->RemoveLock, Irp);
 
     /* If there's a drive name */
-    if (DeviceExtension->DriveDeviceName.Buffer)
+    if (DeviceExtension->BusDeviceName.Buffer)
     {
         /* Inform it's going to be disabled and free the drive name */
-        IoSetDeviceInterfaceState(&DeviceExtension->DriveDeviceName, FALSE);
-        RtlFreeUnicodeString(&DeviceExtension->DriveDeviceName);
+        IoSetDeviceInterfaceState(&DeviceExtension->BusDeviceName, FALSE);
+        RtlFreeUnicodeString(&DeviceExtension->BusDeviceName);
     }
 
     /* Part from the stack, detach from lower device */
@@ -2711,21 +2711,41 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
             /* If it succeed to start then enable ourselves and we're up! */
             if (NT_SUCCESS(Status))
             {
-                Status = IoSetDeviceInterfaceState(&DeviceExtension->DriveDeviceName, TRUE);
+                IoSetDeviceInterfaceState(&DeviceExtension->BusDeviceName, TRUE);
                 DeviceExtension->State = RamdiskStateStarted;
             }
 
+            /* The lower driver has it behind it */
             Irp->IoStatus.Status = Status;
-            break;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            goto ReleaseAndReturn;
         }
 
         case IRP_MN_QUERY_STOP_DEVICE:
+        case IRP_MN_QUERY_REMOVE_DEVICE:
+        {
+            /* The contents of a RAM disk exist nowhere else, and the system may
+             * be running from it. Only a bus without disks can go. */
+            if (Minor == IRP_MN_QUERY_STOP_DEVICE ||
+                DeviceExtension->Type == RamdiskDrive ||
+                !IsListEmpty(&DeviceExtension->DiskList))
+            {
+                Status = STATUS_DEVICE_BUSY;
+                Irp->IoStatus.Status = Status;
+                IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                goto ReleaseAndReturn;
+            }
+
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            break;
+        }
+
         case IRP_MN_CANCEL_STOP_DEVICE:
         case IRP_MN_STOP_DEVICE:
-        case IRP_MN_QUERY_REMOVE_DEVICE:
         case IRP_MN_CANCEL_REMOVE_DEVICE:
+        case IRP_MN_SURPRISE_REMOVAL:
         {
-            UNIMPLEMENTED_DBGBREAK("PnP IRP: %lx\n", Minor);
+            Irp->IoStatus.Status = STATUS_SUCCESS;
             break;
         }
 
@@ -2753,16 +2773,13 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
             }
         }
 
-        case IRP_MN_SURPRISE_REMOVAL:
-            UNIMPLEMENTED_DBGBREAK("PnP IRP: %lx\n", Minor);
-            break;
-
         case IRP_MN_QUERY_ID:
         {
             /* Are we a drive? */
             if (DeviceExtension->Type == RamdiskDrive)
             {
                 Status = RamdiskQueryId((PRAMDISK_DRIVE_EXTENSION)DeviceExtension, Irp);
+                goto ReleaseAndReturn;
             }
             break;
         }
@@ -2773,6 +2790,7 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
             if (DeviceExtension->Type == RamdiskDrive)
             {
                 Status = RamdiskQueryBusInformation(DeviceObject, Irp);
+                goto ReleaseAndReturn;
             }
             break;
         }
@@ -2787,6 +2805,7 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
             if (DeviceExtension->Type == RamdiskDrive)
             {
                 Status = RamdiskQueryDeviceText((PRAMDISK_DRIVE_EXTENSION)DeviceExtension, Irp);
+                goto ReleaseAndReturn;
             }
             break;
         }
@@ -2808,6 +2827,7 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
             if (DeviceExtension->Type == RamdiskDrive)
             {
                 Status = RamdiskQueryCapabilities(DeviceObject, Irp);
+                goto ReleaseAndReturn;
             }
             break;
         }
@@ -2835,6 +2855,12 @@ RamdiskPnp(IN PDEVICE_OBJECT DeviceObject,
             IoSkipCurrentIrpStackLocation(Irp);
             Status = IoCallDriver(DeviceExtension->AttachedDevice, Irp);
         }
+    }
+    else
+    {
+        /* There is nothing below a drive, the request ends here */
+        Status = Irp->IoStatus.Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
     }
 
     /* Release the lock and return status */
@@ -3114,7 +3140,7 @@ RamdiskAddDevice(IN PDRIVER_OBJECT DriverObject,
         }
 
         /* All done */
-        DeviceObject->Flags &= DO_DEVICE_INITIALIZING;
+        DeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
         Status = STATUS_SUCCESS;
     }
 
