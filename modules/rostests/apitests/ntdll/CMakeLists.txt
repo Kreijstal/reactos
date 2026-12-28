@@ -65,6 +65,7 @@ list(APPEND SOURCE
     NtDuplicateObject.c
     NtDuplicateToken.c
     NtFilterToken.c
+    NtFlushVirtualMemory.c
     NtFreeVirtualMemory.c
     NtGetCurrentProcessorNumberEx.c
     NtImpersonateAnonymousToken.c

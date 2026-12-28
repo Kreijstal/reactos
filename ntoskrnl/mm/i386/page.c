@@ -1195,6 +1195,58 @@ MmSetDirtyBit(PEPROCESS Process, PVOID Address, BOOLEAN Bit)
     MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
 }
 
+/*
+ * Tell whether the process wrote to Page through its mapping at Address since
+ * the last call, and start over. Other processors may go on writing without
+ * setting the bit again until the caller has called MiFlushProcessTb.
+ */
+BOOLEAN
+NTAPI
+MmTestAndCleanPage(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _In_ PFN_NUMBER Page)
+{
+    PMMPTE PointerPte;
+    MMPTE OldPte, NewPte;
+    BOOLEAN Dirty = FALSE;
+
+    ASSERT(Address < MmSystemRangeStart);
+    ASSERT(Process == PsGetCurrentProcess());
+
+    MiLockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
+
+    if (MiIsPageTablePresent(Address))
+    {
+        MiMakePdeExistAndMakeValid(MiAddressToPde(Address), Process, MM_NOIRQL);
+
+        PointerPte = MiAddressToPte(Address);
+        do
+        {
+            OldPte.u.Long = PointerPte->u.Long;
+
+            /* A private copy, a swap entry or nothing at all */
+            if (OldPte.u.Long == 0 ||
+                (!OldPte.u.Hard.Valid && FlagOn(OldPte.u.Long, 0x800)) ||
+                OldPte.u.Hard.PageFrameNumber != Page)
+            {
+                Dirty = FALSE;
+                break;
+            }
+
+            Dirty = !!OldPte.u.Hard.Dirty;
+            if (!Dirty)
+                break;
+
+            NewPte = OldPte;
+            NewPte.u.Hard.Dirty = 0;
+        } while (InterlockedCompareExchangePte(PointerPte, NewPte.u.Long, OldPte.u.Long) != (LONG_PTR)OldPte.u.Long);
+    }
+
+    MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
+    return Dirty;
+}
+
 CODE_SEG("INIT")
 VOID
 NTAPI

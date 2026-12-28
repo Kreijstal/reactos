@@ -2184,6 +2184,38 @@ MmSetPageProtect(
     MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
 }
 
+/*
+ * Tell whether the process wrote to Page through its mapping at Address. The
+ * page stays dirty here, so it is written again by the next flush or unmap.
+ */
+BOOLEAN
+NTAPI
+MmTestAndCleanPage(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _In_ PFN_NUMBER Page)
+{
+    MI_ARM64_USER_PTE_WALK Walk;
+    MMPTE Pte;
+    BOOLEAN Dirty = FALSE;
+
+    ASSERT(Address < MmSystemRangeStart);
+    ASSERT(Process == PsGetCurrentProcess());
+
+    MiLockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
+
+    if (MiArm64GetUserPteAddress(Address, &Walk))
+    {
+        Pte.u.Long = Walk.PteValue;
+        Dirty = Pte.u.Hard.Valid &&
+                Pte.u.Hard.PageFrameNumber == Page &&
+                MI_IS_PAGE_DIRTY(&Pte);
+    }
+
+    MiUnlockProcessWorkingSetUnsafe(Process, PsGetCurrentThread());
+    return Dirty;
+}
+
 VOID
 NTAPI
 MmSetDirtyBit(

@@ -1420,6 +1420,13 @@ MmSetDirtyBit(PEPROCESS Process, PVOID Address, BOOLEAN Bit);
 #define MmSetCleanPage(__P, __A) MmSetDirtyBit(__P, __A, FALSE)
 #define MmSetDirtyPage(__P, __A) MmSetDirtyBit(__P, __A, TRUE)
 
+BOOLEAN
+NTAPI
+MmTestAndCleanPage(
+    _In_ PEPROCESS Process,
+    _In_ PVOID Address,
+    _In_ PFN_NUMBER Page);
+
 PFN_NUMBER
 NTAPI
 MmGetPfnForProcess(
@@ -1758,6 +1765,14 @@ MmFlushSegment(
     _In_opt_ PLARGE_INTEGER Offset,
     _In_ ULONG Length,
     _Out_opt_ PIO_STATUS_BLOCK Iosb);
+
+NTSTATUS
+NTAPI
+MmFlushVirtualMemory(
+    _In_ PEPROCESS Process,
+    _Inout_ PVOID *BaseAddress,
+    _Inout_ PSIZE_T RegionSize,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock);
 
 NTSTATUS
 NTAPI
