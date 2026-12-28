@@ -5580,6 +5580,7 @@ MiPurgeImageSegment(PMM_SECTION_SEGMENT Segment)
         {
             ULONG_PTR Entry = PageTable->PageEntries[i];
             LARGE_INTEGER Offset;
+            SWAPENTRY SwapEntry;
 
             if (!Entry)
                 continue;
@@ -5593,7 +5594,16 @@ MiPurgeImageSegment(PMM_SECTION_SEGMENT Segment)
 
             /* Regular entry */
             ASSERT(!IS_WRITE_SSE(Entry));
-            ASSERT(MmGetSavedSwapEntryPage(PFN_FROM_SSE(Entry)) == 0);
+
+            /* A page of a shared section keeps its place in the paging file
+             * after it was read back */
+            SwapEntry = MmGetSavedSwapEntryPage(PFN_FROM_SSE(Entry));
+            if (SwapEntry != 0)
+            {
+                ASSERT(FlagOn(Segment->Image.Characteristics, IMAGE_SCN_MEM_SHARED));
+                MmSetSavedSwapEntryPage(PFN_FROM_SSE(Entry), 0);
+                MmFreeSwapPage(SwapEntry);
+            }
 
             /* Properly remove using the used API */
             Offset.QuadPart = PageTable->FileOffset.QuadPart + (i << PAGE_SHIFT);
@@ -7125,6 +7135,8 @@ MmCheckDirtySegment(
                 }
                 else
                 {
+                    /* The page may have had this entry before */
+                    MmSetSavedSwapEntryPage(Page, 0);
                     MmFreeSwapPage(SwapEntry);
                 }
             }
@@ -7160,7 +7172,9 @@ MmCheckDirtySegment(
             {
                 Iosb->Status = Status;
             }
-            DirtyAgain = !MiIsWriteLost(Status) || IS_DIRTY_SSE(Entry);
+            /* What belongs into the paging file exists nowhere else */
+            DirtyAgain = !FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT) ||
+                         !MiIsWriteLost(Status) || IS_DIRTY_SSE(Entry);
         }
         else
         {

@@ -33,6 +33,15 @@ HANDLE KmtestHandle;
 SC_HANDLE KmtestServiceHandle;
 PCSTR ErrorFileAndLine = "No error";
 
+/* A page that all processes running this share, for MmPageFileError */
+#if defined(_MSC_VER)
+#pragma section(".shared", read, write, shared)
+__declspec(allocate(".shared"))
+#elif defined(__GNUC__) && !defined(__clang__)
+__attribute__((section(".shared"), shared))
+#endif
+volatile UCHAR SharedPage[PAGE_SIZE] = { 1 };
+
 static void OutputError(IN DWORD Error);
 static DWORD ListTests(IN BOOLEAN IncludeHidden);
 static PKMT_TESTFUNC FindTest(IN PCSTR TestName);
@@ -341,6 +350,9 @@ main(
     PCSTR TestName = NULL;
     KMT_OPERATION Operation = KMT_DO_NOTHING;
     BOOLEAN ShowHidden = FALSE;
+
+    /* Keep the linker from dropping it */
+    SharedPage[0] = 1;
 
     Error = KmtServiceInit();
     if (Error)
