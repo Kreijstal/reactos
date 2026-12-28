@@ -110,6 +110,10 @@ KeConnectInterrupt(IN PKINTERRUPT Interrupt)
     OldAffinity = KiSetSystemAffinityThreadSave(1ULL << Interrupt->Number);
     OldIrql = KiAcquireDispatcherLock();
 
+    /* Set the dispatch address. A chained interrupt needs it as well: it becomes
+     * the handler of the vector when the ones before it are disconnected. */
+    Interrupt->DispatchAddress = KiInterruptDispatch;
+
     /* Query the current handler */
     CurrentHandler = KeQueryInterruptHandler(Interrupt->Vector);
 
@@ -119,9 +123,6 @@ KeConnectInterrupt(IN PKINTERRUPT Interrupt)
     {
         /* Initialize the list for chained interrupts */
         InitializeListHead(&Interrupt->InterruptListEntry);
-
-        /* Set normal dispatch address */
-        Interrupt->DispatchAddress = KiInterruptDispatch;
 
         /* Set the new handler */
         KeRegisterInterruptHandler(Interrupt->Vector,
