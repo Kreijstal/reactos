@@ -2189,6 +2189,16 @@ UDFReleaseVCB(
     }*/
 
     _SEH2_TRY {
+        UDFPrint(("UDF: Cleanup VCB\n"));
+        ASSERT(IsListEmpty(&(Vcb->NextNotifyIRP)));
+        FsRtlNotifyUninitializeSync(&(Vcb->NotifyIRPMutex));
+        UDFCleanupVCB(Vcb);
+    } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+        BrutePoint();
+    } _SEH2_END;
+
+    // the cleanup above still needs the resources
+    _SEH2_TRY {
         UDFPrint(("UDF: Delete resources\n"));
         UDFDeleteResource(&(Vcb->VCBResource));
         UDFDeleteResource(&(Vcb->BitMapResource1));
@@ -2199,15 +2209,6 @@ UDFReleaseVCB(
         UDFDeleteResource(&(Vcb->FlushResource));
         UDFDeleteResource(&(Vcb->PreallocResource));
         UDFDeleteResource(&(Vcb->IoResource));
-    } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-        BrutePoint();
-    } _SEH2_END;
-
-    _SEH2_TRY {
-        UDFPrint(("UDF: Cleanup VCB\n"));
-        ASSERT(IsListEmpty(&(Vcb->NextNotifyIRP)));
-        FsRtlNotifyUninitializeSync(&(Vcb->NotifyIRPMutex));
-        UDFCleanupVCB(Vcb);
     } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
         BrutePoint();
     } _SEH2_END;
