@@ -94,21 +94,15 @@ NtfsReadUnit(PDEVICE_EXTENSION Vcb,
 
     if (Clusters == NtfsSparseUnitClusters(Context))
     {
-        if (ReadAttribute(Vcb, Context, UnitVcn * BytesPerCluster, (PCHAR)Unit, UnitBytes) != UnitBytes)
-            return STATUS_FILE_CORRUPT_ERROR;
-        return STATUS_SUCCESS;
+        return ReadAttributeRange(Vcb, Context, UnitVcn * BytesPerCluster, (PCHAR)Unit, UnitBytes);
     }
 
     Compressed = ExAllocatePoolWithTag(NonPagedPool, Clusters * BytesPerCluster, TAG_NTFS);
     if (Compressed == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
-    if (ReadAttribute(Vcb, Context, UnitVcn * BytesPerCluster, (PCHAR)Compressed, Clusters * BytesPerCluster) !=
-        Clusters * BytesPerCluster)
-    {
-        Status = STATUS_FILE_CORRUPT_ERROR;
-    }
-    else
+    Status = ReadAttributeRange(Vcb, Context, UnitVcn * BytesPerCluster, (PCHAR)Compressed, Clusters * BytesPerCluster);
+    if (NT_SUCCESS(Status))
     {
         Status = RtlDecompressBuffer(COMPRESSION_FORMAT_LZNT1, Unit, UnitBytes,
                                      Compressed, Clusters * BytesPerCluster, &Final);
@@ -458,8 +452,7 @@ NtfsReadWholeStream(PDEVICE_EXTENSION Vcb,
     if (NtfsAttributeIsCompressed(Context))
         Status = NtfsReadCompressed(Vcb, Context, 0, *Data, (ULONG)DataSize);
     else
-        Status = (ReadAttribute(Vcb, Context, 0, (PCHAR)*Data, (ULONG)DataSize) == DataSize) ?
-                 STATUS_SUCCESS : STATUS_FILE_CORRUPT_ERROR;
+        Status = ReadAttributeRange(Vcb, Context, 0, (PCHAR)*Data, (ULONG)DataSize);
 
     if (!NT_SUCCESS(Status))
     {

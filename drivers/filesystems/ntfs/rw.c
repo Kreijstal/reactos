@@ -250,7 +250,7 @@ NtfsPagingFileIo(
     }
     else
     {
-        Transferred = ReadAttributeToIrp(DeviceExt, Context, Offset, (PCHAR)Buffer, Length, Irp);
+        Status = ReadAttributeToIrp(DeviceExt, Context, Offset, (PCHAR)Buffer, Length, Irp, &Transferred);
     }
     if (NT_SUCCESS(Status) && Transferred != Length)
         Status = STATUS_UNEXPECTED_IO_ERROR;
@@ -469,15 +469,18 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
     /* Only hand the IRP down when reading straight into its buffer: a
      * forwarded transfer lands at the start of the IRP's MDL, so a bounced
      * read would end up in the wrong place */
-    RealLengthRead = ReadAttributeToIrp(DeviceExt,
-                                        DataContext,
-                                        RealReadOffset,
-                                        (PCHAR)ReadBuffer,
-                                        RealLength,
-                                        AllocatedBuffer ? NULL : Irp);
-    if (RealLengthRead == 0)
+    Status = ReadAttributeToIrp(DeviceExt,
+                                DataContext,
+                                RealReadOffset,
+                                (PCHAR)ReadBuffer,
+                                RealLength,
+                                AllocatedBuffer ? NULL : Irp,
+                                &RealLengthRead);
+    if (NT_SUCCESS(Status) && RealLengthRead < (ReadOffset - RealReadOffset) + Valid)
+        Status = STATUS_FILE_CORRUPT_ERROR;
+    if (!NT_SUCCESS(Status))
     {
-        DPRINT1("Read failure!\n");
+        DPRINT1("Read failure 0x%lx!\n", Status);
         if (!CachedContext)
             ReleaseAttributeContext(DataContext);
         if (AllocatedBuffer)
@@ -494,7 +497,6 @@ NtfsReadFile(PDEVICE_EXTENSION DeviceExt,
     {
         if (AllocatedBuffer)
         {
-            ASSERT(RealLengthRead >= (ReadOffset - RealReadOffset) + Valid);
             RtlCopyMemory(Buffer, ReadBuffer + (ReadOffset - RealReadOffset), Valid);
         }
 
