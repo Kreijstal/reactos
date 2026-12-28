@@ -136,6 +136,19 @@ __seh2_leave_try_body(void **__seh2$$handler_slot__)
     }
 }
 
+/*
+ * The filter, the __finally and the __except are entered from the dispatcher:
+ * the registers hold its values, or those of the place in the try body that
+ * raised the exception. GCC must neither expect a variable in a register there
+ * nor save one from a register at the entry. So every jump GCC knows to these
+ * places clobbers all registers, and one of them is in front of the try body,
+ * as the variables have to be in memory when the body starts. gcc_plugin_seh
+ * keeps those in memory that change in the body, the filter or the __finally.
+ */
+#define _SEH2$_ALL_CLOBBERS                                                             \
+    "rax", "rbx", "rcx", "rdx", "rdi", "rsi", "r8", "r9", "r10", "r11", "r12", "r13",   \
+    "r14", "r15", "memory", "cc"
+
 #define STRINGIFY(a) #a
 #define EMIT_PRAGMA_(params) \
     _Pragma( STRINGIFY(params) )
@@ -151,7 +164,7 @@ __seh2_leave_try_body(void **__seh2$$handler_slot__)
         "\t__seh2$$begin_except__" #Line "=%l3\n" /* Called on except */            \
             : /* No output */                                                       \
             : /* No input */                                                        \
-            : /* No clobber */                                                      \
+            : _SEH2$_ALL_CLOBBERS                                                   \
             : __seh2$$begin_try__,                                                  \
               __seh2$$end_try__,                                                    \
               __seh2$$filter__,                                                     \
@@ -178,6 +191,9 @@ __seh2_leave_try_body(void **__seh2$$handler_slot__)
     /* The __finally to call when the try body is left by a jump (or NULL) */      \
     void *__seh2$$handler__;                                                        \
     __asm__ __volatile__ ("mov %%rsp, %0" : "=m" (__seh2$$frame_rsp__));            \
+    /* An exception may come at any time from here on */                            \
+    __asm__ __volatile__ goto ("" : : : _SEH2$_ALL_CLOBBERS                         \
+                                  : __seh2$$filter__, __seh2$$begin_except__);      \
     /* Whether this is an __except or a __finally is only known after the body */  \
     goto __seh2$$set_handler__;                                                     \
     /*                                                                              \
@@ -272,7 +288,7 @@ __seh2$$begin_except__: __MINGW_ATTRIB_UNUSED;                                  
         __label__ __seh2$$finally__;                                                        \
         __label__ __seh2$$begin_finally__;                                                  \
         __label__ __seh2$$leave_scope__;                                                    \
-        __asm__ __volatile__ goto("" : : : : __seh2$$finally__);                            \
+        __asm__ __volatile__ goto("" : : : _SEH2$_ALL_CLOBBERS : __seh2$$finally__);        \
         int __seh2$$abnormal_termination__;                                                 \
         if (0)                                                                              \
         {                                                                                   \

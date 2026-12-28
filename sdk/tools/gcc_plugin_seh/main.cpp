@@ -86,6 +86,9 @@ static std::unordered_map<struct function*, struct seh_function*> func_seh_map =
 /* Functions with SEH scopes, kept until code generation (see seh_check_pass) */
 static std::unordered_map<tree, location_t> seh_decls = {};
 
+/* Whether this source file uses SEH at all */
+static bool seh_seen = false;
+
 static
 struct seh_function*
 get_seh_function()
@@ -166,6 +169,7 @@ handle_seh_pragma(cpp_reader* UNUSED parser)
         return;
     }
     seh_fun->count++;
+    seh_seen = true;
 
     seh_fun->handlers.push_back({is_except, (unsigned int)TREE_INT_CST_LOW(line)});
 
@@ -277,6 +281,212 @@ struct seh_check_pass : rtl_opt_pass
     }
 };
 
+/*
+ * The exception dispatcher leaves a try body anywhere, and enters the filter,
+ * the __except and the __finally with other registers. GCC knows nothing of
+ * these jumps: it may keep a variable that changes in the body in a register,
+ * or write it back later. So do what MSVC does: a variable that changes in one
+ * of these parts of a function and is used outside of it lives in memory and
+ * is always up to date there, as if it was declared volatile.
+ */
+struct seh_part
+{
+    size_t begin;
+    size_t end;
+};
+
+struct seh_scope
+{
+    size_t body_begin;
+    size_t handler_begin;
+    bool in_handler;
+};
+
+struct seh_variable
+{
+    std::vector<size_t> uses;
+    std::vector<size_t> changes;
+};
+
+struct seh_walk
+{
+    size_t position;
+    std::vector<seh_scope> scopes;
+    std::vector<seh_part> parts;
+    std::unordered_map<tree, seh_variable> variables;
+    std::unordered_map<tree, bool> save_exprs;
+};
+
+static
+void
+seh_walk_label(seh_walk* walk, tree label)
+{
+    if (DECL_NAME(label) == NULL_TREE)
+        return;
+    const char* name = IDENTIFIER_POINTER(DECL_NAME(label));
+
+    if (strcmp(name, "__seh2$$begin_try__") == 0)
+    {
+        walk->scopes.push_back({walk->position, 0, false});
+        return;
+    }
+    if (walk->scopes.empty())
+        return;
+
+    seh_scope& scope = walk->scopes.back();
+    if (strcmp(name, "__seh2$$end_try__") == 0)
+    {
+        walk->parts.push_back({scope.body_begin, walk->position});
+    }
+    else if (strcmp(name, "__seh2$$filter_funclet__") == 0)
+    {
+        scope.handler_begin = walk->position;
+    }
+    else if (strcmp(name, "__seh2$$begin_except__") == 0)
+    {
+        /* A __finally has this label too, but no filter in front of it */
+        if (scope.handler_begin != 0)
+        {
+            walk->parts.push_back({scope.handler_begin, walk->position});
+            scope.handler_begin = 0;
+            scope.in_handler = true;
+        }
+    }
+    else if (strcmp(name, "__seh2$$begin_finally__") == 0)
+    {
+        scope.handler_begin = walk->position;
+        scope.in_handler = true;
+    }
+    else if (strcmp(name, "__seh2$$leave_scope__") == 0 && scope.in_handler)
+    {
+        /* The end of the __except or the __finally */
+        if (scope.handler_begin != 0)
+            walk->parts.push_back({scope.handler_begin, walk->position});
+        walk->scopes.pop_back();
+    }
+}
+
+/* Note a change of the variable that the expression is, or is a part of */
+static
+void
+seh_walk_change(seh_walk* walk, tree expr)
+{
+    while (expr != NULL_TREE && (handled_component_p(expr) || CONVERT_EXPR_P(expr)))
+        expr = TREE_OPERAND(expr, 0);
+
+    if (expr != NULL_TREE && (VAR_P(expr) || TREE_CODE(expr) == PARM_DECL))
+        walk->variables[expr].changes.push_back(walk->position);
+}
+
+static
+tree
+seh_walk_tree(tree* tp, int* walk_subtrees, void* data)
+{
+    seh_walk* walk = (seh_walk*)data;
+    tree t = *tp;
+
+    if (TYPE_P(t))
+    {
+        *walk_subtrees = 0;
+        return NULL_TREE;
+    }
+
+    walk->position++;
+    switch (TREE_CODE(t))
+    {
+        case LABEL_EXPR:
+            seh_walk_label(walk, LABEL_EXPR_LABEL(t));
+            break;
+
+        case DECL_EXPR:
+            /* A declaration is no use. The BIND_EXPR walks the initial value. */
+            *walk_subtrees = 0;
+            break;
+
+        case SAVE_EXPR:
+            /* Evaluated once, however often it appears */
+            if (!walk->save_exprs.insert({t, true}).second)
+                *walk_subtrees = 0;
+            break;
+
+        case MODIFY_EXPR:
+        case INIT_EXPR:
+        case PREINCREMENT_EXPR:
+        case PREDECREMENT_EXPR:
+        case POSTINCREMENT_EXPR:
+        case POSTDECREMENT_EXPR:
+            seh_walk_change(walk, TREE_OPERAND(t, 0));
+            break;
+
+        case ASM_EXPR:
+            for (tree out = ASM_OUTPUTS(t); out != NULL_TREE; out = TREE_CHAIN(out))
+                seh_walk_change(walk, TREE_VALUE(out));
+            break;
+
+        case VAR_DECL:
+        case PARM_DECL:
+            walk->variables[t].uses.push_back(walk->position);
+            break;
+
+        default:
+            break;
+    }
+
+    return NULL_TREE;
+}
+
+static
+bool
+seh_needs_memory(const seh_walk& walk, const seh_variable& variable)
+{
+    for (auto change : variable.changes)
+    {
+        for (auto& part : walk.parts)
+        {
+            if (change < part.begin || change > part.end)
+                continue;
+            for (auto use : variable.uses)
+            {
+                if (use < part.begin || use > part.end)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+static
+void
+keep_seh_variables_in_memory(void* event_data, void* UNUSED user_data)
+{
+    tree fndef = (tree)event_data;
+
+    if (!seh_seen || TREE_CODE(fndef) != FUNCTION_DECL || DECL_SAVED_TREE(fndef) == NULL_TREE)
+        return;
+
+    seh_walk walk = {};
+    walk_tree(&DECL_SAVED_TREE(fndef), seh_walk_tree, &walk, NULL);
+
+    for (auto& item : walk.variables)
+    {
+        tree decl = item.first;
+
+        if (TREE_THIS_VOLATILE(decl) ||
+            DECL_CONTEXT(decl) != fndef ||
+            (VAR_P(decl) && (TREE_STATIC(decl) || DECL_EXTERNAL(decl) || DECL_HARD_REGISTER(decl))) ||
+            !seh_needs_memory(walk, item.second))
+        {
+            continue;
+        }
+
+        trace("%s: %s\n", IDENTIFIER_POINTER(DECL_NAME(fndef)),
+              DECL_NAME(decl) ? IDENTIFIER_POINTER(DECL_NAME(decl)) : "?");
+        TREE_THIS_VOLATILE(decl) = 1;
+        TREE_SIDE_EFFECTS(decl) = 1;
+        DECL_REGISTER(decl) = 0;
+    }
+}
+
 static
 void
 register_seh_pragmas(void* UNUSED event_data, void* UNUSED user_data)
@@ -312,6 +522,7 @@ int plugin_init(struct plugin_name_args   *info,  /* Argument infor */
 
     register_callback(info->base_name, PLUGIN_PRAGMAS, register_seh_pragmas, NULL);
     register_callback(info->base_name, PLUGIN_FINISH_PARSE_FUNCTION, finish_seh_function, NULL);
+    register_callback(info->base_name, PLUGIN_PRE_GENERICIZE, keep_seh_variables_in_memory, NULL);
 
     return 0;
 }
