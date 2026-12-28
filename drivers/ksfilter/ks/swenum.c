@@ -2087,11 +2087,10 @@ KsServiceBusEnumPnpRequest(
             /* no op for bus driver */
             Status = STATUS_SUCCESS;
         }
-        else if (IoStack->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS)
+        else if (IoStack->MinorFunction == IRP_MN_QUERY_DEVICE_RELATIONS &&
+                 IoStack->Parameters.QueryDeviceRelations.Type == BusRelations)
         {
             /* handle bus device relations */
-            ASSERT(IoStack->Parameters.QueryDeviceRelations.Type == BusRelations);
-
             Status = KspQueryBusRelations(BusDeviceExtension, Irp);
         }
         else
