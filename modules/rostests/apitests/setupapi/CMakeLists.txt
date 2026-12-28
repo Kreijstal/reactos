@@ -11,6 +11,7 @@ list(APPEND SOURCE
     InfCacheRefresh.c
     InterfacePresent.c
     ProfileItems.c
+    RestartDisk.c
     SetupDiCreateDeviceInfo.c
     SetupDiDeviceProperty.c
     SetupDiInstallClassExA.c
