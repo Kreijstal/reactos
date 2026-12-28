@@ -857,6 +857,11 @@ OSSTATUS UDFReadTagged(IN PVCB Vcb,
                        IN uint32 Block,
                        IN uint32 Location,
                        OUT uint16 *Ident);
+// check if following blocks of the partition may be anywhere on the media
+BOOLEAN UDFIsMappedPartition(IN PVCB Vcb,
+                             IN uint32 PartNdx);
+// free the partition maps
+VOID UDFFreePartitions(IN PVCB Vcb);
 // check if the partition is addressed through the VAT
 BOOLEAN UDFIsVirtualPartition(IN PVCB Vcb,
                               IN uint32 PartNdx);

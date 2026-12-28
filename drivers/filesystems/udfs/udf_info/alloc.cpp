@@ -107,6 +107,40 @@ EO_pl2p:
 } // end UDFPhysLbaToPart()
 
 /*
+    This routine tells if blocks which follow each other in the partition
+    may be anywhere on the media
+ */
+BOOLEAN
+UDFIsMappedPartition(
+    IN PVCB Vcb,
+    IN uint32 PartNdx
+    )
+{
+    return UDFIsVirtualPartition(Vcb, PartNdx) ||
+           (PartNdx < Vcb->PartitionMaps &&
+            Vcb->Partitions[PartNdx].PartitionType == UDF_METADATA_MAP25);
+} // end UDFIsMappedPartition()
+
+/*
+    This routine frees the partition maps
+ */
+VOID
+UDFFreePartitions(
+    IN PVCB Vcb
+    )
+{
+    uint32 i;
+    if(!Vcb->Partitions)
+        return;
+    for(i=0; i<Vcb->PartitionMaps; i++) {
+        if(Vcb->Partitions[i].MetadataMap)
+            MyFreePool__(Vcb->Partitions[i].MetadataMap);
+    }
+    MyFreePool__(Vcb->Partitions);
+    Vcb->Partitions = NULL;
+} // end UDFFreePartitions()
+
+/*
     This routine tells if the partition is addressed through the VAT
  */
 BOOLEAN
@@ -155,6 +189,20 @@ UDFPartLbaToPhys(
             return LBA_OUT_OF_EXTENT;
         }
         return Vcb->Partitions[i].PartitionRoot + Vcb->Vat[Addr->logicalBlockNum];
+    }
+    if(Vcb->Partitions[i].PartitionType == UDF_METADATA_MAP25) {
+        // the partition is the contents of the metadata file
+        uint32 Flags;
+        if(!Vcb->Partitions[i].MetadataMap)
+            return LBA_OUT_OF_EXTENT;
+        a = UDFExtentOffsetToLba(Vcb, Vcb->Partitions[i].MetadataMap,
+                                 ((int64)Addr->logicalBlockNum) << Vcb->LBlockSizeBits,
+                                 NULL, NULL, &Flags, NULL);
+        if(a == LBA_OUT_OF_EXTENT || Flags != EXTENT_RECORDED_ALLOCATED) {
+            AdPrint(("UDFPartLbaToPhys: lbn %x is not in the metadata file\n", Addr->logicalBlockNum));
+            return LBA_OUT_OF_EXTENT;
+        }
+        return a;
     }
     // walk through partition maps & transform relative address
     // to physical
