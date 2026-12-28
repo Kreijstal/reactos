@@ -97,10 +97,10 @@ EO_pl2p:
 #else   // NO X86 optimization , use generic C/C++
     uint32 i;
     // walk through partition maps to find suitable one...
-    for(i=PartNum; i<Vcb->PartitionMaps; i++, pm++) {
-        if(pm->PartitionNum == PartNum)
+    for(i=PartNum; i<Vcb->PartitionMaps; i++) {
+        if(pm[i].PartitionNum == PartNum)
             // wow! return relative address
-            return (Addr - pm->PartitionRoot) >> Vcb->LB2B_Bits;
+            return (Addr - pm[i].PartitionRoot) >> Vcb->LB2B_Bits;
     }
     return 0;
 #endif // _X86_
@@ -252,6 +252,7 @@ UDFPartEnd(
             return (Vcb->Partitions[i].PartitionRoot +
                     Vcb->Partitions[i].PartitionLen);
     }
+    i = Vcb->PartitionMaps;
     return (Vcb->Partitions[i-1].PartitionRoot +
             Vcb->Partitions[i-1].PartitionLen);
 } // end UDFPartEnd()
@@ -311,6 +312,7 @@ EO_gpl:
         if(Vcb->Partitions[i].PartitionNum == PartNum)
             return Vcb->Partitions[i].PartitionLen;
     }
+    i = Vcb->PartitionMaps;
     return (Vcb->Partitions[i-1].PartitionRoot +
             Vcb->Partitions[i-1].PartitionLen);
 /*#endif // _X86_*/
@@ -707,14 +709,14 @@ UDFCheckSpaceAllocation_(
 #endif //UDF_CHECK_EXTENT_SIZE_ALIGNMENT
         len = ((Map[i].extLength & UDF_EXTENT_LENGTH_MASK)+BS-1) >> BSh;
         lba = Map[i].extLocation;
-        if((lba+len) > Vcb->LastPossibleLBA) {
-            // skip blocks beyond media boundary
-            if(lba > Vcb->LastPossibleLBA) {
-                ASSERT(FALSE);
-                i++;
-                continue;
-            }
-            len = Vcb->LastPossibleLBA - lba;
+        // skip blocks beyond media boundary
+        if(lba > Vcb->LastPossibleLBA) {
+            ASSERT(FALSE);
+            i++;
+            continue;
+        }
+        if(len > Vcb->LastPossibleLBA - lba + 1) {
+            len = Vcb->LastPossibleLBA - lba + 1;
         }
 
         // mark frag as XXX (see asUsed parameter)
@@ -836,14 +838,14 @@ UDFMarkSpaceAsXXXNoProtect_(
 #endif // UDF_DBG
         len = ((Map[i].extLength & UDF_EXTENT_LENGTH_MASK)+BS-1) >> BSh;
         lba = Map[i].extLocation;
-        if((lba+len) > Vcb->LastPossibleLBA) {
-            // skip blocks beyond media boundary
-            if(lba > Vcb->LastPossibleLBA) {
-                ASSERT(FALSE);
-                i++;
-                continue;
-            }
-            len = Vcb->LastPossibleLBA - lba;
+        // skip blocks beyond media boundary
+        if(lba > Vcb->LastPossibleLBA) {
+            ASSERT(FALSE);
+            i++;
+            continue;
+        }
+        if(len > Vcb->LastPossibleLBA - lba + 1) {
+            len = Vcb->LastPossibleLBA - lba + 1;
         }
 
 #ifdef UDF_TRACK_ONDISK_ALLOCATION

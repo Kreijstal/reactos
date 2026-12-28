@@ -287,441 +287,188 @@ UDFMergeMappings(
 } // end UDFMergeMappings()
 
 /*
-    This routine builds file mapping according to ShortAllocDesc (SHORT_AD)
-    array
+    This routine builds file mapping according to an array of allocation
+    descriptors. AllocMode tells their kind (SHORT_AD, LONG_AD or EXT_AD).
+    The array may be continued in other blocks, these are added
+    to AllocLoc->Mapping.
  */
 PEXTENT_MAP
-UDFShortAllocDescToMapping(
+UDFAllocDescToMapping(
     IN PVCB Vcb,
-    IN uint32 PartNum,
-    IN PSHORT_AD AllocDesc,
+    IN uint16 AllocMode,
+    IN uint32 PartNum,              // for SHORT_AD
+    IN int8* AllocDesc,
     IN uint32 AllocDescLength,
-    IN uint32 SubCallCount,
-    OUT PEXTENT_INFO AllocLoc
+ IN OUT PEXTENT_INFO AllocLoc       // .Mapping must be intialized (non-Zero)
     )
 {
-    uint32 i, lim, l, len, type;
-//    uint32 BSh;
-    PEXTENT_MAP Extent, Extent2, AllocMap;
+    uint32 i, n, lim, len, extLength, type, Size;
+    uint32 FragCount = 0;
+    PEXTENT_MAP Extent = NULL, Frag, AllocMap, NewMap;
     EXTENT_AD AllocExt;
-    PALLOC_EXT_DESC NextAllocDesc;
+    PALLOC_EXT_DESC NextAllocDesc = NULL;   // block with current descriptors
+    PALLOC_EXT_DESC NewAllocDesc;
     lb_addr locAddr;
     SIZE_T ReadBytes;
     EXTENT_INFO NextAllocLoc;
     BOOLEAN w2k_compat = FALSE;
+    BOOLEAN Continued;
 
-    ExtPrint(("UDFShortAllocDescToMapping: len=%x\n", AllocDescLength));
+    switch(AllocMode) {
+    case ICB_FLAG_AD_SHORT:
+        Size = sizeof(SHORT_AD);
+        break;
+    case ICB_FLAG_AD_LONG:
+        Size = sizeof(LONG_AD);
+        break;
+    case ICB_FLAG_AD_EXTENDED:
+        Size = sizeof(EXT_AD);
+        break;
+    default:
+        return NULL;
+    }
 
-    if(SubCallCount > ALLOC_DESC_MAX_RECURSE) return NULL;
+    do {
+        Continued = FALSE;
+        lim = AllocDescLength / Size;
+        ExtPrint(("UDFAllocDescToMapping: mode %x, len=%x\n", AllocMode, AllocDescLength));
 
-    locAddr.partitionReferenceNum = (uint16)PartNum;
-//    BSh = Vcb->BlockSizeBits;
-    l = ((lim = (AllocDescLength/sizeof(SHORT_AD))) + 1 ) * sizeof(EXTENT_AD);
-    Extent = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, l, MEM_EXTMAP_TAG);
-    if(!Extent) return NULL;
+        Frag = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, (lim+1) * sizeof(EXTENT_MAP), MEM_EXTMAP_TAG);
+        if(!Frag) goto err_exit;
 
-    NextAllocLoc.Offset = 0;
-
-    for(i=0;i<lim;i++) {
-        type = AllocDesc[i].extLength >> 30;
-        len  = AllocDesc[i].extLength & UDF_EXTENT_LENGTH_MASK;
-        ExtPrint(("ShExt: type %x, loc %x, len %x\n", type, AllocDesc[i].extPosition, len));
-        if(type == EXTENT_NEXT_EXTENT_ALLOCDESC) {
-            // read next frag of allocation descriptors if encountered
-            if(len < sizeof(ALLOC_EXT_DESC)) {
-                MyFreePool__(Extent);
-                return NULL;
+        for(i=0, n=0; i<lim; i++) {
+            if(AllocMode == ICB_FLAG_AD_SHORT) {
+                PSHORT_AD ShortAd = ((PSHORT_AD)AllocDesc) + i;
+                extLength = ShortAd->extLength;
+                locAddr.logicalBlockNum = ShortAd->extPosition;
+                locAddr.partitionReferenceNum = (uint16)PartNum;
+            } else if(AllocMode == ICB_FLAG_AD_LONG) {
+                PLONG_AD LongAd = ((PLONG_AD)AllocDesc) + i;
+                extLength = LongAd->extLength;
+                locAddr = LongAd->extLocation;
+            } else {
+                PEXT_AD ExtAd = ((PEXT_AD)AllocDesc) + i;
+                extLength = ExtAd->extLength;
+                locAddr = ExtAd->extLocation;
             }
-            NextAllocDesc = (PALLOC_EXT_DESC)MyAllocatePoolTag__(NonPagedPool, len, MEM_ALLOCDESC_TAG);
-            if(!NextAllocDesc) {
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            // record information about this frag
-            locAddr.logicalBlockNum = AllocDesc[i].extPosition;
-            AllocExt.extLength = len;
-            AllocExt.extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
-            if(AllocExt.extLocation == LBA_OUT_OF_EXTENT) {
-                UDFPrint(("bad address\n"));
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            NextAllocLoc.Mapping =
-            AllocMap = UDFExtentToMapping(&AllocExt);
-            NextAllocLoc.Length = len;
-            if(!AllocMap) {
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            AllocLoc->Mapping = UDFMergeMappings(AllocLoc->Mapping, AllocMap);
-            if(!AllocLoc->Mapping ||
-            // read this frag
-               !OS_SUCCESS(UDFReadExtent(Vcb, &NextAllocLoc,
-                                0, len, FALSE, (int8*)NextAllocDesc, &ReadBytes)))
-            {
+            type = extLength >> 30;
+            len  = extLength & UDF_EXTENT_LENGTH_MASK;
+            ExtPrint(("Ext: type %x, loc %x, len %x\n", type, locAddr.logicalBlockNum, len));
+
+            if(type == EXTENT_NEXT_EXTENT_ALLOCDESC) {
+                // read next frag of allocation descriptors if encountered
+                if(len < sizeof(ALLOC_EXT_DESC) || len > Vcb->LBlockSize ||
+                   ++FragCount > ALLOC_DESC_MAX_FRAGS) {
+                    UDFPrint(("bad continuation of allocation descriptors\n"));
+                    goto err_exit;
+                }
+                AllocExt.extLength = len;
+                AllocExt.extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
+                if(!AllocExt.extLocation || AllocExt.extLocation == LBA_OUT_OF_EXTENT) {
+                    UDFPrint(("bad address\n"));
+                    goto err_exit;
+                }
+                NewAllocDesc = (PALLOC_EXT_DESC)MyAllocatePoolTag__(NonPagedPool, len, MEM_ALLOCDESC_TAG);
+                if(!NewAllocDesc) goto err_exit;
+                // the descriptors we are reading now are not necessary any more
+                if(NextAllocDesc) MyFreePool__(NextAllocDesc);
+                NextAllocDesc = NewAllocDesc;
+
+                // record information about this frag
+                AllocMap = UDFExtentToMapping(&AllocExt);
+                if(!AllocMap) goto err_exit;
+                NextAllocLoc.Mapping = AllocMap;
+                NextAllocLoc.Length = len;
+                NextAllocLoc.Offset = 0;
+                NextAllocLoc.Flags = 0;
+                NextAllocLoc.Modified = FALSE;
+                AllocLoc->Mapping = UDFMergeMappings(AllocLoc->Mapping, AllocMap);
+                // read this frag
+                if(!AllocLoc->Mapping ||
+                   !OS_SUCCESS(UDFReadExtent(Vcb, &NextAllocLoc,
+                                    0, len, FALSE, (int8*)NextAllocDesc, &ReadBytes))) {
+                    MyFreePool__(AllocMap);
+                    goto err_exit;
+                }
                 MyFreePool__(AllocMap);
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
+                // check integrity
+                if((NextAllocDesc->descTag.tagIdent != TID_ALLOC_EXTENT_DESC) ||
+                   (NextAllocDesc->lengthAllocDescs > (len - sizeof(ALLOC_EXT_DESC))) ) {
+                    UDFPrint(("Integrity check failed\n"));
+                    UDFPrint(("NextAllocDesc->descTag.tagIdent = %x\n", NextAllocDesc->descTag.tagIdent));
+                    UDFPrint(("NextAllocDesc->lengthAllocDescs = %x\n", NextAllocDesc->lengthAllocDescs));
+                    UDFPrint(("len = %x\n", len));
+                    goto err_exit;
+                }
+                AllocDesc = (int8*)(NextAllocDesc+1);
+                AllocDescLength = NextAllocDesc->lengthAllocDescs;
+                Continued = TRUE;
+                break;
             }
-            MyFreePool__(AllocMap);
-            // check integrity
-            if((NextAllocDesc->descTag.tagIdent != TID_ALLOC_EXTENT_DESC) ||
-               (NextAllocDesc->lengthAllocDescs > (len - sizeof(ALLOC_EXT_DESC))) ) {
-                UDFPrint(("Integrity check failed\n"));
-                UDFPrint(("NextAllocDesc->descTag.tagIdent = %x\n", NextAllocDesc->descTag.tagIdent));
-                UDFPrint(("NextAllocDesc->lengthAllocDescs = %x\n", NextAllocDesc->lengthAllocDescs));
-                UDFPrint(("len = %x\n", len));
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            // perform recursive call to obtain mapping
-            NextAllocLoc.Flags = 0;
-            Extent2 = UDFShortAllocDescToMapping(Vcb, PartNum, (PSHORT_AD)(NextAllocDesc+1),
-                                      NextAllocDesc->lengthAllocDescs, SubCallCount+1, AllocLoc);
-            if(!Extent2) {
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            UDFCheckSpaceAllocation(Vcb, 0, Extent2, AS_USED); // check if used
-            // and merge this 2 mappings into 1
-            Extent[i].extLength = 0;
-            Extent[i].extLocation = 0;
-            Extent = UDFMergeMappings(Extent, Extent2);
-
-            if(NextAllocLoc.Flags & EXTENT_FLAG_2K_COMPAT) {
-                ExtPrint(("w2k-compat\n"));
-                AllocLoc->Flags |= EXTENT_FLAG_2K_COMPAT;
-            }
-
-            MyFreePool__(Extent2);
-            return Extent;
-        }
-        //
-#ifdef UDF_CHECK_EXTENT_SIZE_ALIGNMENT
-        ASSERT(!(len & (Vcb->LBlockSize-1) ));
-#endif //UDF_CHECK_EXTENT_SIZE_ALIGNMENT
-        if(len & (Vcb->LBlockSize-1)) {
-            w2k_compat = TRUE;
-        }
-        Extent[i].extLength = (len+Vcb->LBlockSize-1) & ~(Vcb->LBlockSize-1);
-        locAddr.logicalBlockNum = AllocDesc[i].extPosition;
-        // Note: for compatibility Adaptec DirectCD we check 'len' here
-        //       That strange implementation records bogus extLocation in terminal entries
-        if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED && len) {
-            Extent[i].extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
-            if(Extent[i].extLocation == LBA_OUT_OF_EXTENT) {
-                UDFPrint(("bad address (2)\n"));
-                MyFreePool__(Extent);
-                return NULL;
-            }
-        } else {
-            Extent[i].extLocation = 0;
-        }
-        if(!len) {
             // some UDF implementations set strange AllocDesc sequence length,
             // but terminates it with zeros in proper place, so handle
             // this case
-            ASSERT(i>=(lim-1));
-            ASSERT(!Extent[i].extLength);
-            Extent[i].extLocation = 0;
-            if(/*!SubCallCount &&*/ w2k_compat) {
-                ExtPrint(("w2k-compat\n"));
-                AllocLoc->Flags |= EXTENT_FLAG_2K_COMPAT;
-            }
-            return Extent;
-        }
-        Extent[i].extLength |= (type << 30);
-    }
-    // set terminator
-    Extent[i].extLength = 0;
-    Extent[i].extLocation = 0;
+            if(!len) break;
 
-    if(/*!SubCallCount &&*/ w2k_compat) {
+#ifdef UDF_CHECK_EXTENT_SIZE_ALIGNMENT
+            ASSERT(!(len & (Vcb->LBlockSize-1) ));
+#endif //UDF_CHECK_EXTENT_SIZE_ALIGNMENT
+            if(len & (Vcb->LBlockSize-1)) {
+                w2k_compat = TRUE;
+                len = (len+Vcb->LBlockSize-1) & ~(Vcb->LBlockSize-1);
+                if(len & ~UDF_EXTENT_LENGTH_MASK) {
+                    UDFPrint(("bad extent length\n"));
+                    goto err_exit;
+                }
+            }
+            // Note: for compatibility Adaptec DirectCD we check 'len' before.
+            //       That strange implementation records bogus extLocation in terminal entries
+            if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED) {
+                Frag[n].extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
+                if(!Frag[n].extLocation || Frag[n].extLocation == LBA_OUT_OF_EXTENT ||
+                   (len >> Vcb->BlockSizeBits) - 1 > Vcb->LastPossibleLBA - Frag[n].extLocation) {
+                    UDFPrint(("bad address (2)\n"));
+                    goto err_exit;
+                }
+            } else {
+                Frag[n].extLocation = 0;
+            }
+            Frag[n].extLength = len | (type << 30);
+            n++;
+        }
+        // set terminator
+        Frag[n].extLength = 0;
+        Frag[n].extLocation = 0;
+
+        // append this frag to the mapping
+        if(!Extent) {
+            Extent = Frag;
+        } else {
+            if(n) {
+                NewMap = UDFMergeMappings(Extent, Frag);
+                if(!NewMap) goto err_exit;
+                Extent = NewMap;
+            }
+            MyFreePool__(Frag);
+        }
+        Frag = NULL;
+    } while(Continued);
+
+    if(NextAllocDesc) MyFreePool__(NextAllocDesc);
+
+    if(w2k_compat && AllocMode == ICB_FLAG_AD_SHORT) {
         ExtPrint(("w2k-compat\n"));
         AllocLoc->Flags |= EXTENT_FLAG_2K_COMPAT;
     }
 
     return Extent;
-} // end UDFShortAllocDescToMapping()
 
-/*
-    This routine builds file mapping according to LongAllocDesc (LONG_AD)
-    array
- */
-PEXTENT_MAP
-UDFLongAllocDescToMapping(
-    IN PVCB Vcb,
-    IN PLONG_AD AllocDesc,
-    IN uint32 AllocDescLength,
-    IN uint32 SubCallCount,
-    OUT PEXTENT_INFO AllocLoc // .Mapping must be intialized (non-Zero)
-    )
-{
-    uint32 i, lim, l, len, type;
-//    uint32 BSh;
-    PEXTENT_MAP Extent, Extent2, AllocMap;
-    EXTENT_AD AllocExt;
-    PALLOC_EXT_DESC NextAllocDesc;
-    SIZE_T ReadBytes;
-    EXTENT_INFO NextAllocLoc;
-
-    ExtPrint(("UDFLongAllocDescToMapping: len=%x\n", AllocDescLength));
-
-    if(SubCallCount > ALLOC_DESC_MAX_RECURSE) return NULL;
-
-//    BSh = Vcb->BlockSizeBits;
-    l = ((lim = (AllocDescLength/sizeof(LONG_AD))) + 1 ) * sizeof(EXTENT_AD);
-    Extent = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, l, MEM_EXTMAP_TAG);
-    if(!Extent) return NULL;
-
-    NextAllocLoc.Offset = 0;
-
-    for(i=0;i<lim;i++) {
-        type = AllocDesc[i].extLength >> 30;
-        len  = AllocDesc[i].extLength & UDF_EXTENT_LENGTH_MASK;
-        ExtPrint(("LnExt: type %x, loc %x (%x:%x), len %x\n", type, UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation)),
-            AllocDesc[i].extLocation.partitionReferenceNum, AllocDesc[i].extLocation.logicalBlockNum,
-            len));
-        if(type == EXTENT_NEXT_EXTENT_ALLOCDESC) {
-            // read next frag of allocation descriptors if encountered
-            if(len < sizeof(ALLOC_EXT_DESC)) {
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            NextAllocDesc = (PALLOC_EXT_DESC)MyAllocatePoolTag__(NonPagedPool, len, MEM_ALLOCDESC_TAG);
-            if(!NextAllocDesc) {
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            // record information about this frag
-            AllocExt.extLength = len;
-            AllocExt.extLocation = UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation));
-            if(AllocExt.extLocation == LBA_OUT_OF_EXTENT) {
-                UDFPrint(("bad address\n"));
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            NextAllocLoc.Mapping =
-            AllocMap = UDFExtentToMapping(&AllocExt);
-            NextAllocLoc.Length = len;
-            if(!AllocMap) {
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            AllocLoc->Mapping = UDFMergeMappings(AllocLoc->Mapping, AllocMap);
-            if(!AllocLoc->Mapping ||
-            // read this frag
-               !OS_SUCCESS(UDFReadExtent(Vcb, &NextAllocLoc,
-                                0, len, FALSE, (int8*)NextAllocDesc, &ReadBytes)))
-            {
-                MyFreePool__(AllocMap);
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            MyFreePool__(AllocMap);
-            // check integrity
-            if((NextAllocDesc->descTag.tagIdent != TID_ALLOC_EXTENT_DESC) ||
-               (NextAllocDesc->lengthAllocDescs > (len - sizeof(ALLOC_EXT_DESC))) ) {
-                UDFPrint(("Integrity check failed\n"));
-                UDFPrint(("NextAllocDesc->descTag.tagIdent = %x\n", NextAllocDesc->descTag.tagIdent));
-                UDFPrint(("NextAllocDesc->lengthAllocDescs = %x\n", NextAllocDesc->lengthAllocDescs));
-                UDFPrint(("len = %x\n", len));
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            // perform recursive call to obtain mapping
-            Extent2 = UDFLongAllocDescToMapping(Vcb, (PLONG_AD)(NextAllocDesc+1),
-                                      NextAllocDesc->lengthAllocDescs, SubCallCount+1, AllocLoc);
-            if(!Extent2) {
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            // and merge this 2 mappings into 1
-            Extent[i].extLength = 0;
-            Extent[i].extLocation = 0;
-            Extent = UDFMergeMappings(Extent, Extent2);
-            MyFreePool__(Extent2);
-            return Extent;
-        }
-        //
-        Extent[i].extLength = len;
-#ifdef UDF_CHECK_EXTENT_SIZE_ALIGNMENT
-        ASSERT(!(len & (Vcb->LBlockSize-1) ));
-#endif //UDF_CHECK_EXTENT_SIZE_ALIGNMENT
-        Extent[i].extLength = (len+Vcb->LBlockSize-1) & ~(Vcb->LBlockSize-1);
-        // Note: for compatibility Adaptec DirectCD we check 'len' here
-        //       That strange implementation records bogus extLocation in terminal entries
-        if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED && len) {
-            Extent[i].extLocation = UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation));
-            if(Extent[i].extLocation == LBA_OUT_OF_EXTENT) {
-                UDFPrint(("bad address (2)\n"));
-                MyFreePool__(Extent);
-                return NULL;
-            }
-        } else {
-            Extent[i].extLocation = 0;
-        }
-        if(!len) {
-            // some UDF implementations set strange AllocDesc sequence length,
-            // but terminates it with zeros in proper place, so handle
-            // this case
-            Extent[i].extLocation = 0;
-            return Extent;
-        }
-        Extent[i].extLength |= (type << 30);
-    }
-    // set terminator
-    Extent[i].extLength = 0;
-    Extent[i].extLocation = 0;
-
-    return Extent;
-} // end UDFLongAllocDescToMapping()
-
-/*
-    This routine builds file mapping according to ExtendedAllocDesc (EXT_AD)
-    array
- */
-PEXTENT_MAP
-UDFExtAllocDescToMapping(
-    IN PVCB Vcb,
-    IN PEXT_AD AllocDesc,
-    IN uint32 AllocDescLength,
-    IN uint32 SubCallCount,
-    OUT PEXTENT_INFO AllocLoc // .Mapping must be intialized (non-Zero)
-    )
-{
-    uint32 i, lim, l, len, type;
-//    uint32 BSh;
-    PEXTENT_MAP Extent, Extent2, AllocMap;
-    EXTENT_AD AllocExt;
-    PALLOC_EXT_DESC NextAllocDesc;
-    SIZE_T ReadBytes;
-    EXTENT_INFO NextAllocLoc;
-
-    ExtPrint(("UDFExtAllocDescToMapping: len=%x\n", AllocDescLength));
-
-    if(SubCallCount > ALLOC_DESC_MAX_RECURSE) return NULL;
-
-//    BSh = Vcb->BlockSizeBits;
-    l = ((lim = (AllocDescLength/sizeof(EXT_AD))) + 1 ) * sizeof(EXTENT_AD);
-    Extent = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, l, MEM_EXTMAP_TAG);
-    if(!Extent) return NULL;
-
-    NextAllocLoc.Offset = 0;
-
-    for(i=0;i<lim;i++) {
-        type = AllocDesc[i].extLength >> 30;
-        len  = AllocDesc[i].extLength & UDF_EXTENT_LENGTH_MASK;
-        ExtPrint(("ExExt: type %x, loc %x, len %x\n", type, UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation)), len));
-        if(type == EXTENT_NEXT_EXTENT_ALLOCDESC) {
-            // read next frag of allocation descriptors if encountered
-            if(len < sizeof(ALLOC_EXT_DESC)) {
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            NextAllocDesc = (PALLOC_EXT_DESC)MyAllocatePoolTag__(NonPagedPool, len, MEM_ALLOCDESC_TAG);
-            if(!NextAllocDesc) {
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            // record information about this frag
-            AllocExt.extLength = len;
-            AllocExt.extLocation = UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation));
-            if(AllocExt.extLocation == LBA_OUT_OF_EXTENT) {
-                UDFPrint(("bad address\n"));
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            NextAllocLoc.Mapping =
-            AllocMap = UDFExtentToMapping(&AllocExt);
-            NextAllocLoc.Length = len;
-            if(!AllocMap) {
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            AllocLoc->Mapping = UDFMergeMappings(AllocLoc->Mapping, AllocMap);
-            if(!AllocLoc->Mapping ||
-            // read this frag
-               !OS_SUCCESS(UDFReadExtent(Vcb, &NextAllocLoc,
-                                0, len, FALSE, (int8*)NextAllocDesc, &ReadBytes)))
-            {
-                MyFreePool__(AllocMap);
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            MyFreePool__(AllocMap);
-            // check integrity
-            if((NextAllocDesc->descTag.tagIdent != TID_ALLOC_EXTENT_DESC) ||
-               (NextAllocDesc->lengthAllocDescs > (len - sizeof(ALLOC_EXT_DESC))) ) {
-                UDFPrint(("Integrity check failed\n"));
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            // perform recursive call to obtain mapping
-            Extent2 = UDFExtAllocDescToMapping(Vcb, (PEXT_AD)(NextAllocDesc+1),
-                                      NextAllocDesc->lengthAllocDescs, SubCallCount+1, AllocLoc);
-            if(!Extent2) {
-                MyFreePool__(NextAllocDesc);
-                MyFreePool__(Extent);
-                return NULL;
-            }
-            // and merge this 2 mappings into 1
-            Extent[i].extLength = 0;
-            Extent[i].extLocation = 0;
-            Extent = UDFMergeMappings(Extent, Extent2);
-            MyFreePool__(Extent2);
-            return Extent;
-        }
-/*        if((AllocDesc[i].extLength & UDF_EXTENT_LENGTH_MASK) > // Uncomment!!!
-           (AllocDesc[i].recordedLength & UDF_EXTENT_LENGTH_MASK)) {
-            Extent[i].extLength = AllocDesc[i].recordedLength;
-            Extent[i].extLocation = UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation));
-        }*/
-        Extent[i].extLength = len;
-#ifdef UDF_CHECK_EXTENT_SIZE_ALIGNMENT
-        ASSERT(!(len & (Vcb->LBlockSize-1) ));
-#endif //UDF_CHECK_EXTENT_SIZE_ALIGNMENT
-        // Note: for compatibility Adaptec DirectCD we check 'len' here
-        //       That strange implementation records bogus extLocation in terminal entries
-        if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED && len) {
-            Extent[i].extLocation = UDFPartLbaToPhys(Vcb,&(AllocDesc[i].extLocation));
-            if(Extent[i].extLocation == LBA_OUT_OF_EXTENT) {
-                UDFPrint(("bad address (2)\n"));
-                MyFreePool__(Extent);
-                return NULL;
-            }
-        } else {
-            Extent[i].extLocation = 0;
-        }
-        if(!len) {
-            // some UDF implementations set strange AllocDesc sequence length,
-            // but terminates it with zeros in proper place, so handle
-            // this case
-            Extent[i].extLocation = 0;
-            return Extent;
-        }
-        Extent[i].extLength |= (type << 30);
-    }
-    // set terminator
-    Extent[i].extLength = 0;
-    Extent[i].extLocation = 0;
-
-    return Extent;
-} // end UDFExtAllocDescToMapping()
+err_exit:
+    if(NextAllocDesc) MyFreePool__(NextAllocDesc);
+    if(Frag) MyFreePool__(Frag);
+    if(Extent) MyFreePool__(Extent);
+    return NULL;
+} // end UDFAllocDescToMapping()
 
 
 /*
@@ -785,16 +532,10 @@ UDFReadMappingFromXEntry(
     AllocLoc->Flags |= EXTENT_FLAG_VERIFY; // for metadata
 
     switch (AllocMode) {
-    case ICB_FLAG_AD_SHORT: {
-        Extent = UDFShortAllocDescToMapping(Vcb, PartNum, (PSHORT_AD)AllocDescs, len, 0, AllocLoc);
-        break;
-    }
-    case ICB_FLAG_AD_LONG: {
-        Extent = UDFLongAllocDescToMapping(Vcb, (PLONG_AD)AllocDescs, len, 0, AllocLoc);
-        break;
-    }
+    case ICB_FLAG_AD_SHORT:
+    case ICB_FLAG_AD_LONG:
     case ICB_FLAG_AD_EXTENDED: {
-        Extent = UDFExtAllocDescToMapping(Vcb, (PEXT_AD)AllocDescs, len, 0, AllocLoc);
+        Extent = UDFAllocDescToMapping(Vcb, AllocMode, PartNum, AllocDescs, len, AllocLoc);
         break;
     }
     default : {  // case ICB_FLAG_AD_IN_ICB

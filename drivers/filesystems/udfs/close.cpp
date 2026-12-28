@@ -243,6 +243,9 @@ UDFCommonClose(
                 try_return(RC = STATUS_SUCCESS);
             // do standard Close if we can't Delay this opeartion
             AdPrint(("   Cant queue Close Irp, status=%x\n", RC));
+            // The rest needs the Vcb as before
+            UDFAcquireResourceShared(&(Vcb->VCBResource), TRUE);
+            AcquiredVcb = TRUE;
         }
 #endif //UDF_DELAYED_CLOSE
 
@@ -594,6 +597,15 @@ UDFCleanUpFcbChain(
                 fi = ParentFI;
                 // free old parent's resource...
                 if(fi) {
+                    // A file opened relative to a directory has references only
+                    // up to there. Take one, so that the parent stays valid
+                    // until we have checked it, and to see whether someone
+                    // else still uses it.
+                    if(!TreeLength) {
+                        UDFInterlockedIncrement((PLONG)&(ParentFcb->ReferenceCount));
+                        UDFInterlockedIncrement((PLONG)&(ParentFcb->NTRequiredFCB->CommonRefCount));
+                        TreeLength = 1;
+                    }
                     UDF_CHECK_PAGING_IO_RESOURCE(ParentFcb->NTRequiredFCB);
                     UDFReleaseResource(&(ParentFcb->NTRequiredFCB->MainResource));
                 } else {
