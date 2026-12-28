@@ -14,6 +14,7 @@ list(APPEND SOURCE
     GetOwnerModuleFromUdpEntry.c
     icmp.c
     IcmpFlood.c
+    InterfaceChange.c
     IpForwardEntry.c
     IpHelperV2.c
     NotifyIpInterfaceChange.c

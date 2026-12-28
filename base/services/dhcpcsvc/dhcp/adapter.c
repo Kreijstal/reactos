@@ -355,6 +355,7 @@ IsReconnectHackNeeded(PDHCP_ADAPTER Adapter, const MIB_IFROW* IfEntry)
 
         if (GetAdaptersInfo(AdapterInfo, &Size) != NO_ERROR)
         {
+            HeapFree(GetProcessHeap(), 0, AdapterInfo);
             ApiLock();
             return FALSE;
         }
@@ -485,12 +486,18 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
            DH_DbgPrint(MID_TRACE,("Error %d, New Buffer Size: %d\n", Error, Size));
            free( Table );
            Table = (PMIB_IFTABLE) malloc( Size );
+           if( !Table ) {
+               Size = 0;
+               Error = ERROR_NOT_ENOUGH_MEMORY;
+               break;
+           }
        }
 
        if( Error != NO_ERROR )
        {
            HANDLE Events[2] = { hStopEvent, hAdapterDiscoveryEvent };
-           DWORD WaitResult = WaitForMultipleObjects(ARRAYSIZE(Events), Events, FALSE, INFINITE);
+           /* Nobody tells us when it works again, so try it again soon */
+           DWORD WaitResult = WaitForMultipleObjects(ARRAYSIZE(Events), Events, FALSE, 3000);
            if (WaitResult == WAIT_OBJECT_0)
            {
                DPRINT("Stopping the discovery thread!\n");
