@@ -2192,9 +2192,11 @@ VOID
 NTAPI
 IopCancelRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
 {
+    /* The drivers may open the device again when they get the IRP */
+    PiSetDeviceStackRemovePending(DeviceObject, FALSE);
+
     /* Drivers should never fail a IRP_MN_CANCEL_REMOVE_DEVICE request */
     PiIrpSendRemoveCheckVpb(DeviceObject, IRP_MN_CANCEL_REMOVE_DEVICE);
-    PiSetDeviceStackRemovePending(DeviceObject, FALSE);
 
     PiNotifyTargetDeviceChange(&GUID_TARGET_DEVICE_REMOVE_CANCELLED, DeviceObject, NULL);
 }

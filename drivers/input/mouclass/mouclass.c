@@ -908,6 +908,33 @@ ReleasePortDevice(
     }
 }
 
+/* Open our own handle to the port device: its driver reads as long as it is open */
+static NTSTATUS
+OpenPortDevice(
+    IN PPORT_DEVICE_EXTENSION DeviceExtension)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK Iosb;
+    NTSTATUS Status;
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &DeviceExtension->InterfaceName,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+
+    Status = ZwOpenFile(&DeviceExtension->FileHandle,
+                        FILE_READ_DATA,
+                        &ObjectAttributes,
+                        &Iosb,
+                        0,
+                        0);
+    if (!NT_SUCCESS(Status))
+        DeviceExtension->FileHandle = NULL;
+
+    return Status;
+}
+
 static NTSTATUS NTAPI
 ClassPnp(
     IN PDEVICE_OBJECT DeviceObject,
@@ -915,8 +942,6 @@ ClassPnp(
 {
     PPORT_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
 
     switch (IrpSp->MinorFunction)
@@ -933,20 +958,7 @@ ClassPnp(
 
             if (NT_SUCCESS(Status))
             {
-                InitializeObjectAttributes(&ObjectAttributes,
-                                           &DeviceExtension->InterfaceName,
-                                           OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                                           NULL,
-                                           NULL);
-
-                Status = ZwOpenFile(&DeviceExtension->FileHandle,
-                                    FILE_READ_DATA,
-                                    &ObjectAttributes,
-                                    &Iosb,
-                                    0,
-                                    0);
-                if (!NT_SUCCESS(Status))
-                    DeviceExtension->FileHandle = NULL;
+                Status = OpenPortDevice(DeviceExtension);
             }
             else
                 DeviceExtension->FileHandle = NULL;
@@ -959,6 +971,20 @@ ClassPnp(
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return Status;
 
+        case IRP_MN_CANCEL_REMOVE_DEVICE:
+            /* The device stays: open it again, if it was started */
+            if (IoForwardIrpSynchronously(DeviceExtension->LowerDevice, Irp) &&
+                DeviceExtension->InterfaceEnabled && !DeviceExtension->FileHandle)
+            {
+                OpenPortDevice(DeviceExtension);
+            }
+            Status = STATUS_SUCCESS;
+            Irp->IoStatus.Status = Status;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return Status;
+
+        case IRP_MN_QUERY_REMOVE_DEVICE:
+            /* A device that is open is not removed, so our own handle has to go */
         case IRP_MN_STOP_DEVICE:
             if (DeviceExtension->FileHandle)
             {
