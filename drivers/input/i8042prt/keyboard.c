@@ -188,19 +188,12 @@ i8042PacketDpc(
 	}
 }
 
-static VOID NTAPI
-i8042PowerWorkItem(
-	IN PDEVICE_OBJECT DeviceObject,
-	IN PVOID Context)
+static VOID
+i8042ReportPowerKey(
+	IN PI8042_KEYBOARD_EXTENSION DeviceExtension)
 {
-	PI8042_KEYBOARD_EXTENSION DeviceExtension;
 	PIRP WaitingIrp;
 	NTSTATUS Status;
-
-	UNREFERENCED_PARAMETER(DeviceObject);
-
-	__analysis_assume(Context != NULL);
-	DeviceExtension = Context;
 
 	/* See https://learn.microsoft.com/en-us/archive/blogs/doronh/how-ps2-and-hid-keyboads-report-power-button-events */
 
@@ -274,6 +267,21 @@ i8042PowerWorkItem(
 	}
 }
 
+static VOID NTAPI
+i8042PowerWorkItem(
+	IN PDEVICE_OBJECT DeviceObject,
+	IN PVOID Context)
+{
+	PI8042_KEYBOARD_EXTENSION DeviceExtension = Context;
+
+	UNREFERENCED_PARAMETER(DeviceObject);
+
+	i8042ReportPowerKey(DeviceExtension);
+
+	/* The device may be removed from here on */
+	KeSetEvent(&DeviceExtension->PowerWorkDone, IO_NO_INCREMENT, FALSE);
+}
+
 /* Return TRUE if it was a power key */
 static BOOLEAN
 HandlePowerKeys(
@@ -308,11 +316,14 @@ HandlePowerKeys(
 	/* Our work can only be done at passive level, so use a workitem */
 	DeviceExtension->NewCaps |= KeyPress;
 	InterlockedExchange((PLONG)&DeviceExtension->LastPowerKey, KeyPress);
-	IoQueueWorkItem(
-		DeviceExtension->PowerWorkItem,
-		&i8042PowerWorkItem,
-		DelayedWorkQueue,
-		DeviceExtension);
+	if (KeResetEvent(&DeviceExtension->PowerWorkDone))
+	{
+		IoQueueWorkItem(
+			DeviceExtension->PowerWorkItem,
+			&i8042PowerWorkItem,
+			DelayedWorkQueue,
+			DeviceExtension);
+	}
 	return TRUE;
 }
 
@@ -579,6 +590,7 @@ i8042KbdInternalDeviceControl(
 				&DeviceExtension->DpcKeyboard,
 				i8042KbdDpcRoutine,
 				DeviceExtension);
+			KeInitializeEvent(&DeviceExtension->PowerWorkDone, NotificationEvent, TRUE);
 			DeviceExtension->PowerWorkItem = IoAllocateWorkItem(DeviceObject);
 			if (!DeviceExtension->PowerWorkItem)
 			{
