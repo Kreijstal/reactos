@@ -1227,6 +1227,12 @@ NtfsMakeAttributeSparse(PNTFS_VCB Vcb,
                         PFILE_RECORD_HEADER FileRecord);
 
 NTSTATUS
+NtfsSetMcbRun(PLARGE_MCB Mcb,
+              LONGLONG Vcn,
+              LONGLONG Lcn,
+              LONGLONG Count);
+
+NTSTATUS
 NtfsAllocateSparseRange(PNTFS_VCB Vcb,
                         PNTFS_ATTR_CONTEXT AttrContext,
                         ULONG AttrOffset,

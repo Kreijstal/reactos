@@ -2137,9 +2137,9 @@ NtfsMoveClusters(PDEVICE_EXTENSION DeviceExt,
 
     if (NT_SUCCESS(Status))
     {
-        FsRtlRemoveLargeMcbEntry(&Context->DataRunsMCB, Vcn, Count);
-        if (!FsRtlAddLargeMcbEntry(&Context->DataRunsMCB, Vcn, Lcn, Count))
-            Status = STATUS_INSUFFICIENT_RESOURCES;
+        Status = NtfsSetMcbRun(&Context->DataRunsMCB, Vcn, -1, Count);
+        if (NT_SUCCESS(Status))
+            Status = NtfsSetMcbRun(&Context->DataRunsMCB, Vcn, Lcn, Count);
     }
     if (NT_SUCCESS(Status))
         Status = NtfsStoreMappingPairs(DeviceExt, Context, AttrOffset, Holder,
