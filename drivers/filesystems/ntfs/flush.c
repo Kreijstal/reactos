@@ -70,32 +70,19 @@ NtfsFlushVolumeStream(PDEVICE_EXTENSION Vcb)
     return NtfsFlushDevice(Vcb->StorageDevice);
 }
 
-/* Make one file durable, as Windows NTFS does: its data, and the log.
- * Metadata reaches the volume stream only after the records of its changes
- * are logged (lfslog.c), so once the log is forced recovery redoes whatever
- * of it is not on disk; the file's data is not logged, so the clusters it
- * occupies are written. The rest of the volume stream - other files' data,
- * metadata the log covers - stays for the lazy writer. A change the log does
- * not cover (an unlogged write, a page the dirty page table lost) takes a
- * checkpoint, which writes the whole volume stream then; without a log, or
- * when the file's clusters are unknown, the whole stream is flushed. */
+/* Write the clusters of a range of a file from the volume stream to the disk.
+ * *Known tells whether the clusters could be found; if not, nothing is done. */
 static
 NTSTATUS
-NtfsFlushFileStream(PDEVICE_EXTENSION Vcb, PFILE_OBJECT FileObject)
+NtfsFlushFileClusters(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, LONGLONG Start, LONGLONG End, PBOOLEAN Known)
 {
-    PNTFS_FCB Fcb = FileObject->FsContext;
     PFILE_RECORD_HEADER FileRecord;
     PNTFS_ATTR_CONTEXT DataContext = NULL;
     IO_STATUS_BLOCK IoStatus;
     NTSTATUS Status;
     ULONG Index;
 
-    Status = NtfsFlushFileCache(FileObject, FALSE);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    if (!NtfsLfsWriterEnabled(Vcb->LfsWriter) || Vcb->StreamFileObject == NULL)
-        return NtfsFlushVolumeStream(Vcb);
+    *Known = FALSE;
 
     FileRecord = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
     if (FileRecord == NULL)
@@ -105,22 +92,33 @@ NtfsFlushFileStream(PDEVICE_EXTENSION Vcb, PFILE_OBJECT FileObject)
     Status = ReadFileRecord(Vcb, Fcb->MFTIndex, FileRecord);
     if (NT_SUCCESS(Status))
         Status = FindAttribute(Vcb, FileRecord, AttributeData, Fcb->Stream, wcslen(Fcb->Stream), &DataContext, NULL);
+    if (NT_SUCCESS(Status))
+        *Known = TRUE;
+    /* Resident data is in the file record, which the log covers */
     if (NT_SUCCESS(Status) && DataContext->pRecord->IsNonResident)
     {
         LONGLONG Vcn, Lcn, Count;
 
-        /* Resident data is in the file record, which the log covers */
+        /* A compression unit is stored as a whole */
+        if (DataContext->pRecord->NonResident.CompressionUnit != 0)
+        {
+            Start = 0;
+            End = MAXLONGLONG;
+        }
+
         for (Index = 0;
              NT_SUCCESS(Status) && FsRtlGetNextLargeMcbEntry(&DataContext->DataRunsMCB, Index, &Vcn, &Lcn, &Count);
              Index++)
         {
             LARGE_INTEGER Offset;
+            LONGLONG RunStart = Vcn * Vcb->NtfsInfo.BytesPerCluster;
+            LONGLONG RunEnd = RunStart + Count * Vcb->NtfsInfo.BytesPerCluster;
             LONGLONG Length;
 
-            if (Lcn == -1)
+            if (Lcn == -1 || RunEnd <= Start || RunStart >= End)
                 continue;
-            Offset.QuadPart = Lcn * Vcb->NtfsInfo.BytesPerCluster;
-            Length = Count * Vcb->NtfsInfo.BytesPerCluster;
+            Offset.QuadPart = Lcn * Vcb->NtfsInfo.BytesPerCluster + max(Start - RunStart, 0);
+            Length = min(End, RunEnd) - max(Start, RunStart);
             while (Length > 0 && NT_SUCCESS(Status))
             {
                 ULONG Chunk = (ULONG)min(Length, (LONGLONG)(MAXULONG & ~(PAGE_SIZE - 1)));
@@ -137,12 +135,37 @@ NtfsFlushFileStream(PDEVICE_EXTENSION Vcb, PFILE_OBJECT FileObject)
     ExReleaseResourceLite(&Fcb->MainResource);
     ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
 
-    if (!NT_SUCCESS(Status))
+    return Status;
+}
+
+/* Make a range of a file durable, as Windows NTFS does: its data, and the log.
+ * Metadata reaches the volume stream only after the records of its changes
+ * are logged (lfslog.c), so once the log is forced recovery redoes whatever
+ * of it is not on disk; the file's data is not logged, so the clusters it
+ * occupies are written. The rest of the volume stream - other files' data,
+ * metadata the log covers - stays for the lazy writer. A change the log does
+ * not cover (an unlogged write, a page the dirty page table lost) takes a
+ * checkpoint, which writes the whole volume stream then; without a log, or
+ * when the file's clusters are unknown, the whole stream is flushed. */
+static
+NTSTATUS
+NtfsFlushFileData(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, LONGLONG Start, LONGLONG End)
+{
+    NTSTATUS Status;
+    BOOLEAN Known;
+
+    if (!NtfsLfsWriterEnabled(Vcb->LfsWriter) || Vcb->StreamFileObject == NULL)
+        return NtfsFlushVolumeStream(Vcb);
+
+    Status = NtfsFlushFileClusters(Vcb, Fcb, Start, End, &Known);
+    if (!Known)
     {
         /* No data stream (a directory), or its runs are unknown: the whole
          * volume stream holds whatever it has */
         return NtfsFlushVolumeStream(Vcb);
     }
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     /* The records of the file's metadata changes, or a checkpoint when the
      * log alone cannot redo them; then a barrier behind the data */
@@ -153,6 +176,39 @@ NtfsFlushFileStream(PDEVICE_EXTENSION Vcb, PFILE_OBJECT FileObject)
     if (NT_SUCCESS(Status))
         Status = NtfsFlushDevice(Vcb->StorageDevice);
     return Status;
+}
+
+static
+NTSTATUS
+NtfsFlushFileStream(PDEVICE_EXTENSION Vcb, PFILE_OBJECT FileObject)
+{
+    NTSTATUS Status;
+
+    Status = NtfsFlushFileCache(FileObject, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    return NtfsFlushFileData(Vcb, FileObject->FsContext, 0, MAXLONGLONG);
+}
+
+/* Finish a write that does not stay in memory. The data is in the volume
+ * stream now. An unbuffered write has it on the disk when it returns, and
+ * write-through also makes the metadata durable. No locks of the file may
+ * be held. */
+NTSTATUS
+NtfsWriteThroughRange(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, LONGLONG Offset, ULONG Length, BOOLEAN Durable)
+{
+    NTSTATUS Status;
+    BOOLEAN Known;
+
+    if (Durable)
+        return NtfsFlushFileData(Vcb, Fcb, Offset, Offset + Length);
+
+    if (Vcb->StreamFileObject == NULL)
+        return STATUS_SUCCESS;
+
+    Status = NtfsFlushFileClusters(Vcb, Fcb, Offset, Offset + Length, &Known);
+    return Known ? Status : NtfsFlushVolumeStream(Vcb);
 }
 
 /* Flush before invalidation, and leave dirty pages intact on an I/O error. */

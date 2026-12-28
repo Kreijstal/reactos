@@ -1354,6 +1354,9 @@ NTSTATUS
 NtfsFlushVolumeStream(PDEVICE_EXTENSION Vcb);
 
 NTSTATUS
+NtfsWriteThroughRange(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, LONGLONG Offset, ULONG Length, BOOLEAN Durable);
+
+NTSTATUS
 NtfsFlushFileCache(PFILE_OBJECT FileObject, BOOLEAN Purge);
 
 
