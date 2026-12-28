@@ -106,6 +106,15 @@ SwDispatchPnp(
 
     DPRINT("SwDispatchPnp ChildDevice %u Request %x\n", ChildDevice, IoStack->MinorFunction);
 
+    if (!ChildDevice &&
+        (IoStack->MinorFunction == IRP_MN_QUERY_REMOVE_DEVICE || IoStack->MinorFunction == IRP_MN_QUERY_STOP_DEVICE))
+    {
+        /* the bus stays, see IRP_MN_QUERY_PNP_DEVICE_STATE */
+        Irp->IoStatus.Status = STATUS_DEVICE_BUSY;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_DEVICE_BUSY;
+    }
+
     /* let ks handle it */
     Status = KsServiceBusEnumPnpRequest(DeviceObject, Irp);
 
@@ -175,7 +184,7 @@ SwDispatchPnp(
             return IoCallDriver(PnpDeviceObject, Irp);
         }
 
-        if (IoStack->MajorFunction == IRP_MN_QUERY_PNP_DEVICE_STATE)
+        if (IoStack->MinorFunction == IRP_MN_QUERY_PNP_DEVICE_STATE)
         {
             /* device cannot be disabled */
             Irp->IoStatus.Information |= PNP_DEVICE_NOT_DISABLEABLE;
