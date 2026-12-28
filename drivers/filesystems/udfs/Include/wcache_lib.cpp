@@ -764,7 +764,7 @@ WCacheInitFrame(
     }
     ASSERT(Cache->FrameCount <= Cache->MaxFrames);
 #ifdef DBG
-    ASSERT(old_count < Cache->FrameCount);
+    ASSERT(!block_array || old_count < Cache->FrameCount);
 #endif //DBG
     return block_array;
 } // end WCacheInitFrame()
@@ -1955,10 +1955,22 @@ WCachePreReadPacket__(
             }
         } else {
             // read sectors one by one and copy them to cache
-            // unreadable sectors will be treated as zero-filled
+            // unreadable sectors are not cached, a request for
+            // them must get the error
             err_count = 0;
             for(n=0; n<BCount; n++, i++) {
                 if(WCacheSectorAddr(block_array,i)) {
+                    continue;
+                }
+                status = Cache->ReadProc(Context, Cache->tmp_buff_r, BS, Lba+n, &_ReadBytes, PH_TMP_BUFFER);
+                if(!OS_SUCCESS(status)) {
+                    status = WCacheRaiseIoError(Cache, Context, status, Lba+n, 1, Cache->tmp_buff_r, WCACHE_R_OP, NULL);
+                }
+                if(!OS_SUCCESS(status)) {
+                    err_count++;
+                    if(err_count >= 2) {
+                        break;
+                    }
                     continue;
                 }
                 addr = block_array[i].Sector = (PCHAR)DbgAllocatePoolWithTag(CACHED_BLOCK_MEMORY_TYPE, BS, MEM_WCBUF_TAG);
@@ -1966,29 +1978,9 @@ WCachePreReadPacket__(
                     BrutePoint();
                     break;
                 }
-                sector_added = TRUE;
-                status = Cache->ReadProc(Context, Cache->tmp_buff_r, BS, Lba+n, &_ReadBytes, PH_TMP_BUFFER);
-                if(!OS_SUCCESS(status)) {
-                    status = WCacheRaiseIoError(Cache, Context, status, Lba+n, 1, Cache->tmp_buff_r, WCACHE_R_OP, NULL);
-                    if(!OS_SUCCESS(status)) {
-                        err_count++;
-                    }
-                }
-                if(!zero && OS_SUCCESS(status)) {
-                    DbgCopyMemory(addr, Cache->tmp_buff_r, BS);
-                } else
-                if(Cache->RememberBB) {
-                    RtlZeroMemory(addr, BS);
-                    /*
-                    if(!OS_SUCCESS(status)) {
-                        WCacheSetBadFlag(block_array,i);
-                    }
-                    */
-                }
+                DbgCopyMemory(addr, Cache->tmp_buff_r, BS);
+                WCacheInsertItemToList(Cache->CachedBlocksList, &(Cache->BlockCount), Lba+n);
                 Cache->FrameList[frame].BlockCount++;
-                if(err_count >= 2) {
-                    break;
-                }
             }
 //            _ReadBytes = n<<BSh;
         }
@@ -3017,11 +3009,10 @@ WCacheDirect__(
         block_type = Cache->CheckUsedProc(Context, Lba);
         if(block_type == WCACHE_BLOCK_USED) {
             status = Cache->ReadProc(Context, addr, BS, Lba, &_ReadBytes, PH_TMP_BUFFER);
-            if(Cache->RememberBB) {
-                if(!OS_SUCCESS(status)) {
-                    RtlZeroMemory(addr, BS);
-                    //WCacheSetBadFlag(block_array,i);
-                }
+            if(!OS_SUCCESS(status)) {
+                // the next request must not get this block as good data
+                DbgFreePool(addr);
+                goto EO_WCache_D;
             }
         } else {
             if(block_type & WCACHE_BLOCK_BAD) {
