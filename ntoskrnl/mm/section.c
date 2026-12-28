@@ -1444,6 +1444,7 @@ MmMakeSegmentResident(
     /* Let's use a 64K granularity. */
     LONGLONG RangeStart, RangeEnd;
     NTSTATUS Status;
+    BOOLEAN Clustered;
     PFILE_OBJECT FileObject = Segment->FileObject;
 
     /* Calculate our range, aligned on 64K if possible. */
@@ -1701,6 +1702,10 @@ MmMakeSegmentResident(
                     MmReleasePageMemoryConsumer(MC_USER, Pages[i]);
 
 Failed:
+                /* Was anything but the requested page a part of this? */
+                Clustered = ReadAhead &&
+                            (ReadLength > PAGE_SIZE || ChunkOffset != Offset - (Offset % PAGE_SIZE));
+
                 MmLockSectionSegment(Segment);
                 while (ChunkOffset < ChunkEnd)
                 {
@@ -1717,6 +1722,14 @@ Failed:
                 MmUnlockSectionSegment(Segment);
                 IoFreeMdl(Mdl);
                 KeLeaveCriticalRegion();
+
+                /*
+                 * Nobody asked for the pages around the requested one. If they
+                 * can't be read, for a bad sector or a lack of memory, try the
+                 * requested page alone.
+                 */
+                if (Clustered)
+                    return MmMakeSegmentResident(Segment, Offset, Length, ValidDataLength, SetDirty, FALSE);
                 return Status;
             }
 
