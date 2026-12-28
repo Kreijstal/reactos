@@ -545,6 +545,7 @@ PartitionHandlePnp(
     {
         case IRP_MN_START_DEVICE:
         {
+            partExt->Removed = FALSE;
             status = PartitionHandleStartDevice(partExt, Irp);
             break;
         }
@@ -570,26 +571,34 @@ PartitionHandlePnp(
         case IRP_MN_REMOVE_DEVICE:
         {
             PFDO_EXTENSION fdoExtension = partExt->LowerDevice->DeviceExtension;
+            BOOLEAN present = FALSE;
 
             /*
-             * A partition PnP removes along with its disk is still on the
-             * disk's list: unlink it before its device is deleted, so that the
-             * disk's own removal does not walk a deleted partition.
+             * As long as the partition is on the disk's list, PnP knows its
+             * device from our last answer to the bus relations query: it can
+             * start the device again, or send another removal once the
+             * partition is gone. So keep the device; it is deleted when a
+             * removal finds that the layout dropped the partition, or with
+             * the disk (see FdoHandleRemoveDevice).
              */
             PartMgrAcquireLayoutLock(fdoExtension);
-            for (PSINGLE_LIST_ENTRY prevEntry = &fdoExtension->PartitionList;
-                 prevEntry->Next != NULL;
-                 prevEntry = prevEntry->Next)
+            partExt->Removed = TRUE;
+            for (PSINGLE_LIST_ENTRY curEntry = fdoExtension->PartitionList.Next;
+                 curEntry != NULL;
+                 curEntry = curEntry->Next)
             {
-                if (prevEntry->Next == &partExt->ListEntry)
+                if (curEntry == &partExt->ListEntry)
                 {
-                    prevEntry->Next = partExt->ListEntry.Next;
+                    present = TRUE;
                     break;
                 }
             }
+            if (present)
+                status = PartitionHandleRemove(partExt, FALSE);
             PartMgrReleaseLayoutLock(fdoExtension);
 
-            status = PartitionHandleRemove(partExt, TRUE);
+            if (!present)
+                status = PartitionHandleRemove(partExt, TRUE);
             break;
         }
         case IRP_MN_QUERY_ID:
@@ -621,17 +630,19 @@ PartitionHandleDeviceControl(
 {
     PIO_STACK_LOCATION ioStack = IoGetCurrentIrpStackLocation(Irp);
     PPARTITION_EXTENSION partExt = DeviceObject->DeviceExtension;
-    PFDO_EXTENSION fdoExtension = partExt->LowerDevice->DeviceExtension;
+    PFDO_EXTENSION fdoExtension;
     NTSTATUS status;
 
     ASSERT(!partExt->IsFDO);
 
-    if (!partExt->IsEnumerated)
+    if (!partExt->IsEnumerated || partExt->Removed)
     {
         Irp->IoStatus.Status = STATUS_DEVICE_DOES_NOT_EXIST;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_DEVICE_DOES_NOT_EXIST;
     }
+
+    fdoExtension = partExt->LowerDevice->DeviceExtension;
 
     switch (ioStack->Parameters.DeviceIoControl.IoControlCode)
     {

@@ -199,6 +199,7 @@ START_TEST(NtfsSurpriseRemove)
     if (Device == NULL)
         return;
     NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Root, L"KMT_NTFS_REMOVED.bin");
+    NtfsKmtDelete(Path);    /* of an earlier run */
     Status = NtfsKmtCreateFileWithData(Path, "removed disk data", 17);
     ok_eq_hex(Status, STATUS_SUCCESS);
     Status = NtfsKmtCreate(&File, NULL, Path, GENERIC_READ | GENERIC_WRITE | DELETE, 0,
@@ -310,6 +311,7 @@ START_TEST(NtfsRemove)
     if (Device == NULL)
         return;
     NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Root, L"KMT_NTFS_REMOVE.bin");
+    NtfsKmtDelete(Path);    /* of an earlier run */
     Status = NtfsKmtCreate(&File, NULL, Path, GENERIC_READ | GENERIC_WRITE, 0,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            FILE_CREATE, FILE_NON_DIRECTORY_FILE, NULL, 0, NULL);
@@ -331,6 +333,7 @@ START_TEST(NtfsRemove)
     ok_eq_hex(Status, STATUS_SUCCESS);
     ok_eq_ulongptr(Transferred, Size);
     NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Root, L"KMT_NTFS_REMOVE_meta.txt");
+    NtfsKmtDelete(Path);
     Status = NtfsKmtCreateFileWithData(Path, "NTFS removal metadata!", 22);
     ok_eq_hex(Status, STATUS_SUCCESS);
     Status = SendPnp(Device, IRP_MN_REMOVE_DEVICE, NULL);
