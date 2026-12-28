@@ -205,21 +205,16 @@ static NTSTATUS getInterfaceInfoSet( HANDLE tcpFile,
                      * interface table.
                      */
                     curInterf++;
-                    status = STATUS_SUCCESS;
                 }
             }
         }
 
         tdiFreeThingSet(entIDSet);
 
-        if (NT_SUCCESS(status)) {
-            *infoSet = infoSetInt;
-            *numInterfaces = curInterf;
-        } else {
-            HeapFree(GetProcessHeap(), 0, infoSetInt);
-        }
-
-        return status;
+        /* An interface that has gone away since we got the list is no error */
+        *infoSet = infoSetInt;
+        *numInterfaces = curInterf;
+        return STATUS_SUCCESS;
     } else {
         tdiFreeThingSet(entIDSet);
         return STATUS_INSUFFICIENT_RESOURCES;
