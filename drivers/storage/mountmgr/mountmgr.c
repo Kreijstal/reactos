@@ -1475,6 +1475,131 @@ MountMgrMountedDeviceArrival(IN PDEVICE_EXTENSION DeviceExtension,
     return STATUS_SUCCESS;
 }
 
+/**
+ * @brief
+ * Takes a device out of the device list and frees it. Its drive letter and
+ * other links go with it, or are saved. The caller holds the device lock.
+ **/
+VOID
+MountMgrRemoveDeviceInfo(
+    _In_ PDEVICE_EXTENSION DeviceExtension,
+    _In_ PDEVICE_INFORMATION DeviceInformation)
+{
+    PLIST_ENTRY NextEntry, DeviceEntry;
+    PUNIQUE_ID_REPLICATE UniqueIdReplicate;
+    PSYMLINK_INFORMATION SymlinkInformation;
+    PASSOCIATED_DEVICE_ENTRY AssociatedDevice;
+    PSAVED_LINK_INFORMATION SavedLinkInformation = NULL;
+    PDEVICE_INFORMATION CurrentDevice;
+
+    /* If it's asked to keep links, then, prepare to save them */
+    if (DeviceInformation->KeepLinks)
+    {
+        SavedLinkInformation = AllocatePool(sizeof(SAVED_LINK_INFORMATION));
+        if (!SavedLinkInformation)
+        {
+            DeviceInformation->KeepLinks = FALSE;
+        }
+    }
+
+    /* If it's possible (and asked), start to save them */
+    if (DeviceInformation->KeepLinks)
+    {
+        InsertTailList(&(DeviceExtension->SavedLinksListHead), &(SavedLinkInformation->SavedLinksListEntry));
+        InitializeListHead(&(SavedLinkInformation->SymbolicLinksListHead));
+        SavedLinkInformation->UniqueId = DeviceInformation->UniqueId;
+    }
+
+    /* For all the symlinks */
+    while (!IsListEmpty(&(DeviceInformation->SymbolicLinksListHead)))
+    {
+        NextEntry = RemoveHeadList(&(DeviceInformation->SymbolicLinksListHead));
+        SymlinkInformation = CONTAINING_RECORD(NextEntry, SYMLINK_INFORMATION, SymbolicLinksListEntry);
+
+        /* If we have to, save the link */
+        if (DeviceInformation->KeepLinks)
+        {
+            InsertTailList(&(SavedLinkInformation->SymbolicLinksListHead), &(SymlinkInformation->SymbolicLinksListEntry));
+        }
+        /* Otherwise, just release it */
+        else
+        {
+            GlobalDeleteSymbolicLink(&(SymlinkInformation->Name));
+            FreePool(SymlinkInformation->Name.Buffer);
+            FreePool(SymlinkInformation);
+        }
+    }
+
+    /* Free all the replicated unique IDs */
+    while (!IsListEmpty(&(DeviceInformation->ReplicatedUniqueIdsListHead)))
+    {
+        NextEntry = RemoveHeadList(&(DeviceInformation->ReplicatedUniqueIdsListHead));
+        UniqueIdReplicate = CONTAINING_RECORD(NextEntry, UNIQUE_ID_REPLICATE, ReplicatedUniqueIdsListEntry);
+
+
+        FreePool(UniqueIdReplicate->UniqueId);
+        FreePool(UniqueIdReplicate);
+    }
+
+    while (!IsListEmpty(&(DeviceInformation->AssociatedDevicesHead)))
+    {
+        NextEntry = RemoveHeadList(&(DeviceInformation->AssociatedDevicesHead));
+        AssociatedDevice = CONTAINING_RECORD(NextEntry, ASSOCIATED_DEVICE_ENTRY, AssociatedDevicesEntry);
+
+        DeviceInformation->NoDatabase = TRUE;
+        FreePool(AssociatedDevice->String.Buffer);
+        FreePool(AssociatedDevice);
+    }
+
+    /* Remove device from the device list */
+    RemoveEntryList(&(DeviceInformation->DeviceListEntry));
+
+    /* If there are still devices, check if some were associated with ours */
+    if (!IsListEmpty(&(DeviceInformation->DeviceListEntry)))
+    {
+        for (NextEntry = DeviceExtension->DeviceListHead.Flink;
+             NextEntry != &(DeviceExtension->DeviceListHead);
+             NextEntry = NextEntry->Flink)
+        {
+            CurrentDevice = CONTAINING_RECORD(NextEntry, DEVICE_INFORMATION, DeviceListEntry);
+
+            /* And then, remove them */
+            DeviceEntry = CurrentDevice->AssociatedDevicesHead.Flink;
+            while (DeviceEntry != &(CurrentDevice->AssociatedDevicesHead))
+            {
+                AssociatedDevice = CONTAINING_RECORD(DeviceEntry, ASSOCIATED_DEVICE_ENTRY, AssociatedDevicesEntry);
+                DeviceEntry = DeviceEntry->Flink;
+
+                if (AssociatedDevice->DeviceInformation != DeviceInformation)
+                {
+                    continue;
+                }
+
+                RemoveEntryList(&(AssociatedDevice->AssociatedDevicesEntry));
+                FreePool(AssociatedDevice->String.Buffer);
+                FreePool(AssociatedDevice);
+            }
+        }
+    }
+
+    /* Finally, clean up device name, symbolic name */
+    FreePool(DeviceInformation->SymbolicName.Buffer);
+    if (!DeviceInformation->KeepLinks)
+    {
+        FreePool(DeviceInformation->UniqueId);
+    }
+    FreePool(DeviceInformation->DeviceName.Buffer);
+
+    /* Unregister notifications */
+    if (DeviceInformation->TargetDeviceNotificationEntry)
+    {
+        IoUnregisterPlugPlayNotification(DeviceInformation->TargetDeviceNotificationEntry);
+    }
+
+    /*  And leave */
+    FreePool(DeviceInformation);
+}
+
 /*
  * @implemented
  */
@@ -1482,12 +1607,8 @@ VOID
 MountMgrMountedDeviceRemoval(IN PDEVICE_EXTENSION DeviceExtension,
                              IN PUNICODE_STRING DeviceName)
 {
-    PLIST_ENTRY NextEntry, DeviceEntry;
-    PUNIQUE_ID_REPLICATE UniqueIdReplicate;
-    PSYMLINK_INFORMATION SymlinkInformation;
-    PASSOCIATED_DEVICE_ENTRY AssociatedDevice;
-    PSAVED_LINK_INFORMATION SavedLinkInformation = NULL;
-    PDEVICE_INFORMATION DeviceInformation, CurrentDevice;
+    PLIST_ENTRY NextEntry;
+    PDEVICE_INFORMATION DeviceInformation;
 
     /* Acquire device exclusively */
     KeWaitForSingleObject(&(DeviceExtension->DeviceLock), Executive, KernelMode, FALSE, NULL);
@@ -1508,112 +1629,7 @@ MountMgrMountedDeviceRemoval(IN PDEVICE_EXTENSION DeviceExtension,
     /* If we found it */
     if (NextEntry != &(DeviceExtension->DeviceListHead))
     {
-        /* If it's asked to keep links, then, prepare to save them */
-        if (DeviceInformation->KeepLinks)
-        {
-            SavedLinkInformation = AllocatePool(sizeof(SAVED_LINK_INFORMATION));
-            if (!SavedLinkInformation)
-            {
-                DeviceInformation->KeepLinks = FALSE;
-            }
-        }
-
-        /* If it's possible (and asked), start to save them */
-        if (DeviceInformation->KeepLinks)
-        {
-            InsertTailList(&(DeviceExtension->SavedLinksListHead), &(SavedLinkInformation->SavedLinksListEntry));
-            InitializeListHead(&(SavedLinkInformation->SymbolicLinksListHead));
-            SavedLinkInformation->UniqueId = DeviceInformation->UniqueId;
-        }
-
-        /* For all the symlinks */
-        while (!IsListEmpty(&(DeviceInformation->SymbolicLinksListHead)))
-        {
-            NextEntry = RemoveHeadList(&(DeviceInformation->SymbolicLinksListHead));
-            SymlinkInformation = CONTAINING_RECORD(NextEntry, SYMLINK_INFORMATION, SymbolicLinksListEntry);
-
-            /* If we have to, save the link */
-            if (DeviceInformation->KeepLinks)
-            {
-                InsertTailList(&(SavedLinkInformation->SymbolicLinksListHead), &(SymlinkInformation->SymbolicLinksListEntry));
-            }
-            /* Otherwise, just release it */
-            else
-            {
-                GlobalDeleteSymbolicLink(&(SymlinkInformation->Name));
-                FreePool(SymlinkInformation->Name.Buffer);
-                FreePool(SymlinkInformation);
-            }
-        }
-
-        /* Free all the replicated unique IDs */
-        while (!IsListEmpty(&(DeviceInformation->ReplicatedUniqueIdsListHead)))
-        {
-            NextEntry = RemoveHeadList(&(DeviceInformation->ReplicatedUniqueIdsListHead));
-            UniqueIdReplicate = CONTAINING_RECORD(NextEntry, UNIQUE_ID_REPLICATE, ReplicatedUniqueIdsListEntry);
-
-
-            FreePool(UniqueIdReplicate->UniqueId);
-            FreePool(UniqueIdReplicate);
-        }
-
-        while (!IsListEmpty(&(DeviceInformation->AssociatedDevicesHead)))
-        {
-            NextEntry = RemoveHeadList(&(DeviceInformation->AssociatedDevicesHead));
-            AssociatedDevice = CONTAINING_RECORD(NextEntry, ASSOCIATED_DEVICE_ENTRY, AssociatedDevicesEntry);
-
-            DeviceInformation->NoDatabase = TRUE;
-            FreePool(AssociatedDevice->String.Buffer);
-            FreePool(AssociatedDevice);
-        }
-
-        /* Remove device from the device list */
-        RemoveEntryList(&(DeviceInformation->DeviceListEntry));
-
-        /* If there are still devices, check if some were associated with ours */
-        if (!IsListEmpty(&(DeviceInformation->DeviceListEntry)))
-        {
-            for (NextEntry = DeviceExtension->DeviceListHead.Flink;
-                 NextEntry != &(DeviceExtension->DeviceListHead);
-                 NextEntry = NextEntry->Flink)
-            {
-                CurrentDevice = CONTAINING_RECORD(NextEntry, DEVICE_INFORMATION, DeviceListEntry);
-
-                /* And then, remove them */
-                DeviceEntry = CurrentDevice->AssociatedDevicesHead.Flink;
-                while (DeviceEntry != &(CurrentDevice->AssociatedDevicesHead))
-                {
-                    AssociatedDevice = CONTAINING_RECORD(NextEntry, ASSOCIATED_DEVICE_ENTRY, AssociatedDevicesEntry);
-                    DeviceEntry = DeviceEntry->Flink;
-
-                    if (AssociatedDevice->DeviceInformation != DeviceInformation)
-                    {
-                        continue;
-                    }
-
-                    RemoveEntryList(&(AssociatedDevice->AssociatedDevicesEntry));
-                    FreePool(AssociatedDevice->String.Buffer);
-                    FreePool(AssociatedDevice);
-                }
-            }
-        }
-
-        /* Finally, clean up device name, symbolic name */
-        FreePool(DeviceInformation->SymbolicName.Buffer);
-        if (!DeviceInformation->KeepLinks)
-        {
-            FreePool(DeviceInformation->UniqueId);
-        }
-        FreePool(DeviceInformation->DeviceName.Buffer);
-
-        /* Unregister notifications */
-        if (DeviceInformation->TargetDeviceNotificationEntry)
-        {
-            IoUnregisterPlugPlayNotification(DeviceInformation->TargetDeviceNotificationEntry);
-        }
-
-        /*  And leave */
-        FreePool(DeviceInformation);
+        MountMgrRemoveDeviceInfo(DeviceExtension, DeviceInformation);
     }
     else
     {

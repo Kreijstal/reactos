@@ -38,6 +38,7 @@ typedef struct _DEVICE_EXTENSION
     ULONG OnlineNotificationWorkerActive;
     ULONG OnlineNotificationCount;
     KEVENT OnlineNotificationEvent;
+    ULONG_PTR LastNotificationId; // protected by DeviceLock
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION;
 
 typedef struct _DEVICE_INFORMATION
@@ -60,6 +61,7 @@ typedef struct _DEVICE_INFORMATION
     ULONG Migrated;
     LONG MountState;
     PVOID TargetDeviceNotificationEntry;
+    ULONG_PTR NotificationId; // context of the target device notification
     PDEVICE_EXTENSION DeviceExtension;
 } DEVICE_INFORMATION, *PDEVICE_INFORMATION;
 
@@ -206,6 +208,12 @@ MountMgrMountedDeviceArrival(
     IN PDEVICE_EXTENSION Extension,
     IN PUNICODE_STRING SymbolicName,
     IN BOOLEAN FromVolume
+);
+
+VOID
+MountMgrRemoveDeviceInfo(
+    _In_ PDEVICE_EXTENSION DeviceExtension,
+    _In_ PDEVICE_INFORMATION DeviceInformation
 );
 
 VOID
