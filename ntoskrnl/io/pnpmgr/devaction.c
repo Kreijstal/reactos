@@ -1885,6 +1885,43 @@ PiDeviceStackHasOpenHandles(
 }
 
 /**
+ * @brief      Checks whether a device stack that agreed to its removal has handles left
+ *
+ * The file system of a mounted volume answers for the files opened through it
+ * (they hold a reference on the VPB as well), and for its own streams. What
+ * remains are the handles to the devices themselves.
+ */
+static
+BOOLEAN
+PiDeviceStackIsInUse(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PDEVICE_OBJECT Current;
+    BOOLEAN InUse = FALSE;
+    LONG FileSystemReferences;
+    KIRQL VpbIrql, OldIrql;
+
+    IoAcquireVpbSpinLock(&VpbIrql);
+    OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
+    for (Current = DeviceObject; Current != NULL; Current = Current->AttachedDevice)
+    {
+        FileSystemReferences = 0;
+        if (Current->Vpb && (Current->Vpb->Flags & VPB_MOUNTED))
+            FileSystemReferences = (LONG)Current->Vpb->ReferenceCount;
+
+        if (Current->ReferenceCount > FileSystemReferences)
+        {
+            InUse = TRUE;
+            break;
+        }
+    }
+    KeReleaseQueuedSpinLock(LockQueueIoDatabaseLock, OldIrql);
+    IoReleaseVpbSpinLock(VpbIrql);
+
+    return InUse;
+}
+
+/**
  * @brief      Tells whether IRP_MN_REMOVE_DEVICE has to wait for a surprise-removed device
  *
  * As on Windows, a surprise-removed device gets its IRP_MN_REMOVE_DEVICE only once
@@ -1956,6 +1993,12 @@ PiClearDeviceStackRemoved(
 {
     PDEVICE_OBJECT Current;
     KIRQL OldIrql;
+
+    /* Its volume may be mounted again */
+    IoAcquireVpbSpinLock(&OldIrql);
+    if (DeviceObject->Vpb)
+        DeviceObject->Vpb->Flags &= ~VPB_REMOVE_PENDING;
+    IoReleaseVpbSpinLock(OldIrql);
 
     OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
     for (Current = DeviceObject; Current != NULL; Current = Current->AttachedDevice)
@@ -2058,7 +2101,7 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
            DeviceNode->State == DeviceNodeRemovePendingCloses);
 
     /* Its drivers are about to delete device objects that open handles point at */
-    if (PiDeviceStackHasOpenHandles(DeviceObject))
+    if (PiDeviceStackIsInUse(DeviceObject))
         DPRINT1("IRP_MN_REMOVE_DEVICE for %wZ while its stack is open\n", &DeviceNode->InstancePath);
 
     /*
@@ -2136,48 +2179,6 @@ IopSendRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
 
 static
 VOID
-IopSendRemoveDeviceRelations(PDEVICE_RELATIONS DeviceRelations)
-{
-    /* This function DOES dereference the device objects in all cases */
-
-    ULONG i;
-
-    for (i = 0; i < DeviceRelations->Count; i++)
-    {
-        IopSendRemoveDevice(DeviceRelations->Objects[i]);
-        DeviceRelations->Objects[i] = NULL;
-    }
-
-    ExFreePool(DeviceRelations);
-}
-
-static
-VOID
-IopSendRemoveChildDevices(PDEVICE_NODE ParentDeviceNode)
-{
-    PDEVICE_NODE ChildDeviceNode, NextDeviceNode;
-    KIRQL OldIrql;
-
-    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-    ChildDeviceNode = ParentDeviceNode->Child;
-    while (ChildDeviceNode != NULL)
-    {
-        NextDeviceNode = ChildDeviceNode->Sibling;
-        KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
-
-        /* Only the children IopQueryRemoveChildDevices prepared, see there */
-        if (ChildDeviceNode->State == DeviceNodeAwaitingQueuedRemoval)
-            IopSendRemoveDevice(ChildDeviceNode->PhysicalDeviceObject);
-
-        ChildDeviceNode = NextDeviceNode;
-
-        KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-    }
-    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
-}
-
-static
-VOID
 NTAPI
 IopSendSurpriseRemoval(IN PDEVICE_OBJECT DeviceObject)
 {
@@ -2199,55 +2200,6 @@ IopCancelRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
 }
 
 static
-VOID
-IopCancelRemoveDeviceRelations(PDEVICE_RELATIONS DeviceRelations)
-{
-    /* This function DOES dereference the device objects in all cases */
-
-    ULONG i;
-
-    for (i = 0; i < DeviceRelations->Count; i++)
-    {
-        IopCancelPrepareDeviceForRemoval(DeviceRelations->Objects[i]);
-        ObDereferenceObject(DeviceRelations->Objects[i]);
-        DeviceRelations->Objects[i] = NULL;
-    }
-
-    ExFreePool(DeviceRelations);
-}
-
-static
-VOID
-IopCancelPrepareDeviceForRemoval(PDEVICE_OBJECT DeviceObject)
-{
-    IO_STACK_LOCATION Stack;
-    IO_STATUS_BLOCK IoStatusBlock;
-    PDEVICE_RELATIONS DeviceRelations;
-    NTSTATUS Status;
-
-    IopCancelRemoveDevice(DeviceObject);
-
-    Stack.Parameters.QueryDeviceRelations.Type = RemovalRelations;
-
-    Status = IopInitiatePnpIrp(DeviceObject,
-                               &IoStatusBlock,
-                               IRP_MN_QUERY_DEVICE_RELATIONS,
-                               &Stack);
-    if (!NT_SUCCESS(Status))
-    {
-        DPRINT("IopInitiatePnpIrp() failed with status 0x%08lx\n", Status);
-        DeviceRelations = NULL;
-    }
-    else
-    {
-        DeviceRelations = (PDEVICE_RELATIONS)IoStatusBlock.Information;
-    }
-
-    if (DeviceRelations)
-        IopCancelRemoveDeviceRelations(DeviceRelations);
-}
-
-static
 NTSTATUS
 NTAPI
 IopQueryRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
@@ -2260,14 +2212,15 @@ IopQueryRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
     IopQueueTargetDeviceEvent(&GUID_DEVICE_REMOVE_PENDING,
                               &DeviceNode->InstancePath);
 
+    /* Whoever asked to be told closes its handles now, before the drivers are asked */
+    PiNotifyTargetDeviceChange(&GUID_TARGET_DEVICE_QUERY_REMOVE, DeviceObject, NULL);
+
     Status = PiIrpSendRemoveCheckVpb(DeviceObject, IRP_MN_QUERY_REMOVE_DEVICE);
     if (NT_SUCCESS(Status))
     {
         /* No new opens from now on */
         PiSetDeviceStackRemovePending(DeviceObject, TRUE);
     }
-
-    PiNotifyTargetDeviceChange(&GUID_TARGET_DEVICE_QUERY_REMOVE, DeviceObject, NULL);
 
     if (!NT_SUCCESS(Status))
     {
@@ -2279,19 +2232,146 @@ IopQueryRemoveDevice(IN PDEVICE_OBJECT DeviceObject)
     return Status;
 }
 
+/**
+ * @brief      Asks a device for its RemovalRelations: the devices that go when it goes
+ */
 static
-NTSTATUS
-IopQueryRemoveChildDevices(PDEVICE_NODE ParentDeviceNode, BOOLEAN Force)
+PDEVICE_RELATIONS
+PiGetRemovalRelations(
+    _In_ PDEVICE_OBJECT DeviceObject)
 {
-    PDEVICE_NODE ChildDeviceNode, NextDeviceNode, FailedRemoveDevice;
+    IO_STACK_LOCATION Stack = {0};
+    IO_STATUS_BLOCK IoStatusBlock;
     NTSTATUS Status;
+
+    Stack.Parameters.QueryDeviceRelations.Type = RemovalRelations;
+    Status = IopInitiatePnpIrp(DeviceObject,
+                               &IoStatusBlock,
+                               IRP_MN_QUERY_DEVICE_RELATIONS,
+                               &Stack);
+    if (!NT_SUCCESS(Status))
+        return NULL;
+
+    return (PDEVICE_RELATIONS)IoStatusBlock.Information;
+}
+
+/**
+ * @brief      Takes the query-remove of a device and of everything below it back
+ */
+static
+VOID
+IopCancelPrepareDeviceForRemoval(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PDEVICE_NODE DeviceNode = IopGetDeviceNode(DeviceObject);
+    PDEVICE_NODE Node, NextNode;
+    PDEVICE_RELATIONS Relations;
     KIRQL OldIrql;
+    ULONG i;
+
+    IopCancelRemoveDevice(DeviceObject);
+
+    /* Only the devices that agreed are in DeviceNodeAwaitingQueuedRemoval */
+    Relations = PiGetRemovalRelations(DeviceObject);
+    if (Relations)
+    {
+        for (i = 0; i < Relations->Count; i++)
+        {
+            Node = IopGetDeviceNode(Relations->Objects[i]);
+            if (Node && Node->State == DeviceNodeAwaitingQueuedRemoval)
+            {
+                PiSetDevNodeState(Node, Node->PreviousState);
+                IopCancelPrepareDeviceForRemoval(Relations->Objects[i]);
+            }
+            ObDereferenceObject(Relations->Objects[i]);
+        }
+        ExFreePool(Relations);
+    }
 
     KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-    ChildDeviceNode = ParentDeviceNode->Child;
-    while (ChildDeviceNode != NULL)
+    for (Node = DeviceNode->Child; Node != NULL; Node = NextNode)
     {
-        NextDeviceNode = ChildDeviceNode->Sibling;
+        NextNode = Node->Sibling;
+        KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+
+        if (Node->State == DeviceNodeAwaitingQueuedRemoval)
+        {
+            PiSetDevNodeState(Node, Node->PreviousState);
+            IopCancelPrepareDeviceForRemoval(Node->PhysicalDeviceObject);
+        }
+
+        KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+    }
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+}
+
+/**
+ * @brief      Asks a device and everything that goes with it whether it can be removed
+ *
+ * Nothing is removed yet: a device further on may refuse, and then all of them
+ * stay as they were. The devices that agreed are left in
+ * DeviceNodeAwaitingQueuedRemoval.
+ *
+ * @param[in]  Force
+ * The device is gone or failed, nobody is asked
+ */
+static
+NTSTATUS
+PiQueryRemoveDeviceTree(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ BOOLEAN Force)
+{
+    PDEVICE_NODE DeviceNode = IopGetDeviceNode(DeviceObject);
+    PDEVICE_NODE Node, NextNode;
+    PDEVICE_RELATIONS Relations;
+    NTSTATUS Status = STATUS_SUCCESS;
+    KIRQL OldIrql;
+    ULONG i;
+
+    if (!Force)
+    {
+        if (IopQueryRemoveDevice(DeviceObject) != STATUS_SUCCESS)
+        {
+            DPRINT1("Removal vetoed by failing the query remove request\n");
+            /* It is also sent to the device that failed IRP_MN_QUERY_REMOVE_DEVICE */
+            IopCancelRemoveDevice(DeviceObject);
+            return STATUS_UNSUCCESSFUL;
+        }
+
+        /* Nobody can open it any more, but somebody did not close their handles */
+        if (PiDeviceStackIsInUse(DeviceObject))
+        {
+            DPRINT1("Removal vetoed: %wZ is open\n", &DeviceNode->InstancePath);
+            IopCancelRemoveDevice(DeviceObject);
+            return STATUS_FILES_OPEN;
+        }
+    }
+
+    Relations = PiGetRemovalRelations(DeviceObject);
+    if (Relations)
+    {
+        for (i = 0; i < Relations->Count; i++)
+        {
+            Node = IopGetDeviceNode(Relations->Objects[i]);
+            if (NT_SUCCESS(Status) && Node &&
+                Node->State != DeviceNodeAwaitingQueuedRemoval &&
+                Node->State != DeviceNodeRemoved &&
+                Node->State != DeviceNodeRemovePendingCloses)
+            {
+                PiSetDevNodeState(Node, DeviceNodeAwaitingQueuedRemoval);
+                Status = PiQueryRemoveDeviceTree(Relations->Objects[i], Force);
+                if (!NT_SUCCESS(Status))
+                    PiSetDevNodeState(Node, Node->PreviousState);
+            }
+            ObDereferenceObject(Relations->Objects[i]);
+        }
+        ExFreePool(Relations);
+    }
+
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+    for (Node = DeviceNode->Child; Node != NULL && NT_SUCCESS(Status); Node = NextNode)
+    {
+        NextNode = Node->Sibling;
         KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
         /*
@@ -2299,151 +2379,88 @@ IopQueryRemoveChildDevices(PDEVICE_NODE ParentDeviceNode, BOOLEAN Force)
          * for its handles (IopRemoveDevice did it first), must not be removed
          * a second time, nor before its handles are closed
          */
-        if (ChildDeviceNode->State != DeviceNodeRemoved &&
-            ChildDeviceNode->State != DeviceNodeRemovePendingCloses)
+        if (Node->State != DeviceNodeRemoved &&
+            Node->State != DeviceNodeRemovePendingCloses)
         {
-            PiSetDevNodeState(ChildDeviceNode, DeviceNodeAwaitingQueuedRemoval);
-
-            Status = IopPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject, Force);
+            PiSetDevNodeState(Node, DeviceNodeAwaitingQueuedRemoval);
+            Status = PiQueryRemoveDeviceTree(Node->PhysicalDeviceObject, Force);
             if (!NT_SUCCESS(Status))
-            {
-                FailedRemoveDevice = ChildDeviceNode;
-                goto cleanup;
-            }
+                PiSetDevNodeState(Node, Node->PreviousState);
         }
-
-        KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-        ChildDeviceNode = NextDeviceNode;
-    }
-    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
-
-    return STATUS_SUCCESS;
-
-cleanup:
-    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
-    ChildDeviceNode = ParentDeviceNode->Child;
-    while (ChildDeviceNode != NULL)
-    {
-        NextDeviceNode = ChildDeviceNode->Sibling;
-        KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
-
-        /* Skipped by IopQueryRemoveChildDevices */
-        if (ChildDeviceNode->State != DeviceNodeRemoved &&
-            ChildDeviceNode->State != DeviceNodeRemovePendingCloses)
-        {
-            IopCancelPrepareDeviceForRemoval(ChildDeviceNode->PhysicalDeviceObject);
-        }
-
-        /* IRP_MN_CANCEL_REMOVE_DEVICE is also sent to the device
-         * that failed the IRP_MN_QUERY_REMOVE_DEVICE request */
-        if (ChildDeviceNode == FailedRemoveDevice)
-            return Status;
-
-        ChildDeviceNode = NextDeviceNode;
 
         KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
     }
     KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
-    return Status;
-}
-
-static
-NTSTATUS
-IopQueryRemoveDeviceRelations(PDEVICE_RELATIONS DeviceRelations, BOOLEAN Force)
-{
-    /* This function DOES NOT dereference the device objects on SUCCESS
-     * but it DOES dereference device objects on FAILURE */
-
-    ULONG i, j;
-    NTSTATUS Status;
-
-    for (i = 0; i < DeviceRelations->Count; i++)
-    {
-        Status = IopPrepareDeviceForRemoval(DeviceRelations->Objects[i], Force);
-        if (!NT_SUCCESS(Status))
-        {
-            j = i;
-            goto cleanup;
-        }
-    }
-
-    return STATUS_SUCCESS;
-
-cleanup:
-    /* IRP_MN_CANCEL_REMOVE_DEVICE is also sent to the device
-     * that failed the IRP_MN_QUERY_REMOVE_DEVICE request */
-    for (i = 0; i <= j; i++)
-    {
-        IopCancelPrepareDeviceForRemoval(DeviceRelations->Objects[i]);
-        ObDereferenceObject(DeviceRelations->Objects[i]);
-        DeviceRelations->Objects[i] = NULL;
-    }
-    for (; i < DeviceRelations->Count; i++)
-    {
-        ObDereferenceObject(DeviceRelations->Objects[i]);
-        DeviceRelations->Objects[i] = NULL;
-    }
-    ExFreePool(DeviceRelations);
+    if (!NT_SUCCESS(Status))
+        IopCancelPrepareDeviceForRemoval(DeviceObject);
 
     return Status;
 }
 
+/**
+ * @brief      Removes everything below a device that PiQueryRemoveDeviceTree prepared, bottom-up
+ */
 static
-NTSTATUS
-IopPrepareDeviceForRemoval(IN PDEVICE_OBJECT DeviceObject, BOOLEAN Force)
+VOID
+PiRemoveDeviceDescendants(
+    _In_ PDEVICE_OBJECT DeviceObject)
 {
     PDEVICE_NODE DeviceNode = IopGetDeviceNode(DeviceObject);
-    IO_STACK_LOCATION Stack;
-    IO_STATUS_BLOCK IoStatusBlock;
-    PDEVICE_RELATIONS DeviceRelations;
-    NTSTATUS Status;
+    PDEVICE_NODE Node, NextNode;
+    PDEVICE_RELATIONS Relations;
+    KIRQL OldIrql;
+    ULONG i;
 
-    if (!Force && IopQueryRemoveDevice(DeviceObject) != STATUS_SUCCESS)
+    Relations = PiGetRemovalRelations(DeviceObject);
+    if (Relations)
     {
-        DPRINT1("Removal vetoed by failing the query remove request\n");
-
-        IopCancelRemoveDevice(DeviceObject);
-
-        return STATUS_UNSUCCESSFUL;
+        for (i = 0; i < Relations->Count; i++)
+        {
+            Node = IopGetDeviceNode(Relations->Objects[i]);
+            if (Node && Node != DeviceNode && Node->State == DeviceNodeAwaitingQueuedRemoval)
+            {
+                PiRemoveDeviceDescendants(Relations->Objects[i]);
+                IopSendRemoveDevice(Relations->Objects[i]);
+            }
+            ObDereferenceObject(Relations->Objects[i]);
+        }
+        ExFreePool(Relations);
     }
 
-    Stack.Parameters.QueryDeviceRelations.Type = RemovalRelations;
-
-    Status = IopInitiatePnpIrp(DeviceObject,
-                               &IoStatusBlock,
-                               IRP_MN_QUERY_DEVICE_RELATIONS,
-                               &Stack);
-    if (!NT_SUCCESS(Status))
+    KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
+    for (Node = DeviceNode->Child; Node != NULL; Node = NextNode)
     {
-        DPRINT("IopInitiatePnpIrp() failed with status 0x%08lx\n", Status);
-        DeviceRelations = NULL;
-    }
-    else
-    {
-        DeviceRelations = (PDEVICE_RELATIONS)IoStatusBlock.Information;
-    }
+        NextNode = Node->Sibling;
+        KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
 
-    if (DeviceRelations)
-    {
-        Status = IopQueryRemoveDeviceRelations(DeviceRelations, Force);
-        if (!NT_SUCCESS(Status))
-            return Status;
+        /* Only the children that were prepared */
+        if (Node->State == DeviceNodeAwaitingQueuedRemoval)
+        {
+            PiRemoveDeviceDescendants(Node->PhysicalDeviceObject);
+            IopSendRemoveDevice(Node->PhysicalDeviceObject);
+        }
+
+        KeAcquireSpinLock(&IopDeviceTreeLock, &OldIrql);
     }
+    KeReleaseSpinLock(&IopDeviceTreeLock, OldIrql);
+}
 
-    Status = IopQueryRemoveChildDevices(DeviceNode, Force);
-    if (!NT_SUCCESS(Status))
-    {
-        if (DeviceRelations)
-            IopCancelRemoveDeviceRelations(DeviceRelations);
-        return Status;
-    }
+/**
+ * @brief      Prepares a device for its removal, and removes everything below it
+ */
+static
+NTSTATUS
+IopPrepareDeviceForRemoval(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ BOOLEAN Force)
+{
+    NTSTATUS Status = PiQueryRemoveDeviceTree(DeviceObject, Force);
 
-    if (DeviceRelations)
-        IopSendRemoveDeviceRelations(DeviceRelations);
-    IopSendRemoveChildDevices(DeviceNode);
+    if (NT_SUCCESS(Status))
+        PiRemoveDeviceDescendants(DeviceObject);
 
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 static
@@ -2637,23 +2654,9 @@ PiQueryRemoveDevice(
     if (Disable && !PiIsDevNodeDisableable(DeviceNode))
         return STATUS_CANNOT_DELETE;
 
-    if (PiDeviceStackHasOpenHandles(DeviceObject))
-    {
-        DPRINT1("Removal of %wZ vetoed: the device is open\n", &DeviceNode->InstancePath);
-        return STATUS_FILES_OPEN;
-    }
-
     PiSetDevNodeState(DeviceNode, DeviceNodeAwaitingQueuedRemoval);
 
     Status = IopPrepareDeviceForRemoval(DeviceObject, FALSE);
-    if (NT_SUCCESS(Status) && PiDeviceStackHasOpenHandles(DeviceObject))
-    {
-        /* Opened between our check and the query-remove */
-        DPRINT1("Removal of %wZ vetoed: the device was opened\n", &DeviceNode->InstancePath);
-        IopCancelPrepareDeviceForRemoval(DeviceObject);
-        Status = STATUS_FILES_OPEN;
-    }
-
     if (!NT_SUCCESS(Status))
     {
         PiSetDevNodeState(DeviceNode, DeviceNodeStarted);
