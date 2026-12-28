@@ -101,6 +101,7 @@ typedef struct _PARTITION_EXTENSION
     UINT32 DetectedNumber;
     UINT32 OnDiskNumber; // partition number for issuing Io requests to the kernel
     BOOLEAN IsEnumerated; // reported via IRP_MN_QUERY_DEVICE_RELATIONS
+    BOOLEAN Removed; // got IRP_MN_REMOVE_DEVICE, and no start since
     BOOLEAN SymlinkCreated;
     BOOLEAN Attached; // attached to PartitionList of the FDO
     union

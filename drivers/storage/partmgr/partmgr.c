@@ -26,7 +26,8 @@ PartMgrCreateClose(
     {
         NTSTATUS status;
 
-        if (!partExt->IsEnumerated)
+        if (!partExt->IsEnumerated ||
+            (partExt->Removed && IoGetCurrentIrpStackLocation(Irp)->MajorFunction == IRP_MJ_CREATE))
         {
             status = STATUS_DEVICE_DOES_NOT_EXIST;
         }
@@ -1433,6 +1434,24 @@ FdoHandleRemoveDevice(
         RtlInitUnicodeString(&FdoExtension->DiskInterfaceName, NULL);
     }
 
+    /*
+     * The partitions go with their disk. PnP removed the enumerated ones
+     * before it removes the disk; their devices were kept until now.
+     */
+    PartMgrAcquireLayoutLock(FdoExtension);
+    while (FdoExtension->PartitionList.Next != NULL)
+    {
+        PPARTITION_EXTENSION partExt = CONTAINING_RECORD(FdoExtension->PartitionList.Next,
+                                                         PARTITION_EXTENSION,
+                                                         ListEntry);
+
+        FdoExtension->PartitionList.Next = partExt->ListEntry.Next;
+        ASSERT(partExt->Removed || !partExt->IsEnumerated);
+        partExt->Removed = TRUE;
+        PartitionHandleRemove(partExt, TRUE);
+    }
+    PartMgrReleaseLayoutLock(FdoExtension);
+
     // Send the IRP down the stack
     IoSkipCurrentIrpStackLocation(Irp);
     Irp->IoStatus.Status = STATUS_SUCCESS;
@@ -1707,7 +1726,7 @@ PartMgrReadWrite(
 
     if (!partExt->IsFDO)
     {
-        if (!partExt->IsEnumerated)
+        if (!partExt->IsEnumerated || partExt->Removed)
         {
             Irp->IoStatus.Status = STATUS_DEVICE_DOES_NOT_EXIST;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -1782,7 +1801,7 @@ PartMgrShutdownFlush(
     // forward to the partition0 device in both cases
     if (!partExt->IsFDO)
     {
-        if (!partExt->IsEnumerated)
+        if (!partExt->IsEnumerated || partExt->Removed)
         {
             Irp->IoStatus.Status = STATUS_DEVICE_DOES_NOT_EXIST;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
