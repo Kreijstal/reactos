@@ -1106,6 +1106,20 @@ IopDereferenceVpbAndFree(
     IN PVPB Vpb
 );
 
+ULONG
+FASTCALL
+IopInterlockedIncrementUlong(
+    IN KSPIN_LOCK_QUEUE_NUMBER Queue,
+    IN PULONG Ulong
+);
+
+ULONG
+FASTCALL
+IopInterlockedDecrementUlong(
+    IN KSPIN_LOCK_QUEUE_NUMBER Queue,
+    IN PULONG Ulong
+);
+
 VOID
 NTAPI
 IoInitFileSystemImplementation(
