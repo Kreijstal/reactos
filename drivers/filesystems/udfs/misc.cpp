@@ -1488,6 +1488,12 @@ UDFInitializeVCB(
         try_return(RC);
     IoResourceInit = TRUE;
 
+    // Allocate the Vpb which the device gets when the volume is dismounted
+    Vcb->SwapVpb = (PVPB)DbgAllocatePoolWithTag( NonPagedPool, sizeof( VPB ), 'bpvU' );
+    if(!Vcb->SwapVpb)
+        try_return(RC = STATUS_INSUFFICIENT_RESOURCES);
+    RtlZeroMemory(Vcb->SwapVpb, sizeof(VPB));
+
 //    RC = UDFInitializeResourceLite(&(Vcb->DelayedCloseResource));
 //    ASSERT(NT_SUCCESS(RC));
 
@@ -1586,11 +1592,6 @@ UDFInitializeVCB(
 
     //Vcb->PtrStreamFileObject->Vpb = PtrVPB;
 
-    // Link this chap onto the global linked list of all VCB structures.
-    // We consider that GlobalDataResource was acquired in past
-    UDFAcquireResourceExclusive(&(UDFGlobalData.GlobalDataResource), TRUE);
-    InsertTailList(&(UDFGlobalData.VCBQueue), &(Vcb->NextVCB));
-
     Vcb->TargetDevName.Buffer = (PWCHAR)MyAllocatePool__(NonPagedPool, sizeof(MOUNTDEV_NAME));
     if(!Vcb->TargetDevName.Buffer)
         try_return(RC = STATUS_INSUFFICIENT_RESOURCES);
@@ -1650,6 +1651,10 @@ Kill_DevName_buffer:
 
 read_reg:
 
+    // Link this chap onto the global linked list of all VCB structures.
+    // We consider that GlobalDataResource was acquired in past
+    UDFAcquireResourceExclusive(&(UDFGlobalData.GlobalDataResource), TRUE);
+    InsertTailList(&(UDFGlobalData.VCBQueue), &(Vcb->NextVCB));
     UDFReleaseResource(&(UDFGlobalData.GlobalDataResource));
 
     // Mark the fact that this VCB structure is initialized.
@@ -1668,6 +1673,8 @@ try_exit:   NOTHING;
                 MyFreePool__(Vcb->NTRequiredFCB);
             if(Vcb->Statistics)
                 MyFreePool__(Vcb->Statistics);
+            if(Vcb->SwapVpb)
+                DbgFreePool(Vcb->SwapVpb);
 
             if(VCBResourceInit)
                 UDFDeleteResource(&(Vcb->VCBResource));

@@ -2421,7 +2421,8 @@ UDFUseStandard(
             toc,sizeof(READ_TOC_USER_OUT),
             TRUE,NULL );
 
-        if((RC == STATUS_DEVICE_NOT_READY) || (RC == STATUS_NO_MEDIA_IN_DEVICE)) {
+        if((RC == STATUS_DEVICE_NOT_READY) || (RC == STATUS_NO_MEDIA_IN_DEVICE) ||
+           (RC == STATUS_INSUFFICIENT_RESOURCES)) {
             try_return(RC);
         }
 #ifdef UDF_FORMAT_MEDIA
@@ -2515,6 +2516,9 @@ UDFUseStandard(
             LastSes,sizeof(GET_LAST_SESSION_USER_OUT),
             TRUE,NULL );
 
+        if(RC == STATUS_INSUFFICIENT_RESOURCES) {
+            try_return(RC);
+        }
         if(OS_SUCCESS(RC)) {
             TrkNum = LastSes->LastSes_1stTrack.TrackNum;
             Vcb->LastSession = LastSes->Sessions.First_TrackSes;
@@ -2605,6 +2609,9 @@ UDFUseStandard(
         while(!OS_SUCCESS(RC) && (i<8)) {
             RC = UDFPhReadSynchronous(Vcb->TargetDeviceObject, (int8*)toc, Vcb->BlockSize,
                        ((uint64)(Vcb->TrackMap[TrkNum].LastLba-i)) << Vcb->BlockSizeBits, &ReadBytes, PH_TMP_BUFFER);
+            if(RC == STATUS_INSUFFICIENT_RESOURCES) {
+                try_return(RC);
+            }
             i++;
         }
         if(OS_SUCCESS(RC)) {
@@ -2626,6 +2633,9 @@ UDFUseStandard(
             while(!OS_SUCCESS(RC) && (i<9)) {
                 RC = UDFPhReadSynchronous(Vcb->TargetDeviceObject, (int8*)toc, Vcb->BlockSize,
                            ((uint64)(Vcb->TrackMap[TrkNum].FirstLba-i+len)) << Vcb->BlockSizeBits, &ReadBytes, PH_TMP_BUFFER);
+                if(RC == STATUS_INSUFFICIENT_RESOURCES) {
+                    try_return(RC);
+                }
                 i++;
             }
             if(OS_SUCCESS(RC)) {
@@ -2738,6 +2748,9 @@ UDFGetBlockSize(
             if(RC == STATUS_DEVICE_NOT_READY) {
                 // probably, the device is really busy, may be by CD/DVD recording
                 UserPrint(("  busy (0)\n"));
+                try_return(RC);
+            }
+            if(RC == STATUS_INSUFFICIENT_RESOURCES) {
                 try_return(RC);
             }
 
@@ -3082,6 +3095,9 @@ UDFGetDiskInfo(
             ioBuf,sizeof(GET_SIGNATURE_USER_OUT),
             TRUE,NULL);
 
+        if(RC == STATUS_INSUFFICIENT_RESOURCES) {
+            try_return(RC);
+        }
         if(!OS_SUCCESS(RC)) {
 
             RC = UDFUseStandard(DeviceObject, Vcb);

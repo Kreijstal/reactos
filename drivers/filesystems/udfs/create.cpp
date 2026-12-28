@@ -2312,14 +2312,17 @@ UDFFirstOpenFile(
     } else {
         RC = MyInitUnicodeString(&(NewFCBName->ObjectName), L"");
     }
-    if(!NT_SUCCESS(RC))
+    if(!NT_SUCCESS(RC)) {
+        UDFReleaseObjectName(NewFCBName);
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
     if( (CurName->Buffer[0] != L':') &&
         (!LocalPath->Length ||
             ((LocalPath->Buffer[LocalPath->Length/sizeof(WCHAR)-1] != L':') /*&&
              (LocalPath->Buffer[LocalPath->Length/sizeof(WCHAR)-1] != L'\\')*/) )) {
         RC = MyAppendUnicodeToString(&(NewFCBName->ObjectName), L"\\");
         if(!NT_SUCCESS(RC)) {
+            MyFreePool__(NewFCBName->ObjectName.Buffer);
             UDFReleaseObjectName(NewFCBName);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
@@ -2333,6 +2336,7 @@ UDFFirstOpenFile(
     if(!((*PtrNewFcb)->NTRequiredFCB = NewFileInfo->Dloc->CommonFcb)) {
         (*PtrNewFcb)->NTRequiredFCB = (PtrUDFNTRequiredFCB)MyAllocatePool__(NonPagedPool, UDFQuadAlign(sizeof(UDFNTRequiredFCB)));
         if(!((*PtrNewFcb)->NTRequiredFCB)) {
+            MyFreePool__(NewFCBName->ObjectName.Buffer);
             UDFReleaseObjectName(NewFCBName);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
@@ -2345,6 +2349,7 @@ UDFFirstOpenFile(
         if(!(NewFileInfo->Dloc->CommonFcb->NtReqFCBFlags & UDF_NTREQ_FCB_VALID)) {
             (*PtrNewFcb)->NTRequiredFCB = NULL;
             BrutePoint();
+            MyFreePool__(NewFCBName->ObjectName.Buffer);
             UDFReleaseObjectName(NewFCBName);
             return STATUS_ACCESS_DENIED;
         }
@@ -2375,7 +2380,10 @@ UDFFirstOpenFile(
         if(!Linked) {
             MyFreePool__((*PtrNewFcb)->NTRequiredFCB);
             (*PtrNewFcb)->NTRequiredFCB = NULL;
+            NewFileInfo->Dloc->CommonFcb = NULL;
         }
+        MyFreePool__(NewFCBName->ObjectName.Buffer);
+        UDFReleaseObjectName(NewFCBName);
         UDFReleaseResource(&(Vcb->FcbListResource));
         return RC;
     }
@@ -2390,7 +2398,7 @@ UDFFirstOpenFile(
             if(UDFAttributesToNT(DirIndex = UDFDirIndex(hDirIndex, NewFileInfo->Index),NULL) & FILE_ATTRIBUTE_READONLY) {
                 (*PtrNewFcb)->FCBFlags |= UDF_FCB_READ_ONLY;
             }
-            MyAppendUnicodeStringToStringTag(&(NewFCBName->ObjectName), &(DirIndex->FName), MEM_USOBJ_TAG);
+            RC = MyAppendUnicodeStringToStringTag(&(NewFCBName->ObjectName), &(DirIndex->FName), MEM_USOBJ_TAG);
 #ifdef UDF_DBG
         }
 #endif // UDF_DBG

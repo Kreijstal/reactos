@@ -61,7 +61,7 @@ UDFReadExtentLocation(IN PVCB Vcb,
 // calculate total length of extent
 int64 UDFGetExtentLength(IN PEXTENT_MAP Extent);  // Extent array
 // convert compressed Unicode to standard
-void
+OSSTATUS
 __fastcall UDFDecompressUnicode(IN OUT PUNICODE_STRING UName,
                               IN uint8* CS0,
                               IN SIZE_T Length,
@@ -125,8 +125,8 @@ __inline OSSTATUS UDFFindFile__(IN PVCB Vcb,
 // calculate file mapping length (in bytes) including ZERO-terminator
 uint32   UDFGetMappingLength(IN PEXTENT_MAP Extent);
 // merge 2 sequencial file mappings
-PEXTENT_MAP
-__fastcall UDFMergeMappings(IN PEXTENT_MAP Extent,
+OSSTATUS
+__fastcall UDFMergeMappings(IN OUT PEXTENT_MAP* Extent,
                              IN PEXTENT_MAP Extent2);
 // build file mapping according to an array of SHORT_AD, LONG_AD or EXT_AD
 PEXTENT_MAP UDFAllocDescToMapping(IN PVCB Vcb,
@@ -134,13 +134,15 @@ PEXTENT_MAP UDFAllocDescToMapping(IN PVCB Vcb,
                                   IN uint32 PartNum,
                                   IN int8* AllocDesc,
                                   IN uint32 AllocDescLength,
-                               IN OUT PEXTENT_INFO AllocLoc);
+                               IN OUT PEXTENT_INFO AllocLoc,
+                                  OUT OSSTATUS* Status);
 // build file mapping according to (Extended)FileEntry
 PEXTENT_MAP UDFReadMappingFromXEntry(IN PVCB Vcb,
                                      IN uint32 PartNum,
                                      IN tag* XEntry,
                                      IN OUT uint32* Offset,
-                                     OUT PEXTENT_INFO AllocLoc);
+                                     OUT PEXTENT_INFO AllocLoc,
+                                     OUT OSSTATUS* Status);
 // read FileEntry described in FileIdentDesc
 OSSTATUS UDFReadFileEntry(IN PVCB Vcb,
 //                          IN PFILE_IDENT_DESC FileDesc,
@@ -847,6 +849,10 @@ UDFUnicodeCksum150(PWCHAR s,
 uint32
 __fastcall crc32(IN uint8* s,
             IN uint32 len);
+uint32
+__fastcall crc32Update(IN uint32 crc32val,
+                       IN uint8* s,
+                       IN uint32 len);
 // calculate a 16-bit CRC checksum using ITU-T V.41 polynomial
 uint16
 __fastcall UDFCrc(IN uint8* Data,
@@ -870,9 +876,10 @@ uint32
 __fastcall UDFPartLbaToPhys(IN PVCB Vcb,
                             IN lb_addr* Addr);
 // look for Anchor(s) at all possible locations
-lba_t  UDFFindAnchor(PVCB           Vcb);         // Volume control block
+OSSTATUS UDFFindAnchor(PVCB           Vcb);         // Volume control block
 // look for Volume recognition sequence
-uint32    UDFFindVRS(PVCB           Vcb);
+OSSTATUS UDFFindVRS(PVCB           Vcb,
+                    uint32*        NSRDesc);
 // process Primary volume descriptor
 void     UDFLoadPVolDesc(PVCB Vcb,
                          int8* Buf); // pointer to buffer containing PVD
@@ -915,7 +922,7 @@ OSSTATUS UDFVerifySequence(IN PDEVICE_OBJECT    DeviceObject,
                            IN uint32             lastblock,
                           OUT lb_addr           *fileset);
 // remember some useful info about FileSet & RootDir location
-void     UDFLoadFileset(IN PVCB            Vcb,
+OSSTATUS UDFLoadFileset(IN PVCB            Vcb,
                         IN PFILE_SET_DESC  fset,
                        OUT lb_addr         *root,
                        OUT lb_addr         *sysstream);

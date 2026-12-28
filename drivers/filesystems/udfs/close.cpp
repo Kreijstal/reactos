@@ -859,6 +859,7 @@ UDFBuildTreeItemsList(
     if( !((*PassedListSize) & (TREE_ITEM_LIST_GRAN - 1)) ) {
         if(!MyReallocPool__((PCHAR)(*PassedList), (*PassedListSize)*sizeof(PUDF_FILE_INFO),
                          (PCHAR*)PassedList, ((*PassedListSize)+TREE_ITEM_LIST_GRAN)*sizeof(PUDF_FILE_INFO))) {
+            (*PassedListSize)--;
             return STATUS_INSUFFICIENT_RESOURCES;
         }
     }
@@ -871,6 +872,7 @@ UDFBuildTreeItemsList(
         if( !((*FoundListSize) & (TREE_ITEM_LIST_GRAN - 1)) ) {
             if(!MyReallocPool__((PCHAR)(*FoundList), (*FoundListSize)*sizeof(PUDF_DATALOC_INFO),
                              (PCHAR*)FoundList, ((*FoundListSize)+TREE_ITEM_LIST_GRAN)*sizeof(PUDF_DATALOC_INFO))) {
+                (*FoundListSize)--;
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
         }
@@ -985,6 +987,16 @@ UDFCloseAllXXXDelayedInDir(
                     CurFileInfo->ListPtr = (PFE_LIST_ENTRY)(MyAllocatePool__(NonPagedPool, sizeof(FE_LIST_ENTRY)));
                     if(!CurFileInfo->ListPtr) {
                         UDFPrint(("    Can't alloc ListPtrEntry for items %x\n", i));
+                        // Drop the references to the previous items
+                        while(i--) {
+                            CurListPtr = ListPtrArray[i];
+                            CurListPtr->EntryRefCount--;
+                            if(!CurListPtr->EntryRefCount) {
+                                if(CurListPtr->FileInfo)
+                                    CurListPtr->FileInfo->ListPtr = NULL;
+                                MyFreePool__(CurListPtr);
+                            }
+                        }
                         try_return(RC = STATUS_INSUFFICIENT_RESOURCES);
                     }
                     CurFileInfo->ListPtr->FileInfo = CurFileInfo;

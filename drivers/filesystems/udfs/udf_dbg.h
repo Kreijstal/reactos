@@ -18,6 +18,14 @@
 #ifndef _UDF_DEBUG_H_
 #define _UDF_DEBUG_H_
 
+// the cleanup code also calls this for memory which could not be allocated
+static __inline VOID
+UDFFreePool(PVOID Buffer)
+{
+    if(Buffer)
+        ExFreePool(Buffer);
+}
+
 //======================================
 
 //#define ALWAYS_CHECK_WAIT_TIMEOUT
@@ -175,7 +183,7 @@ VOID DebugFreePool(PVOID addr);
 
 #define DbgAllocatePoolWithTag(a,b,c) ExAllocatePoolWithTag(a,b,c)
 #define DbgAllocatePool(x,y) ExAllocatePoolWithTag(x,y,'Fnwd')
-#define DbgFreePool(x) ExFreePool(x)
+#define DbgFreePool(x) UDFFreePool(x)
 
 #endif //TRACK_SYS_ALLOCS
 
@@ -257,7 +265,7 @@ __inline VOID UDFTouch(IN PVOID addr)
 #else // UDF_DBG
 
 #define DbgAllocatePool(x,y) ExAllocatePoolWithTag(x,y,'Fnwd')
-#define DbgFreePool(x) ExFreePool(x)
+#define DbgFreePool(x) UDFFreePool(x)
 #define DbgAllocatePoolWithTag(a,b,c) ExAllocatePoolWithTag(a,b,c)
 
 #define DbgMoveMemory(d, s, l)     RtlMoveMemory(d, s, l)

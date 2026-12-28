@@ -898,8 +898,10 @@ EO_Scan:
 
     Str1->MaximumLength = STRING_BUFFER_ALIGN((Str1->Length = i) + sizeof(WCHAR));
     Str1->Buffer = (PWCHAR)MyAllocatePool__(NonPagedPool, Str1->MaximumLength);
-    if(!Str1->Buffer)
+    if(!Str1->Buffer) {
+        Str1->Length = Str1->MaximumLength = 0;
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
     RtlCopyMemory(Str1->Buffer, Str2, i);
     Str1->Buffer[i/sizeof(WCHAR)] = 0;
     return STATUS_SUCCESS;
@@ -914,8 +916,10 @@ MyCloneUnicodeString(
 {
     Str1->MaximumLength = STRING_BUFFER_ALIGN((Str1->Length = Str2->Length) + sizeof(WCHAR));
     Str1->Buffer = (PWCHAR)MyAllocatePool__(NonPagedPool, Str1->MaximumLength);
-    if(!Str1->Buffer)
+    if(!Str1->Buffer) {
+        Str1->Length = Str1->MaximumLength = 0;
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
     ASSERT(Str2->Buffer);
     RtlCopyMemory(Str1->Buffer, Str2->Buffer, Str2->Length);
     Str1->Buffer[Str1->Length/sizeof(WCHAR)] = 0;

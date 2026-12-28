@@ -100,6 +100,8 @@ typedef struct _UDFVolumeControlBlock {
     LIST_ENTRY                          NextVCB;
     // each VCB points to a VPB structure created by the NT I/O Manager
     PVPB                                Vpb;
+    // The Vpb which the device gets when the volume is dismounted
+    PVPB                                SwapVpb;
     // we will maintain a global list of IRP's that are pending
     //  because of a directory notify request.
     LIST_ENTRY                          NextNotifyIRP;

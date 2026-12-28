@@ -165,7 +165,7 @@ UDFMemRealloc(
 /*
     This routine converts compressed Unicode to standard
  */
-void
+OSSTATUS
 __fastcall
 UDFDecompressUnicode(
     IN OUT PUNICODE_STRING UName,
@@ -179,7 +179,10 @@ UDFDecompressUnicode(
     uint32 byteIndex = 1;
     PWCHAR buff;
     uint8* _CS0 = CS0+1;
+    OSSTATUS status = STATUS_SUCCESS;
 
+    if(valueCRC)
+        *valueCRC = 0;
     if(!Length) goto return_empty_str;
     compID = CS0[0];
     // First check for valid compID.
@@ -187,7 +190,10 @@ UDFDecompressUnicode(
     case UDF_COMP_ID_8: {
 
         buff = (PWCHAR)MyAllocatePoolTag__(UDF_FILENAME_MT, (Length)*sizeof(WCHAR), MEM_FNAME_TAG);
-        if(!buff) goto return_empty_str;
+        if(!buff) {
+            status = STATUS_INSUFFICIENT_RESOURCES;
+            goto return_empty_str;
+        }
         UName->Buffer = buff;
 
         // Loop through all the bytes.
@@ -203,7 +209,10 @@ UDFDecompressUnicode(
     case UDF_COMP_ID_16: {
 
         buff = (PWCHAR)MyAllocatePoolTag__(UDF_FILENAME_MT, (Length-1)+sizeof(WCHAR), MEM_FNAME16_TAG);
-        if(!buff) goto return_empty_str;
+        if(!buff) {
+            status = STATUS_INSUFFICIENT_RESOURCES;
+            goto return_empty_str;
+        }
         UName->Buffer = buff;
 
         // Loop through all the bytes.
@@ -223,7 +232,7 @@ return_empty_str:
         UName->Buffer = NULL;
         UName->MaximumLength =
         UName->Length = 0;
-        return;
+        return status;
     }
     }
     UName->MaximumLength = (UName->Length = (((uint16)unicodeIndex)*sizeof(WCHAR))) + sizeof(WCHAR);
@@ -231,6 +240,7 @@ return_empty_str:
     if(valueCRC) {
         *valueCRC = UDFCrc(CS0+1, Length-1);
     }
+    return STATUS_SUCCESS;
 } // end UDFDecompressUnicode()
 
 /*
@@ -1100,13 +1110,14 @@ UDFLoadExtInfo(
     )
 {
     EXTENT_AD TmpExt;
+    OSSTATUS status;
 
     UDFPrint(("  UDFLoadExtInfo:\n"));
     FExtInfo->Mapping = UDFReadMappingFromXEntry(Vcb, fe_loc->extLocation.partitionReferenceNum,
-                                       (tag*)fe, &(FExtInfo->Offset), AExtInfo);
+                                       (tag*)fe, &(FExtInfo->Offset), AExtInfo, &status);
     if(!(FExtInfo->Mapping)) {
         if(!(FExtInfo->Offset))
-            return STATUS_UNSUCCESSFUL;
+            return status;
         UDFGetFileEntryExtent(Vcb, fe_loc, &TmpExt);
         if(TmpExt.extLocation == LBA_OUT_OF_EXTENT)
             return STATUS_FILE_CORRUPT_ERROR;
@@ -2488,8 +2499,6 @@ UDFCleanUpFile__(
                 uint_di i;
                 for(i=2; (DirNdx = UDFDirIndex(Dloc->DirIndex,i)); i++) {
                     ASSERT(!DirNdx->FileInfo);
-                    if(DirNdx->FName.Buffer)
-                        MyFreePool__(DirNdx->FName.Buffer);
                 }
                 // The only place where we can free FE_Charge extent is here
                 UDFFlushFESpace(Vcb, Dloc);
@@ -2500,8 +2509,6 @@ UDFCleanUpFile__(
                 if(FileInfo->Dloc->DirIndex) {
                     for(i=2; DirNdx = UDFDirIndex(Dloc->DirIndex,i); i++) {
                         ASSERT(!DirNdx->FileInfo);
-                        if(DirNdx->FName.Buffer)
-                            MyFreePool__(DirNdx->FName.Buffer);
                     }
                     UDFDirIndexFree(Dloc->DirIndex);
                     Dloc->DirIndex = NULL;
@@ -3693,6 +3700,7 @@ retry_load_vat:
         // try another location
         i++;
         if( VatLba[i] &&
+           (status != STATUS_INSUFFICIENT_RESOURCES) &&
            (status != STATUS_FILE_CORRUPT_ERROR) &&
            (status != STATUS_CRC_ERROR)) goto retry_load_vat;
         MyFreePool__(VatFileInfo);
@@ -4403,6 +4411,26 @@ EO_CRC:
     return crc32val;
 #endif // _X86_
 } // end crc32()
+
+/*
+    This routine continues a CRC32 with more data
+ */
+uint32
+__fastcall
+crc32Update(
+    IN uint32 crc32val,
+    IN uint8* s,
+    IN uint32 len
+    )
+{
+    uint32 i;
+
+    for(i=0; i<len; i++, s++) {
+        crc32val =
+            crc32_tab[(crc32val ^ (*s)) & 0xff] ^ (crc32val >> 8);
+    }
+    return crc32val;
+} // end crc32Update()
 
 /*
     Calculate a 16-bit CRC checksum for unicode strings

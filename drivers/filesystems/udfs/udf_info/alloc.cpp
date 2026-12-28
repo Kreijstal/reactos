@@ -1139,7 +1139,13 @@ no_free_space_err:
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
             UDFMarkSpaceAsXXXNoProtect(Vcb, 0, Map, AS_USED); // used
-            ExtInfo->Mapping = UDFMergeMappings(ExtInfo->Mapping, Map);
+            if(!OS_SUCCESS(UDFMergeMappings(&(ExtInfo->Mapping), Map))) {
+                UDFMarkSpaceAsXXXNoProtect(Vcb, 0, Map, AS_DISCARDED); // free
+                MyFreePool__(Map);
+                UDFReleaseResource(&(Vcb->BitMapResource1));
+                ExtInfo->Length = UDFGetExtentLength(ExtInfo->Mapping);
+                return STATUS_INSUFFICIENT_RESOURCES;
+            }
             MyFreePool__(Map);
         }
         if(!ExtInfo->Mapping) {
@@ -1200,8 +1206,9 @@ UDFGetFreeSpace(
             s += UDFGetPartFreeSpace(Vcb, i);
         }
     } else {
-        ASSERT(Vcb->LastPossibleLBA >= max(Vcb->NWA, Vcb->LastLBA));
-        s = Vcb->LastPossibleLBA - max(Vcb->NWA, Vcb->LastLBA);
+        // The next writable address is behind the end of a full disc
+        if(Vcb->LastPossibleLBA > max(Vcb->NWA, Vcb->LastLBA))
+            s = Vcb->LastPossibleLBA - max(Vcb->NWA, Vcb->LastLBA);
         //if(s & ((int64)1 << 64)) s=0;
     }
     return s >> Vcb->LB2B_Bits;

@@ -259,31 +259,32 @@ EO_While:
 } // end UDFGetMappingLength()
 
 /*
-    This routine merges 2 sequencial file mappings
+    This routine appends a file mapping to another one.
+    The mappings do not change if it fails.
  */
-PEXTENT_MAP
+OSSTATUS
 __fastcall
 UDFMergeMappings(
-    IN PEXTENT_MAP Extent,
+    IN OUT PEXTENT_MAP* Extent,
     IN PEXTENT_MAP Extent2
     )
 {
     PEXTENT_MAP NewExt;
     uint32 len, len2;
 
-    len = UDFGetMappingLength(Extent);
+    len = UDFGetMappingLength(*Extent);
     len2 = UDFGetMappingLength(Extent2);
     ASSERT(len2 && len);
     if(!len2) {
-        return Extent;
+        return STATUS_SUCCESS;
     }
-    if(MyReallocPool__((int8*)Extent, len, (int8**)(&NewExt), len+len2-sizeof(EXTENT_MAP))) {
-        RtlCopyMemory(((int8*)NewExt)+len-sizeof(EXTENT_MAP), (int8*)Extent2, len2);
-    } else {
+    if(!MyReallocPool__((int8*)(*Extent), len, (int8**)(&NewExt), len+len2-sizeof(EXTENT_MAP))) {
         ExtPrint(("UDFMergeMappings failed\n"));
-        BrutePoint();
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
-    return NewExt;
+    RtlCopyMemory(((int8*)NewExt)+len-sizeof(EXTENT_MAP), (int8*)Extent2, len2);
+    *Extent = NewExt;
+    return STATUS_SUCCESS;
 } // end UDFMergeMappings()
 
 /*
@@ -299,9 +300,11 @@ UDFAllocDescToMapping(
     IN uint32 PartNum,              // for SHORT_AD
     IN int8* AllocDesc,
     IN uint32 AllocDescLength,
- IN OUT PEXTENT_INFO AllocLoc       // .Mapping must be intialized (non-Zero)
+ IN OUT PEXTENT_INFO AllocLoc,      // .Mapping must be intialized (non-Zero)
+    OUT OSSTATUS* Status            // why there is no mapping
     )
 {
+    OSSTATUS RC = STATUS_FILE_CORRUPT_ERROR;
     uint32 i, n, lim, len, extLength, type, Size;
     uint32 FragCount = 0;
     uint32 FragSize;        // number of extents Frag has space for
@@ -327,6 +330,7 @@ UDFAllocDescToMapping(
         Size = sizeof(EXT_AD);
         break;
     default:
+        *Status = RC;
         return NULL;
     }
 
@@ -337,7 +341,7 @@ UDFAllocDescToMapping(
 
         FragSize = lim+1;
         Frag = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, FragSize * sizeof(EXTENT_MAP), MEM_EXTMAP_TAG);
-        if(!Frag) goto err_exit;
+        if(!Frag) goto no_memory;
 
         for(i=0, n=0; i<lim; i++) {
             if(AllocMode == ICB_FLAG_AD_SHORT) {
@@ -372,28 +376,29 @@ UDFAllocDescToMapping(
                     goto err_exit;
                 }
                 NewAllocDesc = (PALLOC_EXT_DESC)MyAllocatePoolTag__(NonPagedPool, len, MEM_ALLOCDESC_TAG);
-                if(!NewAllocDesc) goto err_exit;
+                if(!NewAllocDesc) goto no_memory;
                 // the descriptors we are reading now are not necessary any more
                 if(NextAllocDesc) MyFreePool__(NextAllocDesc);
                 NextAllocDesc = NewAllocDesc;
 
                 // record information about this frag
                 AllocMap = UDFExtentToMapping(&AllocExt);
-                if(!AllocMap) goto err_exit;
+                if(!AllocMap) goto no_memory;
                 NextAllocLoc.Mapping = AllocMap;
                 NextAllocLoc.Length = len;
                 NextAllocLoc.Offset = 0;
                 NextAllocLoc.Flags = 0;
                 NextAllocLoc.Modified = FALSE;
-                AllocLoc->Mapping = UDFMergeMappings(AllocLoc->Mapping, AllocMap);
                 // read this frag
-                if(!AllocLoc->Mapping ||
-                   !OS_SUCCESS(UDFReadExtent(Vcb, &NextAllocLoc,
-                                    0, len, FALSE, (int8*)NextAllocDesc, &ReadBytes))) {
-                    MyFreePool__(AllocMap);
-                    goto err_exit;
+                RC = UDFMergeMappings(&(AllocLoc->Mapping), AllocMap);
+                if(OS_SUCCESS(RC)) {
+                    RC = UDFReadExtent(Vcb, &NextAllocLoc,
+                                    0, len, FALSE, (int8*)NextAllocDesc, &ReadBytes);
                 }
                 MyFreePool__(AllocMap);
+                if(!OS_SUCCESS(RC))
+                    goto err_exit;
+                RC = STATUS_FILE_CORRUPT_ERROR;
                 // check integrity
                 if((NextAllocDesc->descTag.tagIdent != TID_ALLOC_EXTENT_DESC) ||
                    (NextAllocDesc->lengthAllocDescs > (len - sizeof(ALLOC_EXT_DESC))) ) {
@@ -447,7 +452,7 @@ UDFAllocDescToMapping(
                     // keep space for the other descriptors & the terminator
                     if(n + (lim-i) >= FragSize) {
                         NewMap = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, FragSize*2 * sizeof(EXTENT_MAP), MEM_EXTMAP_TAG);
-                        if(!NewMap) goto err_exit;
+                        if(!NewMap) goto no_memory;
                         RtlCopyMemory(NewMap, Frag, n * sizeof(EXTENT_MAP));
                         MyFreePool__(Frag);
                         Frag = NewMap;
@@ -480,11 +485,8 @@ UDFAllocDescToMapping(
         if(!Extent) {
             Extent = Frag;
         } else {
-            if(n) {
-                NewMap = UDFMergeMappings(Extent, Frag);
-                if(!NewMap) goto err_exit;
-                Extent = NewMap;
-            }
+            if(n && !OS_SUCCESS(UDFMergeMappings(&Extent, Frag)))
+                goto no_memory;
             MyFreePool__(Frag);
         }
         Frag = NULL;
@@ -497,9 +499,13 @@ UDFAllocDescToMapping(
         AllocLoc->Flags |= EXTENT_FLAG_2K_COMPAT;
     }
 
+    *Status = STATUS_SUCCESS;
     return Extent;
 
+no_memory:
+    RC = STATUS_INSUFFICIENT_RESOURCES;
 err_exit:
+    *Status = RC;
     if(NextAllocDesc) MyFreePool__(NextAllocDesc);
     if(Frag) MyFreePool__(Frag);
     if(Extent) MyFreePool__(Extent);
@@ -520,7 +526,8 @@ UDFReadMappingFromXEntry(
     IN uint32 PartNum,
     IN tag* XEntry,
     IN OUT uint32* Offset,
-    OUT PEXTENT_INFO AllocLoc // .Mapping must be intialized (non-Zero)
+    OUT PEXTENT_INFO AllocLoc, // .Mapping must be intialized (non-Zero)
+    OUT OSSTATUS* Status       // why there is no mapping
     )
 {
     PEXTENT_AD Extent;
@@ -531,6 +538,7 @@ UDFReadMappingFromXEntry(
 
     Extent = NULL;
     (*Offset) = 0;
+    *Status = STATUS_FILE_CORRUPT_ERROR;
 
 
     if(XEntry->tagIdent == TID_FILE_ENTRY) {
@@ -571,7 +579,7 @@ UDFReadMappingFromXEntry(
     case ICB_FLAG_AD_SHORT:
     case ICB_FLAG_AD_LONG:
     case ICB_FLAG_AD_EXTENDED: {
-        Extent = UDFAllocDescToMapping(Vcb, AllocMode, PartNum, AllocDescs, len, AllocLoc);
+        Extent = UDFAllocDescToMapping(Vcb, AllocMode, PartNum, AllocDescs, len, AllocLoc, Status);
         break;
     }
     default : {  // case ICB_FLAG_AD_IN_ICB
@@ -2063,8 +2071,12 @@ UDFResizeExtent(
         if(OS_SUCCESS(UDFGetCachedAllocation(Vcb, ExtInfo->Mapping[0].extLocation,
                               &TmpExtInf, NULL, UDF_PREALLOC_CLASS_DIR))) {
             AdPrint(("Resize found cached(1)\n"));
-            ExtInfo->Mapping = UDFMergeMappings(ExtInfo->Mapping, TmpExtInf.Mapping);
+            status = UDFMergeMappings(&(ExtInfo->Mapping), TmpExtInf.Mapping);
+            if(!OS_SUCCESS(status))
+                UDFMarkSpaceAsXXX(Vcb, 0, TmpExtInf.Mapping, AS_DISCARDED); // mark as free
             MyFreePool__(TmpExtInf.Mapping);
+            if(!OS_SUCCESS(status))
+                return status;
         }
         if((l = UDFGetExtentLength(ExtInfo->Mapping)) >= Length) {
             // we have enough space inside extent
@@ -2122,8 +2134,10 @@ UDFResizeExtent(
                 TmpExtInf.Mapping[1].extLength =
                 TmpExtInf.Mapping[1].extLocation = 0;
                 l = Length;
-                ExtInfo->Mapping = UDFMergeMappings(ExtInfo->Mapping, TmpExtInf.Mapping);
+                status = UDFMergeMappings(&(ExtInfo->Mapping), TmpExtInf.Mapping);
                 MyFreePool__(TmpExtInf.Mapping);
+                if(!OS_SUCCESS(status))
+                    return status;
             } else
 #endif //ALLOW_SPARSE
             // allocate some sectors
@@ -2291,8 +2305,12 @@ UDFResizeExtent(
                     UDFPrint(("UDFResizeExtent: UDFAllocFreeExtent() failed (%x)\n", status));
                     return status;
                 }
-                ExtInfo->Mapping = UDFMergeMappings(ExtInfo->Mapping, TmpExtInf.Mapping);
+                status = UDFMergeMappings(&(ExtInfo->Mapping), TmpExtInf.Mapping);
+                if(!OS_SUCCESS(status))
+                    UDFMarkSpaceAsXXX(Vcb, 0, TmpExtInf.Mapping, AS_DISCARDED); // mark as free
                 MyFreePool__(TmpExtInf.Mapping);
+                if(!OS_SUCCESS(status))
+                    return status;
             }
             UDFPackMapping(Vcb, ExtInfo);
         }

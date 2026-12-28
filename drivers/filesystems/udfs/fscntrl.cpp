@@ -621,6 +621,11 @@ UDFMountVolume(
         Vcb->VCBFlags |= UDF_VCB_FLAGS_MEDIA_READ_ONLY;
 #endif //UDF_READ_ONLY_BUILD
 
+        // The disc is not blank if there was only not enough memory to read it
+        if(RC == STATUS_INSUFFICIENT_RESOURCES) {
+            Vcb->VCBFlags &= ~UDF_VCB_FLAGS_RAW_DISK;
+            try_return(RC);
+        }
         if(!NT_SUCCESS(RC)) {
             UDFPrint(("UDFMountVolume: try raw mount\n"));
             if(Vcb->NSRDesc & VRS_ISO9660_FOUND) {
@@ -639,7 +644,7 @@ try_raw_mount:
                     MyFreePool__(Vcb->VolIdent.Buffer);
                 Vcb->VolIdent.Buffer = (PWCHAR)MyAllocatePool__(NonPagedPool, sizeof(UDF_BLANK_VOLUME_LABEL));
                 if(!Vcb->VolIdent.Buffer)
-                    try_return(STATUS_INSUFFICIENT_RESOURCES);
+                    try_return(RC = STATUS_INSUFFICIENT_RESOURCES);
                 RtlCopyMemory(Vcb->VolIdent.Buffer, UDF_BLANK_VOLUME_LABEL, sizeof(UDF_BLANK_VOLUME_LABEL));
 
                 RC = UDFBlankMount(Vcb);
@@ -695,6 +700,8 @@ try_raw_mount:
                 //UDFInterlockedDecrement((PLONG)&(Vcb->VCBOpenCount));
                 UDFCloseResidual(Vcb);
                 Vcb->VCBOpenCount = 1;
+                if(RC == STATUS_INSUFFICIENT_RESOURCES)
+                    try_return(RC);
                 if(FsDeviceType == FILE_DEVICE_CD_ROM_FILE_SYSTEM)
                     Vcb->VCBFlags |= UDF_VCB_FLAGS_RAW_DISK;
                 goto try_raw_mount;
@@ -822,7 +829,8 @@ try_exit: NOTHING;
         // Release the global resource.
         UDFReleaseResource( &(UDFGlobalData.GlobalDataResource) );
 
-        if (CompleteIrp || NT_SUCCESS(RC)) {
+        // Nobody can tell what is on the disc if there was not enough memory
+        if (CompleteIrp || NT_SUCCESS(RC) || RC == STATUS_INSUFFICIENT_RESOURCES) {
             if(!_SEH2_AbnormalTermination()) {
                 // Set mount event
 
@@ -976,7 +984,7 @@ insuf_res_2:
         if(!(RootFcb->NTRequiredFCB =
                     (PtrUDFNTRequiredFCB)MyAllocatePool__(NonPagedPool, UDFQuadAlign(sizeof(UDFNTRequiredFCB))) ) ) {
             RC = STATUS_INSUFFICIENT_RESOURCES;
-            goto insuf_res_2;
+            goto insuf_res_3;
         }
         RtlZeroMemory(RootFcb->NTRequiredFCB, UDFQuadAlign(sizeof(UDFNTRequiredFCB)));
         RootFcb->FileInfo->Dloc->CommonFcb = RootFcb->NTRequiredFCB;
@@ -985,16 +993,14 @@ insuf_res_2:
     RC = UDFInitializeFCB(RootFcb,Vcb,RootName,UDF_FCB_ROOT_DIRECTORY | UDF_FCB_DIRECTORY,NULL);
     if(!NT_SUCCESS(RC)) {
         // if we get here, no resources are inited
-        RootFcb->OpenHandleCount =
-        RootFcb->ReferenceCount  =
-        RootFcb->NTRequiredFCB->CommonRefCount = 0;
-
-        UDFCleanUpFile__(Vcb, RootFcb->FileInfo);
-        MyFreePool__(RootFcb->FileInfo);
         MyFreePool__(RootFcb->NTRequiredFCB);
-        UDFCleanUpFCB(RootFcb);
-        Vcb->RootDirFCB = NULL;
-        return RC;
+        RootFcb->NTRequiredFCB = NULL;
+        RootFcb->FileInfo->Dloc->CommonFcb = NULL;
+insuf_res_3:
+        // the file is open, it could not be cleaned up otherwise
+        RootFcb->FileInfo->Fcb = NULL;
+        UDFCloseFile__(Vcb, RootFcb->FileInfo);
+        goto insuf_res_2;
     }
 
     // this is a part of UDF_RESIDUAL_REFERENCE
@@ -1232,7 +1238,6 @@ UDFBlankMount(
     RootFcb =
     Vcb->RootDirFCB = UDFAllocateFCB();
     if(!RootFcb) return STATUS_INSUFFICIENT_RESOURCES;
-    RtlZeroMemory(RootFcb,sizeof(UDFFCB));
 
     // Allocate and set root FCB unique name
     RootName = UDFAllocateObjectName();
@@ -1245,9 +1250,6 @@ UDFBlankMount(
     RC = MyInitUnicodeString(&(RootName->ObjectName),UDF_ROOTDIR_NAME);
     if(!NT_SUCCESS(RC))
         goto bl_unwind_1;
-
-    RootFcb->NodeIdentifier.NodeType = UDF_NODE_TYPE_FCB;
-    RootFcb->NodeIdentifier.NodeSize = sizeof(UDFFCB);
 
     RootFcb->FileInfo = (PUDF_FILE_INFO)MyAllocatePool__(NonPagedPool,sizeof(UDF_FILE_INFO));
     if(!RootFcb->FileInfo) {
@@ -1270,16 +1272,20 @@ bl_unwind_1:
     RootFcb->FileInfo->PrevLinkedFile = RootFcb->FileInfo;
 
     hDirNdx = UDFDirIndexAlloc(2);
+    if(!hDirNdx) {
+        RC = STATUS_INSUFFICIENT_RESOURCES;
+        goto bl_unwind_3;
+    }
     DirNdx = UDFDirIndex(hDirNdx,0);
     DirNdx->FileCharacteristics = FILE_DIRECTORY;
-    DirNdx->FI_Flags = UDF_FI_FLAG_SYS_ATTR;
+    DirNdx->FI_Flags = UDF_FI_FLAG_SYS_ATTR | UDF_FI_FLAG_KEEP_NAME;
     DirNdx->SysAttr = FILE_ATTRIBUTE_READONLY;
     RtlInitUnicodeString(&DirNdx->FName, L".");
     DirNdx->FileInfo = RootFcb->FileInfo;
     DirNdx->FI_Flags |= UDFBuildHashEntry(Vcb, &(DirNdx->FName), &(DirNdx->hashes), HASH_ALL | HASH_KEEP_NAME);
 
     DirNdx = UDFDirIndex(hDirNdx,1);
-    DirNdx->FI_Flags = UDF_FI_FLAG_SYS_ATTR;
+    DirNdx->FI_Flags = UDF_FI_FLAG_SYS_ATTR | UDF_FI_FLAG_KEEP_NAME;
     if(Vcb->ShowBlankCd == 2) {
         DirNdx->FI_Flags |= UDF_FI_FLAG_FI_INTERNAL;
     }
@@ -1293,11 +1299,8 @@ bl_unwind_1:
     if(!(RootFcb->NTRequiredFCB = RootFcb->FileInfo->Dloc->CommonFcb)) {
         if(!(RootFcb->NTRequiredFCB =
                     (PtrUDFNTRequiredFCB)MyAllocatePool__(NonPagedPool, UDFQuadAlign(sizeof(UDFNTRequiredFCB))) ) ) {
-            MyFreePool__(RootName->ObjectName.Buffer);
-            UDFReleaseObjectName(RootName);
-            UDFCleanUpFCB(RootFcb);
-            Vcb->RootDirFCB = NULL;
-            return STATUS_INSUFFICIENT_RESOURCES;
+            RC = STATUS_INSUFFICIENT_RESOURCES;
+            goto bl_unwind_3;
         }
         RtlZeroMemory(RootFcb->NTRequiredFCB, UDFQuadAlign(sizeof(UDFNTRequiredFCB)));
         RootFcb->FileInfo->Dloc->CommonFcb = RootFcb->NTRequiredFCB;
@@ -1305,16 +1308,16 @@ bl_unwind_1:
     RC = UDFInitializeFCB(RootFcb,Vcb,RootName,UDF_FCB_ROOT_DIRECTORY | UDF_FCB_DIRECTORY,NULL);
     if(!NT_SUCCESS(RC)) {
         // if we get here, no resources are inited
-        RootFcb->OpenHandleCount =
-        RootFcb->ReferenceCount  =
-        RootFcb->NTRequiredFCB->CommonRefCount = 0;
-
+        MyFreePool__(RootFcb->NTRequiredFCB);
+        RootFcb->NTRequiredFCB = NULL;
+        RootFcb->FileInfo->Dloc->CommonFcb = NULL;
+bl_unwind_3:
+        RootFcb->FileInfo->Fcb = NULL;
         UDFCleanUpFile__(Vcb, RootFcb->FileInfo);
         MyFreePool__(RootFcb->FileInfo);
-        MyFreePool__(RootFcb->NTRequiredFCB);
-        UDFCleanUpFCB(RootFcb);
-        Vcb->RootDirFCB = NULL;
-        return RC;
+        RootFcb->FileInfo = NULL;
+        MyFreePool__(RootName->ObjectName.Buffer);
+        goto bl_unwind_1;
     }
 
     // this is a part of UDF_RESIDUAL_REFERENCE
@@ -1476,6 +1479,10 @@ UDFCleanupVCB(
         Vcb->FSBM_OldBitmap = NULL;
     }
 
+    if(Vcb->SwapVpb) {
+        DbgFreePool(Vcb->SwapVpb);
+        Vcb->SwapVpb = NULL;
+    }
     MyFreeMemoryAndPointer(Vcb->Statistics);
     MyFreeMemoryAndPointer(Vcb->NTRequiredFCB);
     MyFreeMemoryAndPointer(Vcb->VolIdent.Buffer);
@@ -2019,9 +2026,9 @@ UDFDismountVolume(
 
         } else {
 
-            Vcb->Vpb->RealDevice->Flags |= DO_VERIFY_VOLUME;
             Buf = (PPREVENT_MEDIA_REMOVAL_USER_IN)MyAllocatePool__(NonPagedPool, sizeof(PREVENT_MEDIA_REMOVAL_USER_IN));
             if(!Buf) try_return(RC = STATUS_INSUFFICIENT_RESOURCES);
+            Vcb->Vpb->RealDevice->Flags |= DO_VERIFY_VOLUME;
             UDFDoDismountSequence(Vcb, Buf, FALSE);
             Vcb->VCBFlags &= ~UDF_VCB_FLAGS_VOLUME_MOUNTED;
             Vcb->WriteSecurity = FALSE;
