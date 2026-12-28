@@ -942,13 +942,16 @@ UDFCleanUpFCB(
 #endif
 
 
-        // begin transaction {
-        UDFTouch(&(Fcb->Vcb->FcbListResource));
-        UDFAcquireResourceExclusive(&(Fcb->Vcb->FcbListResource), TRUE);
-        // Remove this FCB from list of all FCB in VCB
-        RemoveEntryList(&(Fcb->NextFCB));
-        UDFReleaseResource(&(Fcb->Vcb->FcbListResource));
-        // } end transaction
+        // An FCB which was not initialized is not in the list yet
+        if(Fcb->Vcb) {
+            // begin transaction {
+            UDFTouch(&(Fcb->Vcb->FcbListResource));
+            UDFAcquireResourceExclusive(&(Fcb->Vcb->FcbListResource), TRUE);
+            // Remove this FCB from list of all FCB in VCB
+            RemoveEntryList(&(Fcb->NextFCB));
+            UDFReleaseResource(&(Fcb->Vcb->FcbListResource));
+            // } end transaction
+        }
 
         if(Fcb->FCBFlags & UDF_FCB_INITIALIZED_CCB_LIST_RESOURCE)
             UDFDeleteResource(&(Fcb->CcbListResource));

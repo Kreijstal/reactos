@@ -713,10 +713,11 @@ try_raw_mount:
 #endif //UDF_READ_ONLY_BUILD
 
         Vcb->Vpb->SerialNumber = Vcb->PhSerialNumber;
-        Vcb->Vpb->VolumeLabelLength = Vcb->VolIdent.Length;
+        // The name on the disc can be longer than the label in the Vpb
+        Vcb->Vpb->VolumeLabelLength = min(Vcb->VolIdent.Length, MAXIMUM_VOLUME_LABEL_LENGTH);
         RtlCopyMemory( Vcb->Vpb->VolumeLabel,
                        Vcb->VolIdent.Buffer,
-                       Vcb->VolIdent.Length );
+                       Vcb->Vpb->VolumeLabelLength );
 
         Vcb->VCBFlags |= UDF_VCB_FLAGS_VOLUME_MOUNTED;
 
@@ -762,6 +763,11 @@ try_exit: NOTHING;
     } _SEH2_FINALLY {
 
         UDFPrint(("UDFMountVolume: RC = %x\n", RC));
+
+        // After an exception RC is still the status of an earlier step
+        if(_SEH2_AbnormalTermination() && NT_SUCCESS(RC)) {
+            RC = STATUS_UNRECOGNIZED_VOLUME;
+        }
 
         if(ioBuf) {
             MyFreePool__(ioBuf);

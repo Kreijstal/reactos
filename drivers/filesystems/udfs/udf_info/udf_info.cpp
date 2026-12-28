@@ -174,13 +174,14 @@ UDFDecompressUnicode(
     OUT uint16* valueCRC
     )
 {
-    uint16 compID = CS0[0];
+    uint16 compID;
     uint32 unicodeIndex = 0;
     uint32 byteIndex = 1;
     PWCHAR buff;
     uint8* _CS0 = CS0+1;
 
     if(!Length) goto return_empty_str;
+    compID = CS0[0];
     // First check for valid compID.
     switch(compID) {
     case UDF_COMP_ID_8: {
@@ -206,7 +207,7 @@ UDFDecompressUnicode(
         UName->Buffer = buff;
 
         // Loop through all the bytes.
-        while (byteIndex < Length) {
+        while (byteIndex+1 < Length) {
             // Move the first byte to the high bits of the unicode char.
             *buff = ((*_CS0) << 8) | (*(_CS0+1));
             _CS0+=2;
@@ -321,8 +322,39 @@ UDFReadFileEntry(
         UDFPrint(("  Not a FileEntry (lbn=%x, tag=%x)\n", Icb->extLocation.logicalBlockNum, FileEntry->descTag.tagIdent));
         return STATUS_FILE_CORRUPT_ERROR;
     }
+
+    // the attributes and allocation descriptors must fit into the block
+    uint64 Length;
+    if(FileEntry->descTag.tagIdent == TID_FILE_ENTRY) {
+        Length = (uint64)sizeof(FILE_ENTRY) + FileEntry->lengthExtendedAttr + FileEntry->lengthAllocDescs;
+    } else {
+        PEXTENDED_FILE_ENTRY ExFileEntry = (PEXTENDED_FILE_ENTRY)FileEntry;
+        Length = (uint64)sizeof(EXTENDED_FILE_ENTRY) + ExFileEntry->lengthExtendedAttr + ExFileEntry->lengthAllocDescs;
+    }
+    if(Length > Vcb->LBlockSize) {
+        UDFPrint(("  FileEntry too long (lbn=%x, len=%I64x)\n", Icb->extLocation.logicalBlockNum, Length));
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
     return STATUS_SUCCESS;
 } // UDFReadFileEntry()
+
+/*
+    This routine gets the extent of a FileEntry. Its length may be damaged,
+    but we need the whole block in any case.
+ */
+static
+void
+UDFGetFileEntryExtent(
+    IN PVCB Vcb,
+    IN long_ad* Icb,
+    OUT PEXTENT_AD Ext
+    )
+{
+    Ext->extLength = Icb->extLength & UDF_EXTENT_LENGTH_MASK;
+    if(Ext->extLength < Vcb->LBlockSize)
+        Ext->extLength = Vcb->LBlockSize;
+    Ext->extLocation = UDFPartLbaToPhys(Vcb, &(Icb->extLocation));
+} // UDFGetFileEntryExtent()
 
 #if !defined (_X86_) || !defined (_MSC_VER)
 /*
@@ -1075,11 +1107,12 @@ UDFLoadExtInfo(
     if(!(FExtInfo->Mapping)) {
         if(!(FExtInfo->Offset))
             return STATUS_UNSUCCESSFUL;
-        TmpExt.extLength = fe_loc->extLength;
-        TmpExt.extLocation = UDFPartLbaToPhys(Vcb, &(fe_loc->extLocation));
+        UDFGetFileEntryExtent(Vcb, fe_loc, &TmpExt);
         if(TmpExt.extLocation == LBA_OUT_OF_EXTENT)
             return STATUS_FILE_CORRUPT_ERROR;
         FExtInfo->Mapping = UDFExtentToMapping(&TmpExt);
+        if(!(FExtInfo->Mapping))
+            return STATUS_INSUFFICIENT_RESOURCES;
     }
     if(fe->descTag.tagIdent == TID_FILE_ENTRY) {
 //        UDFPrint(("Standard FileEntry\n"));
@@ -1088,7 +1121,11 @@ UDFLoadExtInfo(
         FExtInfo->Length = ((PEXTENDED_FILE_ENTRY)fe)->informationLength;
     }
     UDFPrint(("  FExtInfo->Length %x\n", FExtInfo->Length));
-    ASSERT(FExtInfo->Length <= UDFGetExtentLength(FExtInfo->Mapping));
+    if(FExtInfo->Length < 0 ||
+       FExtInfo->Length > UDFGetExtentLength(FExtInfo->Mapping) - FExtInfo->Offset) {
+        UDFPrint(("  File is longer than its extents\n"));
+        return STATUS_FILE_CORRUPT_ERROR;
+    }
     FExtInfo->Modified = FALSE;
 
     return STATUS_SUCCESS;
@@ -2096,6 +2133,14 @@ UDFOpenFile__(
     // check for opened links
     if(!OS_SUCCESS(status = UDFStoreDloc(Vcb, FileInfo, UDFPartLbaToPhys(Vcb, &(FileInfo->FileIdent->icb.extLocation)))))
         return status;
+    // a directory can't contain itself or one of its parents
+    for(ParFileInfo = DirInfo; ParFileInfo; ParFileInfo = ParFileInfo->ParentFile) {
+        if(ParFileInfo->Dloc == FileInfo->Dloc) {
+            UDFPrint(("  Directory loop\n"));
+            FileInfo->Dloc = NULL;
+            return STATUS_FILE_CORRUPT_ERROR;
+        }
+    }
     // init pointer to parent object
     FileInfo->Index = i;
     FileInfo->ParentFile = DirInfo;
@@ -2111,8 +2156,7 @@ UDFOpenFile__(
         return status;
     // build mappings for Data & AllocDescs
     if(!FileInfo->Dloc->AllocLoc.Mapping) {
-        FEExt.extLength = FileInfo->FileIdent->icb.extLength;
-        FEExt.extLocation = UDFPartLbaToPhys(Vcb, &(FileInfo->FileIdent->icb.extLocation) );
+        UDFGetFileEntryExtent(Vcb, &(FileInfo->FileIdent->icb), &FEExt);
         if(FEExt.extLocation == LBA_OUT_OF_EXTENT)
             return STATUS_FILE_CORRUPT_ERROR;
         FileInfo->Dloc->AllocLoc.Mapping = UDFExtentToMapping(&FEExt);
@@ -2129,6 +2173,8 @@ UDFOpenFile__(
                                                           FileInfo->Dloc->AllocLoc.Offset;
 //    FileInfo->Dloc->FELoc.Offset = 0;
     FileInfo->Dloc->FELoc.Mapping = UDFExtentToMapping(&FEExt);
+    if(!(FileInfo->Dloc->FELoc.Mapping))
+        return STATUS_INSUFFICIENT_RESOURCES;
     FileInfo->Dloc->FileEntryLen = (uint32)(FileInfo->Dloc->FELoc.Length);
     // we get here immediately when opened link encountered
 init_tree_entry:
@@ -3654,30 +3700,25 @@ retry_load_vat:
         Vcb->VatFileInfo = NULL;
         return status;
     }
+    if(UDFGetFileSize(VatFileInfo) > MAXLONG) {
+        status = STATUS_FILE_CORRUPT_ERROR;
+        goto err_vat_15;
+    }
     len = (uint32)UDFGetFileSize(VatFileInfo);
     if(Vcb->Partitions[PartNdx].PartitionType == UDF_VIRTUAL_MAP15) {
         // load Vat 1.50 header
         UDFPrint(("Load VAT 1.50\n"));
-        VirtualAllocationTable15* Buf;
         if(((icbtag*)(VatFileInfo->Dloc->FileEntry+1))->fileType != UDF_FILE_TYPE_VAT15) {
             status = STATUS_FILE_CORRUPT_ERROR;
             goto err_vat_15;
         }
-        Buf = (VirtualAllocationTable15*)MyAllocatePool__(NonPagedPool, sizeof(VirtualAllocationTable15));
-        if(!Buf) {
-err_vat_15_2:
-            status = STATUS_INSUFFICIENT_RESOURCES;
-err_vat_15:
-            UDFCloseFile__(Vcb, VatFileInfo);
-            UDFCleanUpFile__(Vcb, VatFileInfo);
-            MyFreePool__(VatFileInfo);
-            Vcb->VatFileInfo = NULL;
-            return status;
+        if(len < sizeof(VirtualAllocationTable15)) {
+            status = STATUS_FILE_CORRUPT_ERROR;
+            goto err_vat_15;
         }
         Offset = 0;
         to_read =
         hdrOffset = len - sizeof(VirtualAllocationTable15);
-        MyFreePool__(Buf);
 
         Vcb->minUDFReadRev  =
         Vcb->minUDFWriteRev =
@@ -3697,10 +3738,20 @@ err_vat_15:
         }
         Buf = (VirtualAllocationTable20*)MyAllocatePool__(NonPagedPool, sizeof(VirtualAllocationTable20));
         if(!Buf) goto err_vat_15_2;
+        status = UDFReadFile__(Vcb, VatFileInfo, 0, sizeof(VirtualAllocationTable20), FALSE, (int8*)Buf, &ReadBytes);
+        if(OS_SUCCESS(status) &&
+           (ReadBytes != sizeof(VirtualAllocationTable20) ||
+            Buf->lengthHeader < sizeof(VirtualAllocationTable20) ||
+            Buf->lengthHeader > len)) {
+            status = STATUS_FILE_CORRUPT_ERROR;
+        }
+        if(!OS_SUCCESS(status)) {
+            MyFreePool__(Buf);
+            goto err_vat_15;
+        }
         Offset = Buf->lengthHeader;
         to_read = len - Offset;
         hdrOffset = 0;
-        MyFreePool__(Buf);
 
         Vcb->minUDFReadRev  = Buf->minReadRevision;
         Vcb->minUDFWriteRev = Buf->minWriteRevision;
@@ -3708,10 +3759,18 @@ err_vat_15:
 
         Vcb->numFiles = Buf->numFIDSFiles;
         Vcb->numDirs  = Buf->numFIDSDirectories;
+        MyFreePool__(Buf);
 
     } else {
         // unknown (or wrong) VAT format
         UDFPrint(("unknown (or wrong) VAT format\n"));
+        status = STATUS_FILE_CORRUPT_ERROR;
+        goto err_vat_15;
+    }
+    // the table covers the partition up to the next writable address
+    if(root > Vcb->NWA || Vcb->NWA > Vcb->LastPossibleLBA ||
+       to_read/sizeof(uint32) > Vcb->LastPossibleLBA - root + 1) {
+        UDFPrint(("VAT doesn't fit\n"));
         status = STATUS_FILE_CORRUPT_ERROR;
         goto err_vat_15;
     }
@@ -3745,6 +3804,7 @@ err_vat_15:
         for(i=0; i<=len; i++) {
             Vcb->Vat[i] = i;
         }
+        to_read &= ~(sizeof(uint32)-1);
         RtlCopyMemory(Vcb->Vat, VatOldData+Offset, to_read);
         Vcb->InitVatCount =
         Vcb->VatCount = to_read/sizeof(uint32);
@@ -3768,6 +3828,15 @@ err_vat_15:
         }
         DbgFreePool(VatOldData);
     }
+    return status;
+
+err_vat_15_2:
+    status = STATUS_INSUFFICIENT_RESOURCES;
+err_vat_15:
+    UDFCloseFile__(Vcb, VatFileInfo);
+    UDFCleanUpFile__(Vcb, VatFileInfo);
+    MyFreePool__(VatFileInfo);
+    Vcb->VatFileInfo = NULL;
     return status;
 } // end UDFLoadVAT()
 
@@ -4601,7 +4670,7 @@ UDFReadTagged(
 
     // Read the block
     if(Block == 0xFFFFFFFF)
-        return NULL;
+        return STATUS_FILE_CORRUPT_ERROR;
 
     _SEH2_TRY {
         RC = UDFReadSectors(Vcb, FALSE, Block, 1, FALSE, Buf, &ReadBytes);

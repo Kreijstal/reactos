@@ -117,7 +117,8 @@ typedef struct _UDF_VDS_RECORD {
 #define DIR_INDEX_MAP_GRAN      (8*sizeof(DIR_INDEX))
 #define SHORT_AD_GRAN           (8*sizeof(SHORT_AD))
 #define RELOC_MAP_GRAN          (8*sizeof(EXT_RELOCATION_ENTRY))
-#define ALLOC_DESC_MAX_RECURSE  256
+// max number of blocks with allocation descriptors of one file
+#define ALLOC_DESC_MAX_FRAGS    0x10000
 
 struct _UDF_FILE_INFO;
 struct _DIR_INDEX_ITEM;
@@ -514,6 +515,9 @@ typedef struct _UDF_ALLOCATION_CACHE_ITEM {
 #define UDF_MAX_WRITE_REVISION      0x0201
 
 #define UDF_MAX_LVID_CHAIN_LENGTH   1024
+#define UDF_MAX_LVID_LENGTH         0x100000
+#define UDF_MAX_FILESET_CHAIN_LENGTH 1024
+#define UDF_MAX_SPARING_TABLE_LENGTH 0x1000000
 #define UDF_LVID_TTL                1024
 
 #define UDF_NO_EXTENT_MAP           ((PEXTENT_MAP)(ULONG_PTR)~0ULL)
