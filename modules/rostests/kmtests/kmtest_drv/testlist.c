@@ -44,6 +44,7 @@ KMT_TESTFUNC Test_ExWorkerOnDemand;
 KMT_TESTFUNC Test_ExExtTimer;
 KMT_TESTFUNC Test_ExFirmwareTable;
 KMT_TESTFUNC Test_RtlRbTree;
+KMT_TESTFUNC Test_FatDamagedVolume;
 KMT_TESTFUNC Test_FsRtlDissect;
 KMT_TESTFUNC Test_FsRtlExpression;
 KMT_TESTFUNC Test_FsRtlFileLock;
@@ -285,6 +286,7 @@ const KMT_TEST TestList[] =
 #endif
     { "EtwProvider",                        Test_EtwProvider },
     { "Example",                            Test_Example },
+    { "FatDamagedVolume",                   Test_FatDamagedVolume },
     { "FsRtlDissect",                       Test_FsRtlDissect },
     { "FsRtlExpression",                    Test_FsRtlExpression },
     { "FsRtlFileLock",                       Test_FsRtlFileLock },

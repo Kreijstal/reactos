@@ -516,6 +516,43 @@ Return Value:
             }
         }
 
+#ifdef __REACTOS__
+
+        //
+        //  All dirents behind the first one that was never used are free, but
+        //  some systems leave old data in them.  If we take the last dirent in
+        //  front of such data, mark the end again, or files that do not exist
+        //  would appear.
+        //
+
+        if (ByteOffset + DirentsNeeded * sizeof(DIRENT) == UnusedVbo &&
+            UnusedVbo < ParentDirectory->Header.AllocationSize.LowPart) {
+
+            FatUnpinBcb( IrpContext, Bcb );
+
+            FatReadDirent( IrpContext,
+                           ParentDirectory,
+                           UnusedVbo,
+                           &Bcb,
+                           &Dirent,
+                           &Status );
+
+            if ((Status == STATUS_SUCCESS) &&
+                (Dirent->FileName[0] != FAT_DIRENT_NEVER_USED)) {
+
+                FatPinMappedData( IrpContext,
+                                  ParentDirectory,
+                                  UnusedVbo,
+                                  sizeof(DIRENT),
+                                  &Bcb );
+
+                Dirent->FileName[0] = FAT_DIRENT_NEVER_USED;
+
+                FatSetDirtyBcb( IrpContext, Bcb, ParentDirectory->Vcb, TRUE );
+            }
+        }
+#endif
+
     } _SEH2_FINALLY {
 
         FatUnpinBcb( IrpContext, Bcb );

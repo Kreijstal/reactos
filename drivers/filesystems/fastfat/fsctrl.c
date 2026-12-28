@@ -362,6 +362,17 @@ FatNonSparseMcb(
 
     UNREFERENCED_PARAMETER(Vcb);
 
+#ifdef __REACTOS__
+    //
+    //  This runs twice for every run that is added.  Do not walk through long
+    //  lists, or a badly fragmented file takes minutes to open.
+    //
+
+    if (FsRtlNumberOfRunsInLargeMcb( Mcb ) > 256) {
+        return TRUE;
+    }
+#endif
+
     while (FsRtlGetNextLargeMcbEntry(Mcb, Index, &llVbo, &Lbo, ByteCount)) {
         *Vbo = (VBO)llVbo;
         if (((ULONG)Lbo) == -1) {
@@ -2870,6 +2881,48 @@ Return Value:
     } else if (Bpb.SectorsPerFat == 0 && Bpb.MirrorDisabled) {
 
         Result = FALSE;
+#ifdef __REACTOS__
+
+    //
+    //  The root directory of FAT12 and FAT16 consists of whole sectors, or
+    //  the clusters behind it would not start at a sector.
+    //
+
+    } else if ((Bpb.RootEntries * sizeof(DIRENT)) % Bpb.BytesPerSector != 0) {
+
+        Result = FALSE;
+
+    //
+    //  The reserved sectors, the FATs and the root directory have to leave
+    //  space for a cluster, and to end below 4 GB, as we have 32 bits for
+    //  positions in this area.
+    //
+
+    } else {
+
+        ULONGLONG Sectors = Bpb.Sectors ? Bpb.Sectors : Bpb.LargeSectors;
+        ULONGLONG SectorsPerFat = Bpb.SectorsPerFat ? Bpb.SectorsPerFat : Bpb.LargeSectorsPerFat;
+        ULONGLONG SystemSectors = Bpb.ReservedSectors +
+                                  Bpb.Fats * SectorsPerFat +
+                                  Bpb.RootEntries * sizeof(DIRENT) / Bpb.BytesPerSector;
+
+        if (SystemSectors + Bpb.SectorsPerCluster > Sectors ||
+            SystemSectors * Bpb.BytesPerSector > MAXULONG - PAGE_SIZE) {
+
+            Result = FALSE;
+
+        //
+        //  A 12 bit FAT is always mapped as a whole, and the cache manager
+        //  can map no more than one view at once.
+        //
+
+        } else if (FatIndexBitSize( &Bpb ) == 12 &&
+                   FatReservedBytes( &Bpb ) / VACB_MAPPING_GRANULARITY !=
+                   (FatReservedBytes( &Bpb ) + FatBytesPerFat( &Bpb ) - 1) / VACB_MAPPING_GRANULARITY) {
+
+            Result = FALSE;
+        }
+#endif
     }
 
     DebugTrace(-1, Dbg, "FatIsBootSectorFat -> %08lx\n", Result);
