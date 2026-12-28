@@ -1485,8 +1485,7 @@ UDFLoadLogicalVol(
                     UDFPrint(("Found VAT 1.50\n"));
                     Vcb->Partitions[i].PartitionType = UDF_VIRTUAL_MAP15;
                 } else
-                if( (udfis->currentRev == 0x0200) ||
-                    (udfis->currentRev == 0x0201) /*||
+                if( (udfis->currentRev >= 0x0200) /*||
                     (Vcb->CurrentUDFRev == 0x0200) ||
                     (Vcb->CurrentUDFRev == 0x0201)*/ ) {
                     UDFPrint(("Found VAT 2.00\n"));
@@ -1856,14 +1855,13 @@ UDFDelXSpaceBitmap(
 
 /*
     This routine reads the extents of an UnallocatedSpaceDesc.
-    They are recorded with relative addresses, we convert them
-    to a mapping with physical ones.
+    They describe space of the volume which belongs to no partition,
+    so their addresses are absolute ones (ECMA-167 3/10.8).
  */
 static
 OSSTATUS
 UDFLoadUnallocSpaceMapping(
     IN PVCB Vcb,
-    IN uint32 PartNum,
     IN uint32 Lba,
     OUT PEXTENT_MAP* Mapping
     )
@@ -1871,9 +1869,9 @@ UDFLoadUnallocSpaceMapping(
     OSSTATUS status;
     PUNALLOC_SPACE_DESC Desc;
     PEXTENT_MAP Extent;
-    uint32 i, Count;
+    PEXTENT_AD Ad;
+    uint32 i, j, Count;
     uint16 Ident;
-    lb_addr locAddr;
 
     *Mapping = NULL;
     Desc = (PUNALLOC_SPACE_DESC)MyAllocatePool__(NonPagedPool, Vcb->BlockSize);
@@ -1897,19 +1895,19 @@ UDFLoadUnallocSpaceMapping(
         MyFreePool__(Desc);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    RtlCopyMemory(Extent, Desc+1, Count * sizeof(EXTENT_AD));
-    MyFreePool__(Desc);
-    RtlZeroMemory(&Extent[Count], sizeof(EXTENT_AD));
-
-    locAddr.partitionReferenceNum = (uint16)PartNum;
-    for(i=0; Extent[i].extLength & UDF_EXTENT_LENGTH_MASK; i++) {
-        locAddr.logicalBlockNum = Extent[i].extLocation;
-        Extent[i].extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
-        if(!Extent[i].extLocation || Extent[i].extLocation == LBA_OUT_OF_EXTENT) {
-            MyFreePool__(Extent);
-            return STATUS_DISK_CORRUPT_ERROR;
-        }
+    Ad = (PEXTENT_AD)(Desc+1);
+    for(i=0, j=0; i<Count; i++) {
+        // No file uses this space, just leave out what isn't on the media
+        if(!(Ad[i].extLength & UDF_EXTENT_LENGTH_MASK) ||
+           !Ad[i].extLocation ||
+           Ad[i].extLocation > Vcb->LastPossibleLBA)
+            continue;
+        Extent[j].extLength = Ad[i].extLength & UDF_EXTENT_LENGTH_MASK;
+        Extent[j].extLocation = Ad[i].extLocation;
+        j++;
     }
+    RtlZeroMemory(&Extent[j], sizeof(EXTENT_AD));
+    MyFreePool__(Desc);
     *Mapping = Extent;
     return STATUS_SUCCESS;
 } // end UDFLoadUnallocSpaceMapping()
@@ -1945,7 +1943,7 @@ UDFVerifyFreeSpaceBitmap(
     // read UnallocatedSpaceDesc & convert to Bitmap
     if(Lba) {
         UDFPrint((" Lba @%x\n", Lba));
-        status = UDFLoadUnallocSpaceMapping(Vcb, PartNum, Lba, &Extent);
+        status = UDFLoadUnallocSpaceMapping(Vcb, Lba, &Extent);
         if(!OS_SUCCESS(status))
             return status;
 //        UDFMarkSpaceAsXXX(Vcb, (-1), Extent, AS_USED); // mark as used
@@ -2012,7 +2010,7 @@ free_fsbm:
     }
     // read UnallocatedSpaceDesc & convert to Bitmap
     if(Lba) {
-        status = UDFLoadUnallocSpaceMapping(Vcb, PartNum, Lba, &Extent);
+        status = UDFLoadUnallocSpaceMapping(Vcb, Lba, &Extent);
         if(!OS_SUCCESS(status))
             return status;
         UDFMarkSpaceAsXXX(Vcb, (-1), Extent, AS_USED); // mark as used

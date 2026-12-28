@@ -1104,7 +1104,8 @@ unwind_3:
 //                MyFreePool__(Vcb->NonAllocFileInfo);
 //            Vcb->NonAllocFileInfo = NULL;
             goto unwind_1;
-        } else {
+        } else
+        if(NT_SUCCESS(RC)) {
             Vcb->UniqueIDMapFileInfo->Dloc->DataLoc.Flags |= EXTENT_FLAG_VERIFY;
         }
         RC = STATUS_SUCCESS;

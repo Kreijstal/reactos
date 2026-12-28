@@ -953,24 +953,8 @@ UDFRelocateSector(
                 return Map->mappedLocation + Lba - orig;
             }
         }
-    } else if(Vcb->Vat) {
-        // use VAT for relocation
-        uint32* Map = Vcb->Vat;
-        uint32 root;
-        // check if given Lba lays in the partition covered by VAT
-        if(Lba >= Vcb->NWA)
-            return Vcb->NWA;
-        if(Lba < (root = Vcb->Partitions[Vcb->VatPartNdx].PartitionRoot))
-            return Lba;
-        Map = &(Vcb->Vat[(i = Lba - root)]);
-        if((i < Vcb->VatCount) && (i=(*Map)) ) {
-            if(i != UDF_VAT_FREE_ENTRY) {
-                return i + root;
-            } else {
-                return 0x7fffffff;
-            }
-        }
     }
+    // UDFPartLbaToPhys() uses the VAT, only it knows virtual addresses
     return Lba;
 } // end UDFRelocateSector()
 
@@ -1000,21 +984,6 @@ UDFAreSectorsRelocated(
                 ((orig+BS >= Lba) && (orig+BS < Lba+BlockCount)) ) {
                 return TRUE;
             }
-        }
-    } else if(Vcb->Vat) {
-        // use VAT for relocation
-        uint32 i, root, j;
-        uint32* Map;
-        if(Lba < (root = Vcb->Partitions[Vcb->VatPartNdx].PartitionRoot))
-            return FALSE;
-        if(Lba+BlockCount >= Vcb->NWA)
-            return TRUE;
-        Map = &(Vcb->Vat[Lba-root/*+i*/]);
-        for(i=0; i<BlockCount; i++, Map++) {
-            if((j = (*Map)) &&
-               (j != Lba-root+i) &&
-               ((j != UDF_VAT_FREE_ENTRY) || ((Lba+i) < Vcb->LastLBA)))
-                return TRUE;
         }
     }
     return FALSE;

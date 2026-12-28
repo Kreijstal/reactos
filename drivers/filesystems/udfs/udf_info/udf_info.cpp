@@ -3668,7 +3668,6 @@ UDFLoadVAT(
                         0 };
 
     if(Vcb->Vat) return STATUS_SUCCESS;
-    if(!Vcb->CDR_Mode) return STATUS_SUCCESS;
     // disable VAT for now. We'll reenable it if VAT is successfuly loaded
     Vcb->CDR_Mode = FALSE;
     PartNum = Vcb->Partitions[PartNdx].PartitionNum;
@@ -3810,14 +3809,10 @@ retry_load_vat:
         Vcb->VatCount = to_read/sizeof(uint32);
         Vcb->VatPartNdx = PartNdx;
         Vcb->CDR_Mode = TRUE;
-        len = Vcb->VatCount;
+        // New blocks would have to get virtual addresses of their own,
+        // what the allocation code doesn't know.
+        Vcb->VCBFlags |= UDF_VCB_FLAGS_VOLUME_READ_ONLY;
         RtlFillMemory(&(Vcb->Vat[Vcb->NWA-root]), (Vcb->LastPossibleLBA-Vcb->NWA+1)*sizeof(uint32), 0xff);
-        // sync VAT and FSBM
-        for(i=0; i<len; i++) {
-            if(Vcb->Vat[i] == UDF_VAT_FREE_ENTRY) {
-                UDFSetFreeBit(Vcb->FSBM_Bitmap, root+i);
-            }
-        }
         len = Vcb->LastPossibleLBA;
         // "pre-format" reserved area
         for(i=Vcb->NWA; i<len;) {

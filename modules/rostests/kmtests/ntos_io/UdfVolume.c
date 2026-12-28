@@ -41,12 +41,20 @@ typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
 #define MANY_LBN        10
 #define DIR_LBN         11
 #define DIR_DATA_LBN    12
+#define STREAMS_LBN     13
+#define STREAMS_DATA_LBN 14
 #define DESC_LBN        20
 #define FRAG_LBN        500
 
 /* A file with this many blocks, each with an own block of allocation descriptors */
 #define FRAG_COUNT      400
 #define ROOT_FILES      4
+
+/* The virtual partition of a CD-R */
+#define VAT_LBN         (BLOCK_COUNT - 1 - PART_START)
+#define VAT_ENTRIES     64
+#define VAT_FREE        0xFFFFFFFF
+#define MOVED_LBN       (FRAG_LBN + FRAG_COUNT)
 
 #define LABEL_LENGTH    60
 
@@ -80,6 +88,9 @@ typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
 static PDRIVER_OBJECT TestDriverObject;
 static PDEVICE_OBJECT DiskDevice;
 static PUCHAR DiskData;
+
+/* The partition of the file entries that directories refer to */
+static USHORT FilePartition;
 
 static
 NTSTATUS
@@ -387,6 +398,7 @@ PutEntry(
     Desc[19] = NameLength;
     Put32(Desc, 20, BLOCK_SIZE);
     Put32(Desc, 24, FileLbn);
+    Put16(Desc, 28, FilePartition);
     RtlCopyMemory(Desc + 38, Name, NameLength);
     SetTag(Desc, TAG_FID, DataLbn, Length);
     return Offset + Length;
@@ -538,6 +550,68 @@ BuildVolume(VOID)
     Put32(Desc, 0, Offset);
     Put32(Desc, 4, DIR_DATA_LBN);
     SealFile(DIR_LBN);
+}
+
+/*
+ * The same volume on a CD-R. File entries have numbers in a virtual partition,
+ * the last block of the disc has the table with their real places. The numbers
+ * are also valid ones of the physical partition, but other blocks are there.
+ */
+static
+VOID
+BuildVatVolume(VOID)
+{
+    static const UCHAR Moved[] = { FSD_LBN, ROOT_LBN, ONE_LBN, TWO_LBN, MANY_LBN, DIR_LBN };
+    static const UCHAR InPlace[] = { ROOT_DATA_LBN, TWO_DATA1_LBN, TWO_DATA2_LBN, DIR_DATA_LBN };
+    PUCHAR Desc;
+    ULONG i;
+
+    FilePartition = 1;
+    BuildVolume();
+    FilePartition = 0;
+
+    Desc = Block(LVD_BLOCK);
+    Put16(Desc, 256, 1);                /* File set */
+    Put32(Desc, 264, 6 + 64);
+    Put32(Desc, 268, 2);
+    Desc[446] = 2;                      /* Second partition map */
+    Desc[447] = 64;
+    RtlCopyMemory(Desc + 451, "*UDF Virtual Partition", 22);
+    Put16(Desc, 474, 0x0200);
+    Put16(Desc, 482, 1);
+    SetTag(Desc, TAG_LVD, LVD_BLOCK, 510);
+
+    Desc = Block(PD_BLOCK);
+    Put32(Desc, 64, 0);                 /* No bitmap */
+    Put32(Desc, 68, 0);
+    Put32(Desc, 184, 2);                /* Write once */
+    Put32(Desc, 192, BLOCK_COUNT - PART_START);
+    SetTag(Desc, TAG_PD, PD_BLOCK, 512);
+
+    Desc = PartBlock(FSD_LBN);
+    Put16(Desc, 408, 1);                /* Root directory */
+    SetTag(Desc, TAG_FSD, FSD_LBN, 512);
+
+    Desc = PutFile(VAT_LBN, FALSE, AD_IN_ICB, 152 + VAT_ENTRIES * 4, 152 + VAT_ENTRIES * 4);
+    Desc[27 - 176] = 248;
+    Put16(Desc, 0, 152);
+    Put32(Desc, 132, VAT_FREE);
+    Put32(Desc, 136, 3);
+    Put32(Desc, 140, 2);
+    Put16(Desc, 144, 0x0200);
+    Put16(Desc, 146, 0x0200);
+    Put16(Desc, 148, 0x0200);
+    for (i = 0; i < VAT_ENTRIES; i++)
+        Put32(Desc, 152 + i * 4, VAT_FREE);
+    for (i = 0; i < RTL_NUMBER_OF(InPlace); i++)
+        Put32(Desc, 152 + InPlace[i] * 4, InPlace[i]);
+    for (i = 0; i < RTL_NUMBER_OF(Moved); i++)
+    {
+        Put32(Desc, 152 + Moved[i] * 4, MOVED_LBN + Moved[i]);
+        RtlCopyMemory(PartBlock(MOVED_LBN + Moved[i]), PartBlock(Moved[i]), BLOCK_SIZE);
+        RtlFillMemory(PartBlock(Moved[i]), BLOCK_SIZE, 0xCC);
+    }
+    SealFile(VAT_LBN);
 }
 
 static
@@ -692,7 +766,8 @@ CheckOne(
 
 static
 VOID
-TestGoodVolume(VOID)
+CheckVolume(
+    _In_ PCSTR Description)
 {
     PUCHAR Buffer;
     ULONG_PTR Length;
@@ -700,12 +775,12 @@ TestGoodVolume(VOID)
     LONG Count;
     ULONG i, Wrong;
 
-    BuildVolume();
-    Count = CountFiles(L"\\Device\\KmtestUdfDisc\\", "Good volume");
-    ok(Count == ROOT_FILES, "%ld files\n", Count);
-    Count = CountFiles(L"\\Device\\KmtestUdfDisc\\DIR", "Directory");
-    ok(Count == 1, "%ld files\n", Count);
-    CheckOne("Good volume");
+    trace("%s\n", Description);
+    Count = CountFiles(L"\\Device\\KmtestUdfDisc\\", Description);
+    ok(Count == ROOT_FILES, "%s: %ld files\n", Description, Count);
+    Count = CountFiles(L"\\Device\\KmtestUdfDisc\\DIR", Description);
+    ok(Count == 1, "%s: %ld files in DIR\n", Description, Count);
+    CheckOne(Description);
 
     Buffer = ExAllocatePoolWithTag(PagedPool, FRAG_COUNT * BLOCK_SIZE, 'tseT');
     if (!skip(Buffer != NULL, "Out of memory\n"))
@@ -733,6 +808,85 @@ TestGoodVolume(VOID)
     DismountVolume();
 }
 
+static
+VOID
+TestRefused(
+    _In_ PCSTR Damage)
+{
+    LONG Count = CountFiles(L"\\Device\\KmtestUdfDisc\\", Damage);
+
+    ok(Count == -1, "%s: the volume was mounted, %ld files\n", Damage, Count);
+    DismountVolume();
+}
+
+static
+VOID
+TestGoodVolume(VOID)
+{
+    BuildVolume();
+    CheckVolume("Good volume");
+}
+
+/* Space outside of the partition has absolute addresses */
+static
+VOID
+TestSpaceDescriptor(VOID)
+{
+    PUCHAR Desc = Block(USD_BLOCK);
+
+    BuildVolume();
+    Put32(Desc, 24, 32 * BLOCK_SIZE);
+    Put32(Desc, 28, 128);
+    Put32(Desc, 32, 8 * BLOCK_SIZE);
+    Put32(Desc, 36, PART_START + PART_LENGTH);
+    Put32(Desc, 40, 8 * BLOCK_SIZE);
+    Put32(Desc, 44, BLOCK_COUNT + 1000);
+    BuildSpaceDescriptor(3);
+    CheckVolume("Space descriptor");
+}
+
+/* The files in the system stream directory are optional */
+static
+VOID
+TestSystemStreams(VOID)
+{
+    PUCHAR Desc;
+    ULONG Length;
+
+    BuildVolume();
+    Length = PutEntry(STREAMS_DATA_LBN, 0, FID_DIRECTORY | FID_PARENT, STREAMS_LBN, NULL, 0);
+    Desc = PutFile(STREAMS_LBN, TRUE, AD_SHORT, Length, 8);
+    Desc[27 - 176] = 13;
+    Put32(Desc, 0, Length);
+    Put32(Desc, 4, STREAMS_DATA_LBN);
+    SealFile(STREAMS_LBN);
+
+    Desc = PartBlock(FSD_LBN);
+    Put32(Desc, 464, BLOCK_SIZE);
+    Put32(Desc, 468, STREAMS_LBN);
+    SetTag(Desc, TAG_FSD, FSD_LBN, 512);
+    CheckVolume("System streams");
+}
+
+static
+VOID
+TestVat(VOID)
+{
+    BuildVatVolume();
+    CheckVolume("CD-R");
+
+    /* The root directory is not in the table */
+    BuildVatVolume();
+    Put32(PartBlock(VAT_LBN), 176 + 152 + ROOT_LBN * 4, VAT_FREE);
+    SealFile(VAT_LBN);
+    TestRefused("Free block in the VAT");
+
+    BuildVatVolume();
+    Put32(PartBlock(VAT_LBN), 176 + 152 + ROOT_LBN * 4, 0x7FFFFFF0);
+    SealFile(VAT_LBN);
+    TestRefused("VAT entry behind the end");
+}
+
 /* The label can have 126 characters, the VPB has space for 32 */
 static
 VOID
@@ -758,17 +912,6 @@ TestLongLabel(VOID)
     ok(Length == MAXIMUM_VOLUME_LABEL_LENGTH, "The label has %u bytes\n", Length);
     ok(DiskDevice->Vpb->VolumeLabel[0] == L'A' && DiskDevice->Vpb->VolumeLabel[31] == L'F',
        "The label is wrong\n");
-    DismountVolume();
-}
-
-static
-VOID
-TestRefused(
-    _In_ PCSTR Damage)
-{
-    LONG Count = CountFiles(L"\\Device\\KmtestUdfDisc\\", Damage);
-
-    ok(Count == -1, "%s: the volume was mounted, %ld files\n", Damage, Count);
     DismountVolume();
 }
 
@@ -901,6 +1044,9 @@ START_TEST(UdfVolume)
     TestGoodVolume();
     TestCloseRace();
     TestLongLabel();
+    TestSpaceDescriptor();
+    TestSystemStreams();
+    TestVat();
 
     /* An entry that leads back to the root directory */
     BuildVolume();

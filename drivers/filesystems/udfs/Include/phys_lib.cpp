@@ -566,7 +566,7 @@ retry_2:
             LBA += BCount;
             (*WrittenBytes) += _WrittenBytes;
             if(!OS_SUCCESS(RC)) break;
-            *((uint32*)&Buffer) += RelocExtent->extLength;
+            Buffer = (int8*)Buffer + RelocExtent->extLength;
         }
 #endif //_BROWSE_UDF_
 try_exit: NOTHING;
@@ -706,7 +706,7 @@ retry_2:
 TR_continue:
             (*ReadBytes) += _ReadBytes;
             if(!OS_SUCCESS(RC)) break;
-            *((uint32*)&Buffer) += RelocExtent->extLength;
+            Buffer = (int8*)Buffer + RelocExtent->extLength;
         }
 try_exit: NOTHING;
     } _SEH2_FINALLY {
@@ -796,7 +796,7 @@ retry_2:
 TR_continue:
         (*ReadBytes) += _ReadBytes;
         if(!OS_SUCCESS(RC)) break;
-        *((uint32*)&Buffer) += RelocExtent->extLength;
+        Buffer = (int8*)Buffer + RelocExtent->extLength;
     }
     MyFreePool__(RelocExtent_saved);
     return RC;
@@ -2549,7 +2549,7 @@ UDFUseStandard(
             }
             if(TOC_LastTrack_ID   == TrkNum) {
                 Vcb->LastLBA  = MSF_TO_LBA(TempMSF[1],TempMSF[2],TempMSF[3])-1;
-                Vcb->TrackMap[OldTrkNum].LastLba = Vcb->LastLBA-1;
+                Vcb->TrackMap[OldTrkNum].LastLba = Vcb->LastLBA;
                 UDFPrint(("UDFUseStandard: Last track entry, break TOC scan\n"));
 //                continue;
                 break;
