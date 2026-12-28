@@ -2125,8 +2125,12 @@ NtfsMapAttributeRuns(PDEVICE_EXTENSION Vcb,
 * aligned contiguous piece of the volume, the IRP goes straight to the storage
 * stack and the disk transfers directly into the caller's pages.
 *
+* @param LengthRead
+* Receives how much was read: less than Length at the end of the attribute, and
+* zero on failure.
+*
 * @return
-* The number of bytes read, or zero on failure.
+* The status of the transfer, so that of the disk if it could not be read.
 *
 * @remarks An IRP may only be passed when Buffer is the start of that IRP's
 * buffer and nothing has been realigned or bounced, since a forwarded transfer
@@ -2192,18 +2196,21 @@ NtfsTransferAttributeRuns(PDEVICE_EXTENSION Vcb,
     return Status;
 }
 
-ULONG
+NTSTATUS
 ReadAttributeToIrp(PDEVICE_EXTENSION Vcb,
                    PNTFS_ATTR_CONTEXT Context,
                    ULONGLONG Offset,
                    PCHAR Buffer,
                    ULONG Length,
-                   PIRP Irp)
+                   PIRP Irp,
+                   PULONG LengthRead)
 {
     ULONG AlreadyRead = 0;
     ULONG Transferred = 0;
-    NTSTATUS Status;
+    NTSTATUS Status = STATUS_SUCCESS;
     NTFS_IO_RUN_LIST RunList;
+
+    *LengthRead = 0;
 
     if (!Context->pRecord->IsNonResident)
     {
@@ -2213,7 +2220,7 @@ ReadAttributeToIrp(PDEVICE_EXTENSION Vcb,
 
         // Ensure that offset isn't beyond the end of the attribute
         if (Offset > Context->pRecord->Resident.ValueLength)
-            return 0;
+            return STATUS_END_OF_FILE;
         if (Offset + Length > Context->pRecord->Resident.ValueLength)
             Length = (ULONG)(Context->pRecord->Resident.ValueLength - Offset);
 
@@ -2223,10 +2230,12 @@ ReadAttributeToIrp(PDEVICE_EXTENSION Vcb,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            return 0;
+            Status = _SEH2_GetExceptionCode();
         }
         _SEH2_END;
-        return Length;
+        if (NT_SUCCESS(Status))
+            *LengthRead = Length;
+        return Status;
     }
 
     /*
@@ -2248,10 +2257,8 @@ ReadAttributeToIrp(PDEVICE_EXTENSION Vcb,
 
     if (!NT_SUCCESS(Status))
     {
-        /* Our callers read the return value as a byte count and treat zero as
-         * failure, so we cannot report a partial transfer here. */
         DPRINT1("Read failure (Status %lx)\n", Status);
-        return 0;
+        return Status;
     }
 
     if (Transferred < AlreadyRead)
@@ -2260,8 +2267,28 @@ ReadAttributeToIrp(PDEVICE_EXTENSION Vcb,
         AlreadyRead = Transferred;
     }
 
-    return AlreadyRead;
+    *LengthRead = AlreadyRead;
+    return STATUS_SUCCESS;
 }
+
+/* Reads a whole range of an attribute, or fails. */
+NTSTATUS
+ReadAttributeRange(PDEVICE_EXTENSION Vcb,
+                   PNTFS_ATTR_CONTEXT Context,
+                   ULONGLONG Offset,
+                   PCHAR Buffer,
+                   ULONG Length)
+{
+    ULONG LengthRead;
+    NTSTATUS Status;
+
+    Status = ReadAttributeToIrp(Vcb, Context, Offset, Buffer, Length, NULL, &LengthRead);
+    if (NT_SUCCESS(Status) && LengthRead != Length)
+        Status = STATUS_FILE_CORRUPT_ERROR;
+    return Status;
+}
+
+/* The same with the number of bytes read as the result, 0 on failure. */
 
 ULONG
 ReadAttribute(PDEVICE_EXTENSION Vcb,
@@ -2270,7 +2297,10 @@ ReadAttribute(PDEVICE_EXTENSION Vcb,
               PCHAR Buffer,
               ULONG Length)
 {
-    return ReadAttributeToIrp(Vcb, Context, Offset, Buffer, Length, NULL);
+    ULONG LengthRead;
+
+    ReadAttributeToIrp(Vcb, Context, Offset, Buffer, Length, NULL, &LengthRead);
+    return LengthRead;
 }
 
 
@@ -2789,7 +2819,6 @@ NtfsReadMftRecord(PDEVICE_EXTENSION Vcb,
                PFILE_RECORD_HEADER file,
                BOOLEAN AllowUnused)
 {
-    ULONGLONG BytesRead;
     ULONG i, RecordSize = Vcb->NtfsInfo.BytesPerFileRecord;
     NTSTATUS Status;
 
@@ -2799,17 +2828,17 @@ NtfsReadMftRecord(PDEVICE_EXTENSION Vcb,
     ExAcquireResourceSharedLite(&Vcb->MftRecordResource, TRUE);
     _SEH2_TRY
     {
-        BytesRead = ReadAttribute(Vcb, Vcb->MFTContext, index * Vcb->NtfsInfo.BytesPerFileRecord, (PCHAR)file, Vcb->NtfsInfo.BytesPerFileRecord);
+        Status = ReadAttributeRange(Vcb, Vcb->MFTContext, index * RecordSize, (PCHAR)file, RecordSize);
     }
     _SEH2_FINALLY
     {
         ExReleaseResourceLite(&Vcb->MftRecordResource);
     }
     _SEH2_END;
-    if (BytesRead != Vcb->NtfsInfo.BytesPerFileRecord)
+    if (!NT_SUCCESS(Status))
     {
-        DPRINT1("ReadFileRecord failed: %I64u read, %lu expected\n", BytesRead, Vcb->NtfsInfo.BytesPerFileRecord);
-        return STATUS_PARTIAL_COPY;
+        DPRINT1("Reading file record %I64u failed: 0x%lx\n", index, Status);
+        return Status;
     }
 
     /* A bitmap-selected free slot can be uninitialized. It has no sequence

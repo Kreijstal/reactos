@@ -1760,12 +1760,17 @@ NtfsReadFCBAttribute(PNTFS_VCB Vcb,
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    ReadAttribute(Vcb, AttrCtxt, 0, *Data, AttrLength);
+    Status = ReadAttributeRange(Vcb, AttrCtxt, 0, *Data, AttrLength);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePoolWithTag(*Data, TAG_NTFS);
+        *Data = NULL;
+    }
 
     ReleaseAttributeContext(AttrCtxt);
     ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
 
-    return STATUS_SUCCESS;
+    return Status;
 }
 
 /* EOF */

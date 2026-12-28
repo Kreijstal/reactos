@@ -1979,13 +1979,21 @@ ReadAttribute(PDEVICE_EXTENSION Vcb,
               PCHAR Buffer,
               ULONG Length);
 
-ULONG
+NTSTATUS
 ReadAttributeToIrp(PDEVICE_EXTENSION Vcb,
                    PNTFS_ATTR_CONTEXT Context,
                    ULONGLONG Offset,
                    PCHAR Buffer,
                    ULONG Length,
-                   PIRP Irp);
+                   PIRP Irp,
+                   PULONG LengthRead);
+
+NTSTATUS
+ReadAttributeRange(PDEVICE_EXTENSION Vcb,
+                   PNTFS_ATTR_CONTEXT Context,
+                   ULONGLONG Offset,
+                   PCHAR Buffer,
+                   ULONG Length);
 
 NTSTATUS
 WriteAttribute(PDEVICE_EXTENSION Vcb,
