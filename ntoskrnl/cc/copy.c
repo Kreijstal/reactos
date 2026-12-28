@@ -593,6 +593,30 @@ CcCopyRead (
     return TRUE;
 }
 
+/* The caller asked to have the data on the disk: tell if it did not get there */
+static
+VOID
+CcpWriteThrough (
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PLARGE_INTEGER FileOffset,
+    _In_ LONGLONG Length)
+{
+    LARGE_INTEGER Offset = *FileOffset;
+    IO_STATUS_BLOCK IoStatus;
+
+    while (Length > 0)
+    {
+        ULONG Chunk = (ULONG)min(Length, (LONGLONG)PAGE_ROUND_DOWN(MAXULONG));
+
+        CcFlushCache(FileObject->SectionObjectPointer, &Offset, Chunk, &IoStatus);
+        if (!NT_SUCCESS(IoStatus.Status))
+            ExRaiseStatus(FsRtlNormalizeNtstatus(IoStatus.Status, STATUS_UNEXPECTED_IO_ERROR));
+
+        Offset.QuadPart += Chunk;
+        Length -= Chunk;
+    }
+}
+
 /*
  * @implemented
  */
@@ -723,7 +747,7 @@ CcCopyWrite (
 
     /* Flush if needed */
     if (FileObject->Flags & FO_WRITE_THROUGH)
-        CcFlushCache(FileObject->SectionObjectPointer, FileOffset, Length, NULL);
+        CcpWriteThrough(FileObject, FileOffset, Length);
 
     return TRUE;
 }
@@ -990,7 +1014,7 @@ CcZeroData (
 
     /* Flush if needed */
     if (FileObject->Flags & FO_WRITE_THROUGH)
-        CcFlushCache(FileObject->SectionObjectPointer, StartOffset, EndOffset->QuadPart - StartOffset->QuadPart, NULL);
+        CcpWriteThrough(FileObject, StartOffset, EndOffset->QuadPart - StartOffset->QuadPart);
 
     return TRUE;
 }
