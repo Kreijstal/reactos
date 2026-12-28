@@ -1818,11 +1818,27 @@ WriteDone:
     if (NT_SUCCESS(Status) && !(Irp->Flags & IRP_PAGING_IO) && ReturnedWriteLength != 0)
     {
         FileObject->Flags |= FO_FILE_MODIFIED;
-        /* Write-through makes this write durable, not the whole volume. The
-         * cached path has already flushed the written range of the file into
-         * the volume stream, and the direct path wrote it there. */
-        if (FileObject->Flags & FO_WRITE_THROUGH)
+        /* The cached path has already flushed the written range of the file
+         * into the volume stream, and the direct path wrote it there. */
+        if (!(Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM)) &&
+            ((FileObject->Flags & FO_WRITE_THROUGH) || (Irp->Flags & IRP_NOCACHE)))
+        {
+            Status = NtfsWriteThroughRange(DeviceExt,
+                                           Fcb,
+                                           ByteOffset.QuadPart,
+                                           ReturnedWriteLength,
+                                           BooleanFlagOn(FileObject->Flags, FO_WRITE_THROUGH));
+            if (!NT_SUCCESS(Status))
+            {
+                Irp->IoStatus.Information = 0;
+                if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+                    FileObject->CurrentByteOffset = ByteOffset;
+            }
+        }
+        else if (FileObject->Flags & FO_WRITE_THROUGH)
+        {
             Status = NtfsFlushVolumeStream(DeviceExt);
+        }
     }
     return Status;
 }
