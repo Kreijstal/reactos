@@ -3894,6 +3894,39 @@ NtfsMakeAttributeSparse(PNTFS_VCB Vcb,
 }
 
 /**
+* @name NtfsSetMcbRun
+* @implemented
+*
+* Changes a run of a map control block, which raises an exception if there is no memory.
+*
+* @param Lcn
+* The first cluster of the run, or -1 to make it a hole
+*/
+NTSTATUS
+NtfsSetMcbRun(PLARGE_MCB Mcb,
+              LONGLONG Vcn,
+              LONGLONG Lcn,
+              LONGLONG Count)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    _SEH2_TRY
+    {
+        if (Lcn == -1)
+            FsRtlRemoveLargeMcbEntry(Mcb, Vcn, Count);
+        else if (!FsRtlAddLargeMcbEntry(Mcb, Vcn, Lcn, Count))
+            Status = STATUS_FILE_CORRUPT_ERROR;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
+/**
 * @name NtfsZeroClusters
 *
 * Writes zeros over clusters on the volume.
@@ -3979,8 +4012,8 @@ NtfsAllocateSparseRange(PNTFS_VCB Vcb,
         Status = NtfsAllocateClusters(Vcb, Desired, (ULONG)Length, &First, &Assigned);
         if (NT_SUCCESS(Status))
             Status = NtfsZeroClusters(Vcb, First, Assigned);
-        if (NT_SUCCESS(Status) && !FsRtlAddLargeMcbEntry(&AttrContext->DataRunsMCB, Vcn, First, Assigned))
-            Status = STATUS_INSUFFICIENT_RESOURCES;
+        if (NT_SUCCESS(Status))
+            Status = NtfsSetMcbRun(&AttrContext->DataRunsMCB, Vcn, First, Assigned);
 
         if (NT_SUCCESS(Status))
         {
@@ -4030,7 +4063,7 @@ NtfsDeallocateSparseRangeEx(PDEVICE_EXTENSION Vcb,
     ULONGLONG TotalVcns = AttrContext->pRecord->NonResident.HighestVCN + 1;
     ULONGLONG Vcn = StartVcn, End;
     ULONG Capacity, Count = 0, i;
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status = STATUS_SUCCESS, MapStatus = STATUS_SUCCESS;
 
     ASSERT(AttrContext->pRecord->Flags & (NTFS_ATTR_SPARSE | NTFS_ATTR_COMPRESSION_MASK));
     if (StartVcn >= TotalVcns || VcnCount == 0)
@@ -4064,9 +4097,11 @@ NtfsDeallocateSparseRangeEx(PDEVICE_EXTENSION Vcb,
         {
             ASSERT(Count < Capacity);
             ASSERT((ULONGLONG)Lbn + Length <= Vcb->ClusterBitmap.SizeOfBitMap);
+            MapStatus = NtfsSetMcbRun(&AttrContext->DataRunsMCB, Vcn, -1, Length);
+            if (!NT_SUCCESS(MapStatus))
+                break;
             Runs[Count].Lcn = (ULONG)Lbn;
             Runs[Count++].Count = (ULONG)Length;
-            FsRtlRemoveLargeMcbEntry(&AttrContext->DataRunsMCB, Vcn, Length);
             ASSERT(Destination->NonResident.CompressedSize >= (ULONGLONG)Length * Vcb->NtfsInfo.BytesPerCluster);
             Destination->NonResident.CompressedSize -= (ULONGLONG)Length * Vcb->NtfsInfo.BytesPerCluster;
             AttrContext->pRecord->NonResident.CompressedSize = Destination->NonResident.CompressedSize;
@@ -4107,7 +4142,8 @@ NtfsDeallocateSparseRangeEx(PDEVICE_EXTENSION Vcb,
     }
     NtfsReleaseAttributeHolder(Vcb, FileRecord, Holder);
     ExFreePoolWithTag(Runs, TAG_NTFS);
-    return Status;
+    /* Whatever was released is stored, but the caller wanted more */
+    return NT_SUCCESS(Status) ? MapStatus : Status;
 }
 
 NTSTATUS
