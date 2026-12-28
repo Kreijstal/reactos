@@ -23,6 +23,7 @@ static PDEVICE_OBJECT TestDeviceObject;
 static KMT_IRP_HANDLER TestIrpHandler;
 static FAST_IO_DISPATCH TestFastIoDispatch;
 static BOOLEAN InBehaviourTest;
+static BOOLEAN FailedWrite;
 
 BOOLEAN ReadCalled;
 LARGE_INTEGER ReadOffset;
@@ -461,6 +462,13 @@ TestIrpHandler(
             ok(Buffer != NULL, "Null pointer!\n");
 
             Status = STATUS_SUCCESS;
+
+            /* The disk refuses the first write to this one */
+            if (IoStack->FileObject->FileName.Buffer[1] == 'F' && !FailedWrite)
+            {
+                FailedWrite = TRUE;
+                Status = STATUS_DEVICE_DATA_ERROR;
+            }
 
             Mdl = Irp->MdlAddress;
             ok(Mdl != NULL, "Null pointer for MDL!\n");
