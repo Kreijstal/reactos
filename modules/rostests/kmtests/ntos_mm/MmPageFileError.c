@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test that a read error of the paging file only hurts who needs the page
+ * PURPOSE:     Test that errors of the paging file only hurt who needs the page
  * COPYRIGHT:   Copyright 2026 Kreijstal <rainb@tfwno.gf>
  */
 
@@ -9,6 +9,9 @@
 #include <ndk/exfuncs.h>
 #include <ndk/iofuncs.h>
 #include <ndk/obfuncs.h>
+#include <ndk/rtlfuncs.h>
+
+PVOID NTAPI PsGetProcessSectionBaseAddress(_In_ PEPROCESS Process);
 
 typedef NTSTATUS NTAPI FN_MM_TEST_PAGE_OUT_PAGE(PFN_NUMBER);
 
@@ -20,6 +23,7 @@ static struct
     PCWSTR Name;
     PDRIVER_OBJECT Driver;
     PDRIVER_DISPATCH Read;
+    PDRIVER_DISPATCH Write;
 } FileSystems[] =
 {
     { L"\\FileSystem\\fastfat" },
@@ -34,13 +38,14 @@ static LONG FailCount;
 typedef struct _PAGE_OUT
 {
     PFN_NUMBER Page;
+    BOOLEAN Fail;
     NTSTATUS Status;
 } PAGE_OUT, *PPAGE_OUT;
 
 static
 NTSTATUS
 NTAPI
-FailingRead(
+FailingReadWrite(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PIRP Irp)
 {
@@ -62,7 +67,11 @@ FailingRead(
     for (i = 0; i < RTL_NUMBER_OF(FileSystems); i++)
     {
         if (FileSystems[i].Driver == DeviceObject->DriverObject)
+        {
+            if (Stack->MajorFunction == IRP_MJ_WRITE)
+                return FileSystems[i].Write(DeviceObject, Irp);
             return FileSystems[i].Read(DeviceObject, Irp);
+        }
     }
 
     Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
@@ -92,9 +101,11 @@ HookFileSystems(VOID)
             continue;
         }
         FileSystems[i].Read = Driver->MajorFunction[IRP_MJ_READ];
+        FileSystems[i].Write = Driver->MajorFunction[IRP_MJ_WRITE];
         FileSystems[i].Driver = Driver;
         KeMemoryBarrier();
-        Driver->MajorFunction[IRP_MJ_READ] = FailingRead;
+        Driver->MajorFunction[IRP_MJ_READ] = FailingReadWrite;
+        Driver->MajorFunction[IRP_MJ_WRITE] = FailingReadWrite;
     }
 }
 
@@ -108,10 +119,13 @@ UnhookFileSystems(VOID)
     for (i = 0; i < RTL_NUMBER_OF(FileSystems); i++)
     {
         if (FileSystems[i].Driver != NULL)
+        {
             FileSystems[i].Driver->MajorFunction[IRP_MJ_READ] = FileSystems[i].Read;
+            FileSystems[i].Driver->MajorFunction[IRP_MJ_WRITE] = FileSystems[i].Write;
+        }
     }
 
-    /* Let everybody out of FailingRead */
+    /* Let everybody out of FailingReadWrite */
     Delay.QuadPart = -500 * 10000;
     KeDelayExecutionThread(KernelMode, FALSE, &Delay);
 
@@ -132,7 +146,40 @@ PageOutThread(
 {
     PPAGE_OUT PageOut = Context;
 
+    if (PageOut->Fail)
+        FailThread = PsGetCurrentThread();
     PageOut->Status = PageOutPage(PageOut->Page);
+    FailThread = NULL;
+}
+
+static
+NTSTATUS
+PageOutAddress(
+    _In_ PVOID Address,
+    _In_ BOOLEAN Fail)
+{
+    PAGE_OUT PageOut;
+    PKTHREAD Thread;
+
+    PageOut.Page = (PFN_NUMBER)(MmGetPhysicalAddress(Address).QuadPart >> PAGE_SHIFT);
+    PageOut.Fail = Fail;
+    PageOut.Status = STATUS_NOT_SUPPORTED;
+    Thread = KmtStartThread(PageOutThread, &PageOut);
+    KmtFinishThread(Thread, NULL);
+    return PageOut.Status;
+}
+
+static
+ULONG
+CountOtherBytes(
+    _In_reads_(PAGE_SIZE) volatile UCHAR *View,
+    _In_ UCHAR Value)
+{
+    ULONG i, Bad = 0;
+
+    for (i = 0; i < PAGE_SIZE; i++)
+        Bad += (View[i] != Value);
+    return Bad;
 }
 
 static
@@ -158,24 +205,18 @@ ReadByte(
 
 static
 VOID
-TestPrivatePage(
+TestReadError(
     _In_ PUCHAR View)
 {
-    PAGE_OUT PageOut;
-    PKTHREAD Thread;
     NTSTATUS Status;
     UCHAR Value;
-    ULONG i, Bad;
+    ULONG i;
 
-    /* The process gets a copy of the page of its own, which only the paging
-     * file can keep */
+    /* Only the paging file can keep that */
     RtlFillMemory(View, PAGE_SIZE, 0x5A);
-    PageOut.Page = (PFN_NUMBER)(MmGetPhysicalAddress(View).QuadPart >> PAGE_SHIFT);
-    PageOut.Status = STATUS_NOT_SUPPORTED;
-    Thread = KmtStartThread(PageOutThread, &PageOut);
-    KmtFinishThread(Thread, NULL);
-    ok_eq_hex(PageOut.Status, STATUS_SUCCESS);
-    if (skip(NT_SUCCESS(PageOut.Status), "The page stayed\n"))
+    Status = PageOutAddress(View, FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(NT_SUCCESS(Status), "The page stayed\n"))
         return;
 
     FailCount = 0;
@@ -194,11 +235,62 @@ TestPrivatePage(
     Status = ReadByte(View, &Value);
     ok_eq_hex(Status, STATUS_SUCCESS);
     if (NT_SUCCESS(Status))
+        ok_eq_ulong(CountOtherBytes(View, 0x5A), 0LU);
+}
+
+/* The page was read from the paging file before and still has its place there */
+static
+VOID
+TestWriteError(
+    _In_ PUCHAR View)
+{
+    NTSTATUS Status;
+    ULONG i;
+
+    for (i = 0; i < 3; i++)
     {
-        for (i = 0, Bad = 0; i < PAGE_SIZE; i++)
-            Bad += (View[i] != 0x5A);
-        ok_eq_ulong(Bad, 0LU);
+        RtlFillMemory(View, PAGE_SIZE, 0xA0 + i);
+        FailCount = 0;
+        HookFileSystems();
+        Status = PageOutAddress(View, TRUE);
+        UnhookFileSystems();
+        ok(!NT_SUCCESS(Status), "Status = 0x%08lx\n", Status);
+        ok_eq_long(FailCount, 1L);
+
+        /* The page has to stay */
+        ok_eq_ulong(CountOtherBytes(View, 0xA0 + i), 0LU);
     }
+
+    /* And it can go as soon as the disk recovers */
+    Status = PageOutAddress(View, FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(CountOtherBytes(View, 0xA0 + i - 1), 0LU);
+}
+
+/* The section of kmtest.exe that all its processes share */
+static
+PUCHAR
+FindSharedPage(VOID)
+{
+    PUCHAR Base = PsGetProcessSectionBaseAddress(PsGetCurrentProcess());
+    PIMAGE_NT_HEADERS NtHeaders = RtlImageNtHeader(Base);
+    PIMAGE_SECTION_HEADER Section;
+    ULONG i;
+
+    if (NtHeaders == NULL)
+        return NULL;
+
+    Section = IMAGE_FIRST_SECTION(NtHeaders);
+    for (i = 0; i < NtHeaders->FileHeader.NumberOfSections; i++, Section++)
+    {
+        if (FlagOn(Section->Characteristics, IMAGE_SCN_MEM_SHARED) &&
+            FlagOn(Section->Characteristics, IMAGE_SCN_MEM_WRITE) &&
+            Section->Misc.VirtualSize >= PAGE_SIZE)
+        {
+            return Base + Section->VirtualAddress;
+        }
+    }
+    return NULL;
 }
 
 START_TEST(MmPageFileError)
@@ -212,6 +304,7 @@ START_TEST(MmPageFileError)
     SIZE_T ViewSize = 0;
     ULONG Length = 0;
     PVOID PageFiles;
+    PUCHAR SharedPage;
     NTSTATUS Status;
 
     PageOutPage = (FN_MM_TEST_PAGE_OUT_PAGE *)(ULONG_PTR)MmGetSystemRoutineAddress(&Name);
@@ -246,7 +339,16 @@ START_TEST(MmPageFileError)
     if (!NT_SUCCESS(Status))
         return;
 
-    TestPrivatePage((PUCHAR)Base + PAGE_SIZE);
+    /* The process gets a copy of the page of its own */
+    TestReadError((PUCHAR)Base + PAGE_SIZE);
+    TestWriteError((PUCHAR)Base + PAGE_SIZE);
 
     ZwUnmapViewOfSection(ZwCurrentProcess(), Base);
+
+    SharedPage = FindSharedPage();
+    if (!skip(SharedPage != NULL, "No shared section\n"))
+    {
+        TestReadError(SharedPage);
+        TestWriteError(SharedPage);
+    }
 }
