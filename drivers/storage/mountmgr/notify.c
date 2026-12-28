@@ -206,25 +206,44 @@ NTAPI
 MountMgrTargetDeviceNotification(IN PVOID NotificationStructure,
                                  IN PVOID Context)
 {
-    PDEVICE_EXTENSION DeviceExtension;
-    PDEVICE_INFORMATION DeviceInformation;
-    PTARGET_DEVICE_CUSTOM_NOTIFICATION Notification;
+    PDEVICE_EXTENSION DeviceExtension = gdeviceObject->DeviceExtension;
+    PDEVICE_INFORMATION DeviceInformation = NULL;
+    PTARGET_DEVICE_CUSTOM_NOTIFICATION Notification = NotificationStructure;
+    PLIST_ENTRY NextEntry;
 
-    DeviceInformation = Context;
-    DeviceExtension = DeviceInformation->DeviceExtension;
-    Notification = NotificationStructure;
+    /*
+     * The removal of the device interface may free the device information at
+     * any time, and unregistering does not wait for a notification that is
+     * being delivered. So the context is no pointer: look the device up.
+     */
+    KeWaitForSingleObject(&(DeviceExtension->DeviceLock), Executive, KernelMode, FALSE, NULL);
+
+    for (NextEntry = DeviceExtension->DeviceListHead.Flink;
+         NextEntry != &(DeviceExtension->DeviceListHead);
+         NextEntry = NextEntry->Flink)
+    {
+        PDEVICE_INFORMATION CurrentDevice = CONTAINING_RECORD(NextEntry, DEVICE_INFORMATION, DeviceListEntry);
+
+        if (CurrentDevice->NotificationId == (ULONG_PTR)Context)
+        {
+            DeviceInformation = CurrentDevice;
+            break;
+        }
+    }
+
+    /* The device is gone already */
+    if (!DeviceInformation)
+        goto Done;
 
     /*
      * The volume is gone. Device interface removal is delivered
      * asynchronously and may come later (or after an arrival of the same
-     * name): handle the removal now, like Windows does. It frees
-     * DeviceInformation (and unregisters this notification), so it must
-     * not be touched afterwards.
+     * name): handle the removal now, like Windows does.
      */
     if (IsEqualGUID(&Notification->Event, &GUID_TARGET_DEVICE_REMOVE_COMPLETE))
     {
-        MountMgrMountedDeviceRemoval(DeviceExtension, &DeviceInformation->SymbolicName);
-        return STATUS_SUCCESS;
+        MountMgrRemoveDeviceInfo(DeviceExtension, DeviceInformation);
+        goto Done;
     }
 
     /* It it's to signal that a volume has been mounted
@@ -250,11 +269,15 @@ MountMgrTargetDeviceNotification(IN PVOID NotificationStructure,
         }
     }
 
+Done:
+    KeReleaseSemaphore(&(DeviceExtension->DeviceLock), IO_NO_INCREMENT, 1, FALSE);
     return STATUS_SUCCESS;
 }
 
 /*
  * @implemented
+ *
+ * Called with the device lock held
  */
 VOID
 RegisterForTargetDeviceNotification(IN PDEVICE_EXTENSION DeviceExtension,
@@ -274,12 +297,13 @@ RegisterForTargetDeviceNotification(IN PDEVICE_EXTENSION DeviceExtension,
         return;
     }
 
-    /* And simply register for notifications */
+    /* And simply register for notifications. The IDs start with 1, 0 is no device's. */
+    DeviceInformation->NotificationId = ++DeviceExtension->LastNotificationId;
     Status = IoRegisterPlugPlayNotification(EventCategoryTargetDeviceChange,
                                             0, FileObject,
                                             DeviceExtension->DriverObject,
                                             MountMgrTargetDeviceNotification,
-                                            DeviceInformation,
+                                            (PVOID)DeviceInformation->NotificationId,
                                             &(DeviceInformation->TargetDeviceNotificationEntry));
     if (!NT_SUCCESS(Status))
     {
