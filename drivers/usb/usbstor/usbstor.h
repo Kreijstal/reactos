@@ -165,7 +165,6 @@ typedef struct
     UCHAR LUN;                                                                           // lun id
     BOOLEAN Claimed;                                                                     // indicating if it has been claimed by upper driver
     PDEVICE_OBJECT LowerDeviceObject;                                                    // points to FDO
-    PDEVICE_OBJECT *PDODeviceObject;                                                     // entry in pdo list
     PDEVICE_OBJECT Self;                                                                 // self
     /* Held by every SRB from dispatch until it terminates. Once the PDO is
      * removed, I/O still arriving through handles opened before the removal

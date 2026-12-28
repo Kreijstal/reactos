@@ -89,9 +89,20 @@ AtaPdoRemoveDevice(
 
     PAGED_CODE();
 
-    AtaReqFreezeQueue(DevExt, QUEUE_FLAG_FROZEN_REMOVED);
+    /* A device that is still there may be started again, which thaws its queue */
+    if (FinalRemove && !DevExt->ReportedMissing)
+        AtaReqFreezeQueue(DevExt, QUEUE_FLAG_FROZEN_PNP);
+    else
+        AtaReqFreezeQueue(DevExt, QUEUE_FLAG_FROZEN_REMOVED);
     AtaReqFlushDeviceQueue(&DevExt->Device);
     AtaPdoWmiRegistration(DevExt, FALSE);
+
+    /* The class driver that claimed the device is gone; it may be started again */
+    if (FinalRemove)
+    {
+        DevExt->DeviceClaimed = FALSE;
+        DevExt->Device.DeviceFlags &= ~DEVICE_PNP_STARTED;
+    }
 
     if (FinalRemove && DevExt->ReportedMissing)
     {

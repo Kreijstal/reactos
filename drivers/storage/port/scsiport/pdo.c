@@ -572,6 +572,12 @@ PdoDispatchPnp(
             break;
         }
         case IRP_MN_REMOVE_DEVICE:
+        {
+            /* The class driver that claimed the device is gone; it may be started again */
+            lunExt->DeviceClaimed = FALSE;
+            status = STATUS_SUCCESS;
+            break;
+        }
         case IRP_MN_QUERY_CAPABILITIES:
         case IRP_MN_QUERY_REMOVE_DEVICE:
         case IRP_MN_QUERY_STOP_DEVICE:
