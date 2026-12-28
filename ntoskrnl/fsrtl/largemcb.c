@@ -14,105 +14,211 @@
 #define NDEBUG
 #include <debug.h>
 
-#define MIN(x,y) (((x)<(y))?(x):(y))
-#define MAX(x,y) (((x)>(y))?(x):(y))
-
 /* GLOBALS *******************************************************************/
 
 PAGED_LOOKASIDE_LIST FsRtlFirstMappingLookasideList;
 NPAGED_LOOKASIDE_LIST FsRtlFastMutexLookasideList;
 
-/* We use only real 'mapping' runs; we do not store 'holes' to our GTree. */
-typedef struct _LARGE_MCB_MAPPING_ENTRY // run
-{
-    LARGE_INTEGER RunStartVbn;
-    LARGE_INTEGER RunEndVbn;   /* RunStartVbn+SectorCount; that means +1 after the last sector */
-    LARGE_INTEGER StartingLbn; /* Lbn of 'RunStartVbn' */
-} LARGE_MCB_MAPPING_ENTRY, *PLARGE_MCB_MAPPING_ENTRY;
+#define TAG_MCB_MAPPING 'CBSF'
 
-typedef struct _LARGE_MCB_MAPPING // mcb_priv
-{
-    RTL_GENERIC_TABLE Table;
-} LARGE_MCB_MAPPING, *PLARGE_MCB_MAPPING;
+/* The Lbn of a hole */
+#define MCB_UNUSED_LBN  (-1LL)
 
-typedef struct _BASE_MCB_INTERNAL {
+/*
+ * The runs, holes included, are kept in an array sorted by Vbn. A run starts
+ * where the run before it ends, the first one starts at Vbn 0. Neighbours that
+ * could be one run always are one, and the last run is never a hole.
+ */
+typedef struct _BASE_MCB_MAPPING
+{
+    LONGLONG NextVbn;
+    LONGLONG Lbn;
+} BASE_MCB_MAPPING, *PBASE_MCB_MAPPING;
+
+typedef struct _BASE_MCB_INTERNAL
+{
     ULONG MaximumPairCount;
     ULONG PairCount;
     USHORT PoolType;
     USHORT Flags;
-    PLARGE_MCB_MAPPING Mapping;
+    PBASE_MCB_MAPPING Mapping;
 } BASE_MCB_INTERNAL, *PBASE_MCB_INTERNAL;
 
-/*
-static LARGE_MCB_MAPPING_ENTRY StaticRunBelow0 = {
-    {{-1}}, // ignored
-    {{0}},
-    {{-1}}, // ignored
-};
-*/
+/* PRIVATE FUNCTIONS *********************************************************/
 
-static PVOID NTAPI McbMappingAllocate(PRTL_GENERIC_TABLE Table, CLONG Bytes)
+FORCEINLINE
+LONGLONG
+FsRtlpMcbStartingVbn(
+    _In_ PBASE_MCB_INTERNAL Mcb,
+    _In_ ULONG Index)
 {
-    PVOID Result;
-    PBASE_MCB Mcb = (PBASE_MCB)Table->TableContext;
-    Result = ExAllocatePoolWithTag(Mcb->PoolType, Bytes, 'BCML');
-    DPRINT("McbMappingAllocate(%lu) => %p\n", Bytes, Result);
-    return Result;
+    return Index ? Mcb->Mapping[Index - 1].NextVbn : 0;
 }
 
-static VOID NTAPI McbMappingFree(PRTL_GENERIC_TABLE Table, PVOID Buffer)
+/* Returns the index of the run with this Vbn, PairCount if it is behind the last run */
+static
+ULONG
+FsRtlpMcbFindRun(
+    _In_ PBASE_MCB_INTERNAL Mcb,
+    _In_ LONGLONG Vbn)
 {
-    DPRINT("McbMappingFree(%p)\n", Buffer);
-    ExFreePoolWithTag(Buffer, 'BCML');
+    ULONG Low = 0, High = Mcb->PairCount, Middle;
+
+    while (Low < High)
+    {
+        Middle = Low + (High - Low) / 2;
+        if (Mcb->Mapping[Middle].NextVbn <= Vbn)
+            Low = Middle + 1;
+        else
+            High = Middle;
+    }
+
+    return Low;
 }
 
 static
-RTL_GENERIC_COMPARE_RESULTS
-NTAPI
-McbMappingCompare(PRTL_GENERIC_TABLE Table,
-                  PVOID PtrA,
-                  PVOID PtrB)
+VOID
+FsRtlpMcbFreeMapping(
+    _In_ PBASE_MCB_INTERNAL Mcb)
 {
-    PLARGE_MCB_MAPPING_ENTRY A = PtrA, B = PtrB;
-    RTL_GENERIC_COMPARE_RESULTS Res;
-
-    ASSERT(A);
-    ASSERT(B);
-
-    if (A->RunStartVbn.QuadPart == B->RunStartVbn.QuadPart && A->RunEndVbn.QuadPart == B->RunEndVbn.QuadPart)
-        Res = GenericEqual;
-    else if (A->RunEndVbn.QuadPart <= B->RunStartVbn.QuadPart)
-        Res = GenericLessThan;
-    else if (A->RunEndVbn.QuadPart >= B->RunStartVbn.QuadPart)
-        Res = GenericGreaterThan;
+    if (Mcb->PoolType == PagedPool && Mcb->MaximumPairCount == MAXIMUM_PAIR_COUNT)
+        ExFreeToPagedLookasideList(&FsRtlFirstMappingLookasideList, Mcb->Mapping);
     else
+        ExFreePoolWithTag(Mcb->Mapping, TAG_MCB_MAPPING);
+}
+
+/* Raises STATUS_INSUFFICIENT_RESOURCES if there is no memory, the runs are unchanged then */
+static
+VOID
+FsRtlpMcbReserve(
+    _Inout_ PBASE_MCB_INTERNAL Mcb,
+    _In_ ULONG PairCount)
+{
+    PBASE_MCB_MAPPING Mapping;
+    ULONG MaximumPairCount = Mcb->MaximumPairCount;
+
+    if (PairCount <= MaximumPairCount)
+        return;
+
+    while (MaximumPairCount < PairCount)
     {
-        ASSERT(FALSE);
-        Res = GenericEqual;
+        if (MaximumPairCount > MAXULONG / (2 * sizeof(*Mapping)))
+            ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+        MaximumPairCount *= 2;
     }
 
-    return Res;
+    Mapping = ExAllocatePoolWithTag(Mcb->PoolType,
+                                    MaximumPairCount * sizeof(*Mapping),
+                                    TAG_MCB_MAPPING);
+    if (!Mapping)
+        ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+
+    RtlCopyMemory(Mapping, Mcb->Mapping, Mcb->PairCount * sizeof(*Mapping));
+    FsRtlpMcbFreeMapping(Mcb);
+    Mcb->Mapping = Mapping;
+    Mcb->MaximumPairCount = MaximumPairCount;
 }
 
-static RTL_GENERIC_COMPARE_RESULTS NTAPI McbMappingIntersectCompare(PRTL_GENERIC_TABLE Table, PVOID PtrA, PVOID PtrB)
+/* Appends a run that ends at NextVbn to a short list, or extends the last run of that list */
+static
+VOID
+FsRtlpMcbAppend(
+    _Inout_updates_(*Count + 1) PBASE_MCB_MAPPING Runs,
+    _Inout_ PULONG Count,
+    _In_ LONGLONG FirstVbn,
+    _In_ LONGLONG Vbn,
+    _In_ LONGLONG NextVbn,
+    _In_ LONGLONG Lbn)
 {
-    PLARGE_MCB_MAPPING_ENTRY A = PtrA, B = PtrB;
-    RTL_GENERIC_COMPARE_RESULTS Res;
+    PBASE_MCB_MAPPING Last;
+    LONGLONG LastVbn;
 
-    if (A->RunStartVbn.QuadPart <= B->RunStartVbn.QuadPart && A->RunEndVbn.QuadPart > B->RunStartVbn.QuadPart)
-        Res = GenericEqual;
-    else if (A->RunStartVbn.QuadPart >= B->RunStartVbn.QuadPart && B->RunEndVbn.QuadPart > A->RunStartVbn.QuadPart)
-        Res = GenericEqual;
-    else if (A->RunStartVbn.QuadPart < B->RunStartVbn.QuadPart)
-        Res = GenericLessThan;
-    else if (A->RunStartVbn.QuadPart > B->RunStartVbn.QuadPart)
-        Res = GenericGreaterThan;
-    else
-        Res = GenericEqual;
+    if (*Count)
+    {
+        Last = &Runs[*Count - 1];
+        LastVbn = *Count > 1 ? Runs[*Count - 2].NextVbn : FirstVbn;
 
-    return Res;
+        if ((Last->Lbn == MCB_UNUSED_LBN) ? (Lbn == MCB_UNUSED_LBN)
+                                          : (Lbn != MCB_UNUSED_LBN && Last->Lbn + (Vbn - LastVbn) == Lbn))
+        {
+            Last->NextVbn = NextVbn;
+            return;
+        }
+    }
+
+    Runs[*Count].NextVbn = NextVbn;
+    Runs[*Count].Lbn = Lbn;
+    ++*Count;
 }
 
+/* Maps Vbn ... NextVbn - 1 to Lbn, or makes it a hole. Whatever was there before is gone. */
+static
+VOID
+FsRtlpMcbSetRange(
+    _Inout_ PBASE_MCB_INTERNAL Mcb,
+    _In_ LONGLONG Vbn,
+    _In_ LONGLONG NextVbn,
+    _In_ LONGLONG Lbn)
+{
+    BASE_MCB_MAPPING Runs[6];
+    PBASE_MCB_MAPPING Run;
+    ULONG First, Last, Count = 0, NewPairCount;
+    LONGLONG FirstVbn, RunVbn;
+
+    ASSERT(Vbn >= 0 && Vbn < NextVbn);
+
+    /* Replace the runs from First up to, not including, Last. The neighbours
+     * are among them, as they may become one run with the new one. */
+    First = FsRtlpMcbFindRun(Mcb, Vbn);
+    if (First && FsRtlpMcbStartingVbn(Mcb, First) >= Vbn)
+        First--;
+    else if (First && First == Mcb->PairCount)
+        First--;
+    FirstVbn = FsRtlpMcbStartingVbn(Mcb, First);
+
+    /* What is left in front of the new run */
+    if (First < Mcb->PairCount && FirstVbn < Vbn)
+    {
+        Run = &Mcb->Mapping[First];
+        FsRtlpMcbAppend(Runs, &Count, FirstVbn, FirstVbn, min(Run->NextVbn, Vbn), Run->Lbn);
+    }
+    RunVbn = Count ? Runs[Count - 1].NextVbn : FirstVbn;
+    if (RunVbn < Vbn)
+        FsRtlpMcbAppend(Runs, &Count, FirstVbn, RunVbn, Vbn, MCB_UNUSED_LBN);
+
+    FsRtlpMcbAppend(Runs, &Count, FirstVbn, Vbn, NextVbn, Lbn);
+
+    /* What is left behind it */
+    Last = FsRtlpMcbFindRun(Mcb, NextVbn);
+    if (Last < Mcb->PairCount)
+    {
+        Run = &Mcb->Mapping[Last];
+        RunVbn = FsRtlpMcbStartingVbn(Mcb, Last);
+        FsRtlpMcbAppend(Runs,
+                        &Count,
+                        FirstVbn,
+                        NextVbn,
+                        Run->NextVbn,
+                        Run->Lbn == MCB_UNUSED_LBN ? MCB_UNUSED_LBN : Run->Lbn + (NextVbn - RunVbn));
+        Last++;
+    }
+    else if (Runs[Count - 1].Lbn == MCB_UNUSED_LBN)
+    {
+        /* There is no hole at the end */
+        Count--;
+    }
+
+    ASSERT(Count <= RTL_NUMBER_OF(Runs));
+
+    NewPairCount = Mcb->PairCount - (Last - First) + Count;
+    FsRtlpMcbReserve(Mcb, NewPairCount);
+
+    RtlMoveMemory(&Mcb->Mapping[First + Count],
+                  &Mcb->Mapping[Last],
+                  (Mcb->PairCount - Last) * sizeof(*Run));
+    RtlCopyMemory(&Mcb->Mapping[First], Runs, Count * sizeof(*Run));
+    Mcb->PairCount = NewPairCount;
+}
 
 /* PUBLIC FUNCTIONS **********************************************************/
 
@@ -137,167 +243,33 @@ FsRtlAddBaseMcbEntry(IN PBASE_MCB OpaqueMcb,
                      IN LONGLONG Lbn,
                      IN LONGLONG SectorCount)
 {
-    BOOLEAN Result = TRUE;
     PBASE_MCB_INTERNAL Mcb = (PBASE_MCB_INTERNAL)OpaqueMcb;
-    LARGE_MCB_MAPPING_ENTRY Node, NeedleRun;
-    PLARGE_MCB_MAPPING_ENTRY LowerRun, HigherRun, ExistingRun;
-    BOOLEAN NewElement;
+    PBASE_MCB_MAPPING Run;
+    LONGLONG RunVbn;
+    ULONG Index;
 
     DPRINT("FsRtlAddBaseMcbEntry(%p, %I64d, %I64d, %I64d)\n", OpaqueMcb, Vbn, Lbn, SectorCount);
 
-    if (Vbn < 0)
+    if (Vbn < 0 || SectorCount <= 0 || SectorCount > MAXLONGLONG - Vbn)
+        return FALSE;
+
+    Index = FsRtlpMcbFindRun(Mcb, Vbn);
+    if (Index < Mcb->PairCount && Mcb->Mapping[Index].Lbn != MCB_UNUSED_LBN)
     {
-        Result = FALSE;
-        goto quit;
+        Run = &Mcb->Mapping[Index];
+        RunVbn = FsRtlpMcbStartingVbn(Mcb, Index);
+
+        /* An existing mapping cannot be changed */
+        if (Run->Lbn + (Vbn - RunVbn) != Lbn)
+            return FALSE;
+
+        /* Is everything mapped already? */
+        if (Run->NextVbn - Vbn >= SectorCount)
+            return TRUE;
     }
 
-    if (SectorCount <= 0)
-    {
-        Result = FALSE;
-        goto quit;
-    }
-
-    /*
-     * Check for an existing real mapping at Vbn with a direct O(log n) tree
-     * lookup, using the same intersect comparator as the merge lookups below.
-     * The previous code called FsRtlLookupBaseMcbEntry() here, which scans the
-     * runs by index (FsRtlGetNextBaseMcbEntry restarts a full in-order tree
-     * walk for every index), making a single lookup O(n^2) and building an
-     * N-run map O(n^3). On a fragmented file (e.g. a memory-mapped DLL) that
-     * stalled the caller for tens of seconds -- most visibly cygwin/msys
-     * fork(), which rebuilds these maps on every spawn.
-     *
-     * Only a real run (never a hole) is stored in the table, so a NULL result
-     * means Vbn is in a hole or past the end -- both of which are "no conflict"
-     * and fall through to the merge/insert below, exactly as before.
-     */
-    NeedleRun.RunStartVbn.QuadPart = Vbn;
-    NeedleRun.RunEndVbn.QuadPart = Vbn + 1;
-    NeedleRun.StartingLbn.QuadPart = ~0ULL;
-    Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
-    ExistingRun = RtlLookupElementGenericTable(&Mcb->Mapping->Table, &NeedleRun);
-    Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-    if (ExistingRun != NULL)
-    {
-        LONGLONG ExistingLbn = ExistingRun->StartingLbn.QuadPart + (Vbn - ExistingRun->RunStartVbn.QuadPart);
-
-        if (ExistingLbn != Lbn)
-        {
-            /* A different LBN is already mapped here: overwriting is not allowed. */
-            Result = FALSE;
-            goto quit;
-        }
-
-        if ((ExistingRun->RunEndVbn.QuadPart - Vbn) >= SectorCount)
-        {
-            /* The requested range is already fully mapped: no-op. */
-            goto quit;
-        }
-    }
-
-    /* clean any possible previous entries in our range */
-    FsRtlRemoveBaseMcbEntry(OpaqueMcb, Vbn, SectorCount);
-
-    // We need to map [Vbn, Vbn+SectorCount) to [Lbn, Lbn+SectorCount),
-    // taking in account the fact that we need to merge these runs if
-    // they are adjacent or overlap, but fail if new run fully fits into another run
-
-    /* initially we think we will be inserted as a separate run */
-    Node.RunStartVbn.QuadPart = Vbn;
-    Node.RunEndVbn.QuadPart = Vbn + SectorCount;
-    Node.StartingLbn.QuadPart = Lbn;
-
-    /* optionally merge with lower run */
-    NeedleRun.RunStartVbn.QuadPart = Node.RunStartVbn.QuadPart - 1;
-    NeedleRun.RunEndVbn.QuadPart = NeedleRun.RunStartVbn.QuadPart + 1;
-    NeedleRun.StartingLbn.QuadPart = ~0ULL;
-    Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
-    if ((LowerRun = RtlLookupElementGenericTable(&Mcb->Mapping->Table, &NeedleRun)) &&
-        (LowerRun->StartingLbn.QuadPart + (LowerRun->RunEndVbn.QuadPart - LowerRun->RunStartVbn.QuadPart) == Node.StartingLbn.QuadPart))
-    {
-        ASSERT(LowerRun->RunEndVbn.QuadPart == Node.RunStartVbn.QuadPart);
-        Node.RunStartVbn.QuadPart = LowerRun->RunStartVbn.QuadPart;
-        Node.StartingLbn.QuadPart = LowerRun->StartingLbn.QuadPart;
-        Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-        RtlDeleteElementGenericTable(&Mcb->Mapping->Table, LowerRun);
-        --Mcb->PairCount;
-        DPRINT("Intersecting lower run found (%I64d,%I64d) Lbn: %I64d\n", LowerRun->RunStartVbn.QuadPart, LowerRun->RunEndVbn.QuadPart, LowerRun->StartingLbn.QuadPart);
-    }
-
-    /* optionally merge with higher run */
-    NeedleRun.RunStartVbn.QuadPart = Node.RunEndVbn.QuadPart;
-    NeedleRun.RunEndVbn.QuadPart = NeedleRun.RunStartVbn.QuadPart + 1;
-    Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
-    if ((HigherRun = RtlLookupElementGenericTable(&Mcb->Mapping->Table, &NeedleRun)) &&
-        (Node.StartingLbn.QuadPart <= HigherRun->StartingLbn.QuadPart))
-    {
-        ASSERT(HigherRun->RunStartVbn.QuadPart == Node.RunEndVbn.QuadPart);
-        Node.RunEndVbn.QuadPart = HigherRun->RunEndVbn.QuadPart;
-        Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-        RtlDeleteElementGenericTable(&Mcb->Mapping->Table, HigherRun);
-        --Mcb->PairCount;
-        DPRINT("Intersecting higher run found (%I64d,%I64d) Lbn: %I64d\n", HigherRun->RunStartVbn.QuadPart, HigherRun->RunEndVbn.QuadPart, HigherRun->StartingLbn.QuadPart);
-    }
-    Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-
-    /* finally insert the resulting run */
-    RtlInsertElementGenericTable(&Mcb->Mapping->Table, &Node, sizeof(Node), &NewElement);
-    ++Mcb->PairCount;
-    ASSERT(NewElement);
-
-    // NB: Two consecutive runs can only be merged, if actual LBNs also match!
-
-    /* 1.
-            Existing->RunStartVbn
-            |
-            |///////|
-                |/////////////|
-                |
-                Node->RunStartVbn
-
-        2.
-            Existing->RunStartVbn
-            |
-            |///////|
-        |//////|
-        |
-        Node->RunStartVbn
-
-        3.
-            Existing->RunStartVbn
-            |
-            |///////|
-                |///|
-                |
-                Node->RunStartVbn
-
-        4.
-            Existing->RunStartVbn
-            |
-            |///////|
-        |///////////////|
-        |
-        Node->RunStartVbn
-
-
-    Situation with holes:
-    1. Holes at both ends
-    2. Hole at the right, new run merged with the previous run
-    3. Hole at the right, new run is not merged with the previous run
-    4. Hole at the left, new run merged with the next run
-    5. Hole at the left, new run is not merged with the next run
-    6. No holes, exact fit to merge with both previous and next runs
-    7. No holes, merges only with the next run
-    8. No holes, merges only with the previous run
-    9. No holes, does not merge with next or prev runs
-
-
-    Overwriting existing mapping is not possible and results in FALSE being returned
-    */
-
-quit:
-    DPRINT("FsRtlAddBaseMcbEntry(%p, %I64d, %I64d, %I64d) = %d\n", Mcb, Vbn, Lbn, SectorCount, Result);
-    return Result;
+    FsRtlpMcbSetRange(Mcb, Vbn, Vbn + SectorCount, Lbn);
+    return TRUE;
 }
 
 /*
@@ -315,11 +287,18 @@ FsRtlAddLargeMcbEntry(IN PLARGE_MCB Mcb,
     DPRINT("FsRtlAddLargeMcbEntry(%p, %I64d, %I64d, %I64d)\n", Mcb, Vbn, Lbn, SectorCount);
 
     KeAcquireGuardedMutex(Mcb->GuardedMutex);
-    Result = FsRtlAddBaseMcbEntry(&(Mcb->BaseMcb),
-                                  Vbn,
-                                  Lbn,
-                                  SectorCount);
-    KeReleaseGuardedMutex(Mcb->GuardedMutex);
+    _SEH2_TRY
+    {
+        Result = FsRtlAddBaseMcbEntry(&(Mcb->BaseMcb),
+                                      Vbn,
+                                      Lbn,
+                                      SectorCount);
+    }
+    _SEH2_FINALLY
+    {
+        KeReleaseGuardedMutex(Mcb->GuardedMutex);
+    }
+    _SEH2_END;
 
     DPRINT("FsRtlAddLargeMcbEntry(%p, %I64d, %I64d, %I64d) = %d\n", Mcb, Vbn, Lbn, SectorCount, Result);
 
@@ -355,53 +334,15 @@ FsRtlGetNextBaseMcbEntry(IN PBASE_MCB OpaqueMcb,
     OUT PLONGLONG Lbn,
     OUT PLONGLONG SectorCount)
 {
-    BOOLEAN Result = FALSE;
     PBASE_MCB_INTERNAL Mcb = (PBASE_MCB_INTERNAL)OpaqueMcb;
-    PLARGE_MCB_MAPPING_ENTRY Run = NULL;
-    ULONG CurrentIndex = 0;
-    ULONGLONG LastVbn = 0;
-    ULONGLONG LastSectorCount = 0;
 
-    // Traverse the tree
-    for (Run = (PLARGE_MCB_MAPPING_ENTRY)RtlEnumerateGenericTable(&Mcb->Mapping->Table, TRUE);
-    Run;
-        Run = (PLARGE_MCB_MAPPING_ENTRY)RtlEnumerateGenericTable(&Mcb->Mapping->Table, FALSE))
-    {
-        // is the current index a hole?
-        if (Run->RunStartVbn.QuadPart > (LastVbn + LastSectorCount))
-        {
-            // Is this the index we're looking for?
-            if (RunIndex == CurrentIndex)
-            {
-                *Vbn = LastVbn + LastSectorCount;
-                *Lbn = -1;
-                *SectorCount = Run->RunStartVbn.QuadPart - *Vbn;
+    if (RunIndex >= Mcb->PairCount)
+        return FALSE;
 
-                Result = TRUE;
-                goto quit;
-            }
-
-            CurrentIndex++;
-        }
-
-        if (RunIndex == CurrentIndex)
-        {
-            *Vbn = Run->RunStartVbn.QuadPart;
-            *Lbn = Run->StartingLbn.QuadPart;
-            *SectorCount = Run->RunEndVbn.QuadPart - Run->RunStartVbn.QuadPart;
-
-            Result = TRUE;
-            goto quit;
-        }
-
-        CurrentIndex++;
-        LastVbn = Run->RunStartVbn.QuadPart;
-        LastSectorCount = Run->RunEndVbn.QuadPart - Run->RunStartVbn.QuadPart;
-    }
-
-quit:
-    DPRINT("FsRtlGetNextBaseMcbEntry(%p, %d, %p, %p, %p) = %d (%I64d, %I64d, %I64d)\n", Mcb, RunIndex, Vbn, Lbn, SectorCount, Result, *Vbn, *Lbn, *SectorCount);
-    return Result;
+    *Vbn = FsRtlpMcbStartingVbn(Mcb, RunIndex);
+    *Lbn = Mcb->Mapping[RunIndex].Lbn;
+    *SectorCount = Mcb->Mapping[RunIndex].NextVbn - *Vbn;
+    return TRUE;
 }
 
 /*
@@ -449,18 +390,13 @@ FsRtlInitializeBaseMcb(IN PBASE_MCB OpaqueMcb,
     else
     {
         Mcb->Mapping = ExAllocatePoolWithTag(PoolType | POOL_RAISE_IF_ALLOCATION_FAILURE,
-                                             sizeof(LARGE_MCB_MAPPING),
-                                             'CBSF');
+                                             MAXIMUM_PAIR_COUNT * sizeof(BASE_MCB_MAPPING),
+                                             TAG_MCB_MAPPING);
     }
 
     Mcb->PoolType = PoolType;
     Mcb->PairCount = 0;
     Mcb->MaximumPairCount = MAXIMUM_PAIR_COUNT;
-    RtlInitializeGenericTable(&Mcb->Mapping->Table,
-                              McbMappingCompare,
-                              McbMappingAllocate,
-                              McbMappingFree,
-                              Mcb);
 }
 
 /*
@@ -471,21 +407,28 @@ NTAPI
 FsRtlInitializeLargeMcb(IN PLARGE_MCB Mcb,
                         IN POOL_TYPE PoolType)
 {
+    BOOLEAN _SEH2_VOLATILE Initialized = FALSE;
+
     DPRINT("FsRtlInitializeLargeMcb(%p, %d)\n", Mcb, PoolType);
 
     Mcb->GuardedMutex = ExAllocateFromNPagedLookasideList(&FsRtlFastMutexLookasideList);
 
     KeInitializeGuardedMutex(Mcb->GuardedMutex);
 
+    /* The caller gets the exception if there is no memory */
     _SEH2_TRY
     {
         FsRtlInitializeBaseMcb(&(Mcb->BaseMcb), PoolType);
+        Initialized = TRUE;
     }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    _SEH2_FINALLY
     {
-        ExFreeToNPagedLookasideList(&FsRtlFastMutexLookasideList,
-                                    Mcb->GuardedMutex);
-        Mcb->GuardedMutex = NULL;
+        if (!Initialized)
+        {
+            ExFreeToNPagedLookasideList(&FsRtlFastMutexLookasideList,
+                                        Mcb->GuardedMutex);
+            Mcb->GuardedMutex = NULL;
+        }
     }
     _SEH2_END;
 }
@@ -503,8 +446,8 @@ FsRtlInitializeLargeMcbs(VOID)
                                    NULL,
                                    NULL,
                                    POOL_RAISE_IF_ALLOCATION_FAILURE,
-                                   sizeof(LARGE_MCB_MAPPING),
-                                   IFS_POOL_TAG,
+                                   MAXIMUM_PAIR_COUNT * sizeof(BASE_MCB_MAPPING),
+                                   TAG_MCB_MAPPING,
                                    0); /* FIXME: Should be 4 */
 
     /* Initialize the list for the guarded mutex */
@@ -530,82 +473,35 @@ FsRtlLookupBaseMcbEntry(IN PBASE_MCB OpaqueMcb,
     OUT PLONGLONG SectorCountFromStartingLbn OPTIONAL,
     OUT PULONG Index OPTIONAL)
 {
-    BOOLEAN Result = FALSE;
     PBASE_MCB_INTERNAL Mcb = (PBASE_MCB_INTERNAL)OpaqueMcb;
-    LARGE_MCB_MAPPING_ENTRY NeedleRun;
-    PLARGE_MCB_MAPPING_ENTRY Run;
-    ULONG i;
-    LONGLONG LastVbn = 0, LastLbn = 0, Count = 0;   // the last values we've found during traversal
+    PBASE_MCB_MAPPING Run;
+    LONGLONG RunVbn;
+    ULONG RunIndex;
 
-    DPRINT("FsRtlLookupBaseMcbEntry(%p, %I64d, %p, %p, %p, %p, %p)\n", OpaqueMcb, Vbn, Lbn, SectorCountFromLbn, StartingLbn, SectorCountFromStartingLbn, Index);
+    DPRINT("FsRtlLookupBaseMcbEntry(%p, %I64d)\n", OpaqueMcb, Vbn);
 
-    /*
-     * Fast path: when the caller does not need the run Index, resolve Vbn with
-     * a direct O(log n) tree lookup instead of the index scan below (which is
-     * O(n^2) because FsRtlGetNextBaseMcbEntry restarts a full traversal per
-     * index). Only real runs are stored, so a hit means Vbn maps to real
-     * storage; a miss (hole or past-the-end) falls through to the exact scan
-     * that synthesises hole information. Outputs are identical to that scan's
-     * real-run branch.
-     */
-    if (Index == NULL && Vbn >= 0)
-    {
-        NeedleRun.RunStartVbn.QuadPart = Vbn;
-        NeedleRun.RunEndVbn.QuadPart = Vbn + 1;
-        NeedleRun.StartingLbn.QuadPart = ~0ULL;
-        Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
-        Run = RtlLookupElementGenericTable(&Mcb->Mapping->Table, &NeedleRun);
-        Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-        if (Run != NULL)
-        {
-            if (Lbn)
-                *Lbn = Run->StartingLbn.QuadPart + (Vbn - Run->RunStartVbn.QuadPart);
-            if (SectorCountFromLbn)
-                *SectorCountFromLbn = Run->RunEndVbn.QuadPart - Vbn;
-            if (StartingLbn)
-                *StartingLbn = Run->StartingLbn.QuadPart;
-            if (SectorCountFromStartingLbn)
-                *SectorCountFromStartingLbn = Run->RunEndVbn.QuadPart - Run->RunStartVbn.QuadPart;
+    if (Vbn < 0)
+        return FALSE;
 
-            Result = TRUE;
-            goto quit;
-        }
-    }
+    RunIndex = FsRtlpMcbFindRun(Mcb, Vbn);
+    if (RunIndex >= Mcb->PairCount)
+        return FALSE;
 
-    for (i = 0; FsRtlGetNextBaseMcbEntry(OpaqueMcb, i, &LastVbn, &LastLbn, &Count); i++)
-    {
-        // have we reached the target mapping?
-        if (Vbn < LastVbn + Count)
-        {
-            if (Lbn)
-            {
-                if (LastLbn == -1)
-                    *Lbn = -1;
-                else
-                    *Lbn = LastLbn + (Vbn - LastVbn);
-            }
+    Run = &Mcb->Mapping[RunIndex];
+    RunVbn = FsRtlpMcbStartingVbn(Mcb, RunIndex);
 
-            if (SectorCountFromLbn)
-                *SectorCountFromLbn = LastVbn + Count - Vbn;
-            if (StartingLbn)
-                *StartingLbn = LastLbn;
-            if (SectorCountFromStartingLbn)
-                *SectorCountFromStartingLbn = LastVbn + Count - LastVbn;
-            if (Index)
-                *Index = i;
+    if (Lbn)
+        *Lbn = Run->Lbn == MCB_UNUSED_LBN ? MCB_UNUSED_LBN : Run->Lbn + (Vbn - RunVbn);
+    if (SectorCountFromLbn)
+        *SectorCountFromLbn = Run->NextVbn - Vbn;
+    if (StartingLbn)
+        *StartingLbn = Run->Lbn;
+    if (SectorCountFromStartingLbn)
+        *SectorCountFromStartingLbn = Run->NextVbn - RunVbn;
+    if (Index)
+        *Index = RunIndex;
 
-            Result = TRUE;
-            goto quit;
-        }
-    }
-
-quit:
-    DPRINT("FsRtlLookupBaseMcbEntry(%p, %I64d, %p, %p, %p, %p, %p) = %d (%I64d, %I64d, %I64d, %I64d, %d)\n",
-           OpaqueMcb, Vbn, Lbn, SectorCountFromLbn, StartingLbn, SectorCountFromStartingLbn, Index, Result,
-           (Lbn ? *Lbn : (ULONGLONG)-1), (SectorCountFromLbn ? *SectorCountFromLbn : (ULONGLONG)-1), (StartingLbn ? *StartingLbn : (ULONGLONG)-1),
-           (SectorCountFromStartingLbn ? *SectorCountFromStartingLbn : (ULONGLONG)-1), (Index ? *Index : (ULONG)-1));
-
-    return Result;
+    return TRUE;
 }
 
 /*
@@ -650,48 +546,21 @@ FsRtlLookupLastLargeMcbEntryAndIndex_internal(IN PBASE_MCB_INTERNAL Mcb,
                                               OUT PLONGLONG Lbn,
                                               OUT PULONG Index OPTIONAL)
 {
-    ULONG RunIndex = 0;
-    PLARGE_MCB_MAPPING_ENTRY Run, RunFound = NULL;
-    LONGLONG LastVbn = 0;
+    PBASE_MCB_MAPPING Run;
+    ULONG RunIndex;
 
-    for (Run = (PLARGE_MCB_MAPPING_ENTRY)RtlEnumerateGenericTable(&Mcb->Mapping->Table, TRUE);
-        Run;
-        Run = (PLARGE_MCB_MAPPING_ENTRY)RtlEnumerateGenericTable(&Mcb->Mapping->Table, FALSE))
-    {
-        /* Take care when we must emulate missing 'hole' runs. */
-        if (Run->RunStartVbn.QuadPart > LastVbn)
-        {
-            RunIndex++;
-        }
-        LastVbn = Run->RunEndVbn.QuadPart;
-        RunIndex++;
-        RunFound = Run;
-    }
-
-    if (!RunFound)
-    {
+    if (!Mcb->PairCount)
         return FALSE;
-    }
+
+    RunIndex = Mcb->PairCount - 1;
+    Run = &Mcb->Mapping[RunIndex];
 
     if (Vbn)
-    {
-        *Vbn = RunFound->RunEndVbn.QuadPart - 1;
-    }
+        *Vbn = Run->NextVbn - 1;
     if (Lbn)
-    {
-        if (1)
-        {
-            *Lbn = RunFound->StartingLbn.QuadPart + (RunFound->RunEndVbn.QuadPart - RunFound->RunStartVbn.QuadPart) - 1;
-        }
-        else
-        {
-            *Lbn = ~0ULL;
-        }
-    }
+        *Lbn = Run->Lbn + (Run->NextVbn - FsRtlpMcbStartingVbn(Mcb, RunIndex)) - 1;
     if (Index)
-    {
-        *Index = RunIndex - 1;
-    }
+        *Index = RunIndex;
 
     return TRUE;
 }
@@ -746,7 +615,7 @@ FsRtlLookupLastLargeMcbEntryAndIndex(IN PLARGE_MCB OpaqueMcb,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOLEAN
 NTAPI
@@ -797,20 +666,7 @@ ULONG
 NTAPI
 FsRtlNumberOfRunsInBaseMcb(IN PBASE_MCB OpaqueMcb)
 {
-    ULONG NumberOfRuns = 0;
-    LONGLONG Vbn, Lbn, Count;
-    int i;
-
-    DPRINT("FsRtlNumberOfRunsInBaseMcb(%p)\n", OpaqueMcb);
-
-    // Count how many Mcb entries there are
-    for (i = 0; FsRtlGetNextBaseMcbEntry(OpaqueMcb, i, &Vbn, &Lbn, &Count); i++)
-    {
-        NumberOfRuns++;
-    }
-
-    DPRINT("FsRtlNumberOfRunsInBaseMcb(%p) = %d\n", OpaqueMcb, NumberOfRuns);
-    return NumberOfRuns;
+    return ((PBASE_MCB_INTERNAL)OpaqueMcb)->PairCount;
 }
 
 /*
@@ -853,104 +709,17 @@ FsRtlRemoveBaseMcbEntry(IN PBASE_MCB OpaqueMcb,
                         IN LONGLONG SectorCount)
 {
     PBASE_MCB_INTERNAL Mcb = (PBASE_MCB_INTERNAL)OpaqueMcb;
-    LARGE_MCB_MAPPING_ENTRY NeedleRun;
-    PLARGE_MCB_MAPPING_ENTRY HaystackRun;
-    BOOLEAN Result = TRUE;
 
     DPRINT("FsRtlRemoveBaseMcbEntry(%p, %I64d, %I64d)\n", OpaqueMcb, Vbn, SectorCount);
 
-    if (Vbn < 0 || SectorCount <= 0)
-    {
-        Result = FALSE;
-        goto quit;
-    }
+    if (Vbn < 0 || SectorCount <= 0 || SectorCount > MAXLONGLONG - Vbn)
+        return FALSE;
 
-    if (Vbn + SectorCount <= Vbn)
-    {
-        Result = FALSE;
-        goto quit;
-    }
+    /* Behind the last run there is nothing to remove */
+    if (Vbn < FsRtlpMcbStartingVbn(Mcb, Mcb->PairCount))
+        FsRtlpMcbSetRange(Mcb, Vbn, Vbn + SectorCount, MCB_UNUSED_LBN);
 
-    NeedleRun.RunStartVbn.QuadPart = Vbn;
-    NeedleRun.RunEndVbn.QuadPart = Vbn + SectorCount;
-    NeedleRun.StartingLbn.QuadPart = -1;
-
-    /* adjust/destroy all intersecting ranges */
-    Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
-    while ((HaystackRun = RtlLookupElementGenericTable(&Mcb->Mapping->Table, &NeedleRun)))
-    {
-        if (HaystackRun->RunStartVbn.QuadPart < NeedleRun.RunStartVbn.QuadPart)
-        {
-            LONGLONG HaystackRunEnd = HaystackRun->RunEndVbn.QuadPart;
-            ASSERT(HaystackRun->RunEndVbn.QuadPart > NeedleRun.RunStartVbn.QuadPart);
-
-            HaystackRun->RunEndVbn.QuadPart = NeedleRun.RunStartVbn.QuadPart;
-
-            if (HaystackRunEnd > NeedleRun.RunEndVbn.QuadPart)
-            {
-                /* The run we are deleting is included in the run we just truncated.
-                 * Add the tail back. */
-                LARGE_MCB_MAPPING_ENTRY TailRun;
-                BOOLEAN NewElement;
-
-                TailRun.RunStartVbn.QuadPart = NeedleRun.RunEndVbn.QuadPart;
-                TailRun.RunEndVbn.QuadPart = HaystackRunEnd;
-                TailRun.StartingLbn.QuadPart = HaystackRun->StartingLbn.QuadPart + (NeedleRun.RunEndVbn.QuadPart - HaystackRun->RunStartVbn.QuadPart);
-
-                Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-
-                RtlInsertElementGenericTable(&Mcb->Mapping->Table, &TailRun, sizeof(TailRun), &NewElement);
-                ++Mcb->PairCount;
-                ASSERT(NewElement);
-
-                Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
-            }
-        }
-        else if (HaystackRun->RunEndVbn.QuadPart > NeedleRun.RunEndVbn.QuadPart)
-        {
-            LONGLONG HaystackRunStart = HaystackRun->RunStartVbn.QuadPart;
-            LONGLONG HaystackStartingLbn = HaystackRun->StartingLbn.QuadPart;
-
-            ASSERT(HaystackRun->RunStartVbn.QuadPart < NeedleRun.RunEndVbn.QuadPart);
-            HaystackRun->RunStartVbn.QuadPart = NeedleRun.RunEndVbn.QuadPart;
-            /* Adjust the starting LBN */
-            HaystackRun->StartingLbn.QuadPart += NeedleRun.RunEndVbn.QuadPart - HaystackRunStart;
-
-            if (HaystackRunStart < NeedleRun.RunStartVbn.QuadPart)
-            {
-                /* The run we are deleting is included in the run we just truncated.
-                 * Add the head back. */
-                LARGE_MCB_MAPPING_ENTRY HeadRun;
-                BOOLEAN NewElement;
-
-                HeadRun.RunStartVbn.QuadPart = HaystackRunStart;
-                HeadRun.RunEndVbn.QuadPart = NeedleRun.RunStartVbn.QuadPart;
-                HeadRun.StartingLbn.QuadPart = HaystackStartingLbn;
-
-                Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-
-                RtlInsertElementGenericTable(&Mcb->Mapping->Table, &HeadRun, sizeof(HeadRun), &NewElement);
-                ++Mcb->PairCount;
-                ASSERT(NewElement);
-
-                Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
-            }
-        }
-        else
-        {
-            //ASSERT(NeedleRun.RunStartVbn.QuadPart >= HaystackRun->RunStartVbn.QuadPart);
-            //ASSERT(NeedleRun.RunEndVbn.QuadPart <= HaystackRun->RunEndVbn.QuadPart);
-            Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-            RtlDeleteElementGenericTable(&Mcb->Mapping->Table, HaystackRun);
-            --Mcb->PairCount;
-            Mcb->Mapping->Table.CompareRoutine = McbMappingIntersectCompare;
-        }
-    }
-    Mcb->Mapping->Table.CompareRoutine = McbMappingCompare;
-
-quit:
-    DPRINT("FsRtlRemoveBaseMcbEntry(%p, %I64d, %I64d) = %d\n", OpaqueMcb, Vbn, SectorCount, Result);
-    return Result;
+    return TRUE;
 }
 
 /*
@@ -965,8 +734,15 @@ FsRtlRemoveLargeMcbEntry(IN PLARGE_MCB Mcb,
     DPRINT("FsRtlRemoveLargeMcbEntry(%p, %I64d, %I64d)\n", Mcb, Vbn, SectorCount);
 
     KeAcquireGuardedMutex(Mcb->GuardedMutex);
-    FsRtlRemoveBaseMcbEntry(&(Mcb->BaseMcb), Vbn, SectorCount);
-    KeReleaseGuardedMutex(Mcb->GuardedMutex);
+    _SEH2_TRY
+    {
+        FsRtlRemoveBaseMcbEntry(&(Mcb->BaseMcb), Vbn, SectorCount);
+    }
+    _SEH2_FINALLY
+    {
+        KeReleaseGuardedMutex(Mcb->GuardedMutex);
+    }
+    _SEH2_END;
 }
 
 /*
@@ -976,19 +752,10 @@ VOID
 NTAPI
 FsRtlResetBaseMcb(IN PBASE_MCB OpaqueMcb)
 {
-    PBASE_MCB_INTERNAL Mcb = (PBASE_MCB_INTERNAL)OpaqueMcb;
-    PLARGE_MCB_MAPPING_ENTRY Element;
-
     DPRINT("FsRtlResetBaseMcb(%p)\n", OpaqueMcb);
 
-    while (RtlNumberGenericTableElements(&Mcb->Mapping->Table) &&
-           (Element = (PLARGE_MCB_MAPPING_ENTRY)RtlGetElementGenericTable(&Mcb->Mapping->Table, 0)))
-    {
-        RtlDeleteElementGenericTable(&Mcb->Mapping->Table, Element);
-    }
-
-    Mcb->PairCount = 0;
-    Mcb->MaximumPairCount = 0;
+    /* Keep the array for the next runs */
+    ((PBASE_MCB_INTERNAL)OpaqueMcb)->PairCount = 0;
 }
 
 /*
@@ -1011,7 +778,7 @@ FsRtlResetLargeMcb(IN PLARGE_MCB Mcb,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOLEAN
 NTAPI
@@ -1020,52 +787,57 @@ FsRtlSplitBaseMcb(IN PBASE_MCB OpaqueMcb,
                   IN LONGLONG Amount)
 {
     PBASE_MCB_INTERNAL Mcb = (PBASE_MCB_INTERNAL)OpaqueMcb;
-    PLARGE_MCB_MAPPING_ENTRY Run, InsertLowerRun = NULL, ExistingRun = NULL;
-    BOOLEAN NewElement;
+    LONGLONG RunVbn;
+    ULONG Index, Insert, i;
 
     DPRINT("FsRtlSplitBaseMcb(%p, %I64d, %I64d)\n", OpaqueMcb, Vbn, Amount);
 
-    /* Traverse the tree */
-    for (Run = (PLARGE_MCB_MAPPING_ENTRY)RtlEnumerateGenericTable(&Mcb->Mapping->Table, TRUE);
-        Run;
-        Run = (PLARGE_MCB_MAPPING_ENTRY)RtlEnumerateGenericTable(&Mcb->Mapping->Table, FALSE))
+    if (Vbn < 0 || Amount <= 0)
+        return FALSE;
+
+    /* Behind the last run there is nothing to move */
+    Index = FsRtlpMcbFindRun(Mcb, Vbn);
+    if (Index >= Mcb->PairCount)
+        return TRUE;
+
+    if (Amount > MAXLONGLONG - FsRtlpMcbStartingVbn(Mcb, Mcb->PairCount))
+        return FALSE;
+
+    RunVbn = FsRtlpMcbStartingVbn(Mcb, Index);
+
+    if (Mcb->Mapping[Index].Lbn == MCB_UNUSED_LBN)
+        Insert = 0;             /* The hole that is there gets larger */
+    else if (Vbn > RunVbn)
+        Insert = 2;             /* The first part of the run, and the hole */
+    else if (Index && Mcb->Mapping[Index - 1].Lbn == MCB_UNUSED_LBN)
     {
-        /* unaffected run? */
-        /* FIXME: performance: effective skip of all 'lower' runs without traversing them */
-        if (Vbn >= Run->RunEndVbn.QuadPart) { DPRINT("Skipping it\n"); continue; }
+        Insert = 0;             /* The hole in front of the run gets larger */
+        Index--;
+    }
+    else
+        Insert = 1;             /* The hole */
 
-        /* crossing run to be split?
-        * 'lower_run' is created on the original place; just shortened.
-        * current 'run' is shifted up later
-        */
-        if (Vbn < Run->RunEndVbn.QuadPart)
+    if (Insert)
+    {
+        FsRtlpMcbReserve(Mcb, Mcb->PairCount + Insert);
+        RtlMoveMemory(&Mcb->Mapping[Index + Insert],
+                      &Mcb->Mapping[Index],
+                      (Mcb->PairCount - Index) * sizeof(BASE_MCB_MAPPING));
+        Mcb->PairCount += Insert;
+
+        if (Insert == 2)
         {
-            /* FIXME: shift 'run->Lbn_start' ? */
-            Run->RunStartVbn.QuadPart = Vbn;
-
-            InsertLowerRun = NULL;
+            Mcb->Mapping[Index].NextVbn = Vbn;
+            Mcb->Mapping[Index + 2].Lbn += Vbn - RunVbn;
+            Index++;
         }
 
-        /* Shift the current 'run'.
-        * Ordering is not changed in Generic Tree so I hope I do not need to reinsert it.
-        */
-        Run->RunStartVbn.QuadPart += Amount;
-        ASSERT(Run->RunEndVbn.QuadPart + Amount > Run->RunEndVbn.QuadPart); /* overflow? */
-        Run->RunEndVbn.QuadPart += Amount;
-        /* FIXME: shift 'run->Lbn_start' ? */
-
-        /* continue the traversal */
+        Mcb->Mapping[Index].NextVbn = Vbn;
+        Mcb->Mapping[Index].Lbn = MCB_UNUSED_LBN;
     }
 
-    if (InsertLowerRun)
-    {
-        ExistingRun = RtlInsertElementGenericTable(&Mcb->Mapping->Table, InsertLowerRun, sizeof(*InsertLowerRun), &NewElement);
-        ++Mcb->PairCount;
-    }
-
-    ASSERT(ExistingRun == NULL);
-
-    DPRINT("FsRtlSplitBaseMcb(%p, %I64d, %I64d) = %d\n", OpaqueMcb, Vbn, Amount, TRUE);
+    for (i = Index; i < Mcb->PairCount; i++)
+        Mcb->Mapping[i].NextVbn += Amount;
 
     return TRUE;
 }
@@ -1084,10 +856,17 @@ FsRtlSplitLargeMcb(IN PLARGE_MCB Mcb,
     DPRINT("FsRtlSplitLargeMcb(%p, %I64d, %I64d)\n", Mcb, Vbn, Amount);
 
     KeAcquireGuardedMutex(Mcb->GuardedMutex);
-    Result = FsRtlSplitBaseMcb(&(Mcb->BaseMcb),
-                               Vbn,
-                               Amount);
-    KeReleaseGuardedMutex(Mcb->GuardedMutex);
+    _SEH2_TRY
+    {
+        Result = FsRtlSplitBaseMcb(&(Mcb->BaseMcb),
+                                   Vbn,
+                                   Amount);
+    }
+    _SEH2_FINALLY
+    {
+        KeReleaseGuardedMutex(Mcb->GuardedMutex);
+    }
+    _SEH2_END;
 
     DPRINT("FsRtlSplitLargeMcb(%p, %I64d, %I64d) = %d\n", Mcb, Vbn, Amount, Result);
 
@@ -1095,7 +874,7 @@ FsRtlSplitLargeMcb(IN PLARGE_MCB Mcb,
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 VOID
 NTAPI
@@ -1104,7 +883,7 @@ FsRtlTruncateBaseMcb(IN PBASE_MCB OpaqueMcb,
 {
     DPRINT("FsRtlTruncateBaseMcb(%p, %I64d)\n", OpaqueMcb, Vbn);
 
-    FsRtlRemoveBaseMcbEntry(OpaqueMcb, Vbn, MAXLONG - Vbn + 1);
+    FsRtlRemoveBaseMcbEntry(OpaqueMcb, Vbn, MAXLONGLONG - Vbn);
 }
 
 /*
@@ -1118,8 +897,15 @@ FsRtlTruncateLargeMcb(IN PLARGE_MCB Mcb,
     DPRINT("FsRtlTruncateLargeMcb(%p, %I64d)\n", Mcb, Vbn);
 
     KeAcquireGuardedMutex(Mcb->GuardedMutex);
-    FsRtlTruncateBaseMcb(&(Mcb->BaseMcb), Vbn);
-    KeReleaseGuardedMutex(Mcb->GuardedMutex);
+    _SEH2_TRY
+    {
+        FsRtlTruncateBaseMcb(&(Mcb->BaseMcb), Vbn);
+    }
+    _SEH2_FINALLY
+    {
+        KeReleaseGuardedMutex(Mcb->GuardedMutex);
+    }
+    _SEH2_END;
 }
 
 /*
@@ -1131,17 +917,7 @@ FsRtlUninitializeBaseMcb(IN PBASE_MCB Mcb)
 {
     DPRINT("FsRtlUninitializeBaseMcb(%p)\n", Mcb);
 
-    FsRtlResetBaseMcb(Mcb);
-
-    if ((Mcb->PoolType == PagedPool)/* && (Mcb->MaximumPairCount == MAXIMUM_PAIR_COUNT)*/)
-    {
-        ExFreeToPagedLookasideList(&FsRtlFirstMappingLookasideList,
-                                   Mcb->Mapping);
-    }
-    else
-    {
-        ExFreePoolWithTag(Mcb->Mapping, 'CBSF');
-    }
+    FsRtlpMcbFreeMapping((PBASE_MCB_INTERNAL)Mcb);
 }
 
 /*

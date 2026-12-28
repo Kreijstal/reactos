@@ -2474,6 +2474,206 @@ end_test:
     FsRtlUninitializeLargeMcb(&Mcb);
 }
 
+typedef struct _MCB_TEST_RUN
+{
+    LONGLONG Vbn;
+    LONGLONG Lbn;
+    LONGLONG SectorCount;
+} MCB_TEST_RUN;
+
+static VOID CheckRuns_(PLARGE_MCB Mcb, const MCB_TEST_RUN *Runs, ULONG Count, INT Line)
+{
+    LONGLONG Vbn, Lbn, SectorCount;
+    ULONG i, Number;
+
+    Number = FsRtlNumberOfRunsInLargeMcb(Mcb);
+    ok(Number == Count, "Line %d: %lu runs, expected %lu\n", Line, Number, Count);
+    for (i = 0; i < Count; i++)
+    {
+        Vbn = Lbn = SectorCount = -2;
+        ok(FsRtlGetNextLargeMcbEntry(Mcb, i, &Vbn, &Lbn, &SectorCount), "Line %d: no run %lu\n", Line, i);
+        ok(Vbn == Runs[i].Vbn && Lbn == Runs[i].Lbn && SectorCount == Runs[i].SectorCount,
+           "Line %d, run %lu: [%I64d,%I64d,%I64d], expected [%I64d,%I64d,%I64d]\n", Line, i,
+           Vbn, Lbn, SectorCount, Runs[i].Vbn, Runs[i].Lbn, Runs[i].SectorCount);
+    }
+    ok(!FsRtlGetNextLargeMcbEntry(Mcb, Count, &Vbn, &Lbn, &SectorCount), "Line %d: too many runs\n", Line);
+}
+#define CheckRuns(Mcb, ...)                                                     \
+    do                                                                          \
+    {                                                                           \
+        static const MCB_TEST_RUN Expected_[] = { __VA_ARGS__ };                \
+        CheckRuns_(Mcb, Expected_, RTL_NUMBER_OF(Expected_), __LINE__);         \
+    } while (0)
+#define RUN(Vbn, Lbn, Count) { Vbn, Lbn, Count }
+
+static VOID FsRtlLargeMcbTestsOrder(VOID)
+{
+    LARGE_MCB Mcb;
+    LONGLONG Lbn, SectorCount;
+
+    FsRtlInitializeLargeMcb(&Mcb, PagedPool);
+
+    /* Neighbours in the file that are not neighbours on the disk stay apart */
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 10, 100, 10), "Add");
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 0, 5, 10), "Add");
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, 100, 10));
+    ok_bool_true(FsRtlLookupLargeMcbEntry(&Mcb, 12, &Lbn, &SectorCount, NULL, NULL, NULL), "Lookup");
+    ok(Lbn == 102, "Lbn = %I64d\n", Lbn);
+    ok(SectorCount == 8, "SectorCount = %I64d\n", SectorCount);
+
+    /* Fill a hole, as for a sparse file */
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 30, 200, 10), "Add");
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 24, 50, 6), "Add");
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, 100, 10), RUN(20, -1, 4), RUN(24, 50, 6), RUN(30, 200, 10));
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 20, 110, 4), "Add");
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, 100, 14), RUN(24, 50, 6), RUN(30, 200, 10));
+
+    /* Move a part, as a defragmenter does */
+    FsRtlRemoveLargeMcbEntry(&Mcb, 14, 4);
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, 100, 4), RUN(14, -1, 4), RUN(18, 108, 6), RUN(24, 50, 6), RUN(30, 200, 10));
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 14, 60, 4), "Add");
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, 100, 4), RUN(14, 60, 4), RUN(18, 108, 6), RUN(24, 50, 6), RUN(30, 200, 10));
+    FsRtlRemoveLargeMcbEntry(&Mcb, 14, 4);
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 14, 104, 4), "Add");
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, 100, 14), RUN(24, 50, 6), RUN(30, 200, 10));
+
+    /* No hole is left at the end */
+    FsRtlRemoveLargeMcbEntry(&Mcb, 24, 6);
+    FsRtlRemoveLargeMcbEntry(&Mcb, 30, 100);
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, 100, 14));
+
+    /* Split inside a run, between two runs, in a hole and behind the end */
+    ok_bool_true(FsRtlSplitLargeMcb(&Mcb, 14, 3), "Split");
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, 100, 4), RUN(14, -1, 3), RUN(17, 104, 10));
+    ok_bool_true(FsRtlSplitLargeMcb(&Mcb, 10, 2), "Split");
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, -1, 2), RUN(12, 100, 4), RUN(16, -1, 3), RUN(19, 104, 10));
+    ok_bool_true(FsRtlSplitLargeMcb(&Mcb, 17, 2), "Split");
+    ok_bool_true(FsRtlSplitLargeMcb(&Mcb, 100, 2), "Split");
+    CheckRuns(&Mcb, RUN(0, 5, 10), RUN(10, -1, 2), RUN(12, 100, 4), RUN(16, -1, 5), RUN(21, 104, 10));
+    ok_bool_true(FsRtlSplitLargeMcb(&Mcb, 0, 1), "Split");
+    CheckRuns(&Mcb, RUN(0, -1, 1), RUN(1, 5, 10), RUN(11, -1, 2), RUN(13, 100, 4), RUN(17, -1, 5), RUN(22, 104, 10));
+
+    /* Block numbers above 32 bits */
+    FsRtlResetLargeMcb(&Mcb, FALSE);
+    ok_eq_ulong(FsRtlNumberOfRunsInLargeMcb(&Mcb), 0UL);
+    ok_bool_true(FsRtlAddLargeMcbEntry(&Mcb, 0x100000000LL, 0x300000000LL, 0x100000010LL), "Add");
+    CheckRuns(&Mcb, RUN(0, -1, 0x100000000LL), RUN(0x100000000LL, 0x300000000LL, 0x100000010LL));
+    FsRtlTruncateLargeMcb(&Mcb, 0x180000000LL);
+    CheckRuns(&Mcb, RUN(0, -1, 0x100000000LL), RUN(0x100000000LL, 0x300000000LL, 0x80000000LL));
+    FsRtlTruncateLargeMcb(&Mcb, 0);
+    ok_eq_ulong(FsRtlNumberOfRunsInLargeMcb(&Mcb), 0UL);
+
+    FsRtlUninitializeLargeMcb(&Mcb);
+}
+
+#define MODEL_SIZE 128
+
+/* Compares the runs with a plain array of blocks after many random changes */
+static VOID FsRtlLargeMcbTestsRandom(VOID)
+{
+    static LONG Model[MODEL_SIZE];
+    LARGE_MCB Mcb;
+    LONGLONG Lbn, SectorCount, StartingLbn, StartingCount;
+    ULONG Seed = 0x1234, Step, Vbn, Count, i, Index, Runs, End, First, Errors = 0;
+    BOOLEAN Result, Expected;
+    LONG NewLbn;
+
+    FsRtlInitializeLargeMcb(&Mcb, NonPagedPool);
+    for (i = 0; i < MODEL_SIZE; i++)
+        Model[i] = -1;
+
+    for (Step = 0; Step < 2000 && !Errors; Step++)
+    {
+        Vbn = RtlRandomEx(&Seed) % MODEL_SIZE;
+        Count = 1 + RtlRandomEx(&Seed) % 24;
+        if (Count > MODEL_SIZE - Vbn)
+            Count = MODEL_SIZE - Vbn;
+
+        if (RtlRandomEx(&Seed) % 3)
+        {
+            /* Few places on the disk, so that runs meet often */
+            NewLbn = 1000 * (RtlRandomEx(&Seed) % 3) + Vbn;
+            Expected = Model[Vbn] == -1 || Model[Vbn] == NewLbn;
+            Result = FsRtlAddLargeMcbEntry(&Mcb, Vbn, NewLbn, Count);
+            if (Result != Expected)
+                Errors++;
+            for (i = 0; Result && i < Count; i++)
+                Model[Vbn + i] = NewLbn + i;
+        }
+        else
+        {
+            FsRtlRemoveLargeMcbEntry(&Mcb, Vbn, Count);
+            for (i = 0; i < Count; i++)
+                Model[Vbn + i] = -1;
+        }
+
+        for (End = MODEL_SIZE; End && Model[End - 1] == -1; End--);
+        Runs = 0;
+        First = 0;
+        for (i = 0; i < End; i++)
+        {
+            if (i == 0 || (Model[i] == -1 ? Model[i - 1] != -1 : Model[i - 1] == -1 || Model[i] != Model[i - 1] + 1))
+            {
+                First = i;
+                Runs++;
+            }
+            if (!FsRtlLookupLargeMcbEntry(&Mcb, i, &Lbn, &SectorCount, &StartingLbn, &StartingCount, &Index) ||
+                Lbn != Model[i] || StartingLbn != Model[First] || Index != Runs - 1 ||
+                StartingCount - SectorCount != i - First)
+            {
+                Errors++;
+            }
+        }
+        if (FsRtlLookupLargeMcbEntry(&Mcb, End, &Lbn, NULL, NULL, NULL, NULL) ||
+            FsRtlNumberOfRunsInLargeMcb(&Mcb) != Runs)
+        {
+            Errors++;
+        }
+    }
+    ok(!Errors, "%lu errors in step %lu\n", Errors, Step);
+
+    FsRtlUninitializeLargeMcb(&Mcb);
+}
+
+/* A file in many pieces must not take longer and longer */
+static VOID FsRtlLargeMcbTestsManyRuns(VOID)
+{
+    const ULONG Count = 30000;
+    LARGE_MCB Mcb;
+    LARGE_INTEGER Start, End, Frequency;
+    LONGLONG Vbn, Lbn, SectorCount;
+    ULONG i, Index, Errors = 0;
+
+    FsRtlInitializeLargeMcb(&Mcb, PagedPool);
+    Start = KeQueryPerformanceCounter(&Frequency);
+    for (i = 0; i < Count; i++)
+    {
+        if (!FsRtlAddLargeMcbEntry(&Mcb, i * 2, 1000000 - i * 2, 1) ||
+            !FsRtlLookupLastLargeMcbEntryAndIndex(&Mcb, &Vbn, &Lbn, &Index) ||
+            Index != i * 2)
+        {
+            Errors++;
+        }
+        End = KeQueryPerformanceCounter(NULL);
+        if (End.QuadPart - Start.QuadPart > Frequency.QuadPart * 5)
+            break;
+    }
+    ok(i == Count, "Only %lu runs added in 5 seconds\n", i);
+
+    Start = KeQueryPerformanceCounter(&Frequency);
+    for (i = 0; FsRtlGetNextLargeMcbEntry(&Mcb, i, &Vbn, &Lbn, &SectorCount); i++)
+    {
+        if (Vbn != i || SectorCount != 1 || Lbn != ((i & 1) ? -1 : 1000000 - (LONGLONG)i))
+            Errors++;
+        End = KeQueryPerformanceCounter(NULL);
+        if (End.QuadPart - Start.QuadPart > Frequency.QuadPart * 5)
+            break;
+    }
+    ok(i == Count * 2 - 1, "Only %lu runs read in 5 seconds\n", i);
+    ok(!Errors, "%lu errors\n", Errors);
+    FsRtlUninitializeLargeMcb(&Mcb);
+}
+
 START_TEST(FsRtlMcb)
 {
     FsRtlMcbTest();
@@ -2482,4 +2682,7 @@ START_TEST(FsRtlMcb)
     FsRtlLargeMcbTestsFastFat();
     FsRtlLargeMcbTestsFastFat_2();
     FsRtlLargeMcbTestsFastFat_3();
+    FsRtlLargeMcbTestsOrder();
+    FsRtlLargeMcbTestsRandom();
+    FsRtlLargeMcbTestsManyRuns();
 }
