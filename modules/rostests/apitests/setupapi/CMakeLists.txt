@@ -12,6 +12,7 @@ list(APPEND SOURCE
     InterfacePresent.c
     ProfileItems.c
     RestartDisk.c
+    RestartSystemDevices.c
     SetupDiCreateDeviceInfo.c
     SetupDiDeviceProperty.c
     SetupDiInstallClassExA.c

@@ -13,6 +13,7 @@ extern void func_InfCacheRefresh(void);
 extern void func_InterfacePresent(void);
 extern void func_ProfileItems(void);
 extern void func_RestartDisk(void);
+extern void func_RestartSystemDevices(void);
 extern void func_SetupCopyOEMInf(void);
 extern void func_SetupDiCreateDeviceInfo(void);
 extern void func_SetupDiDeviceProperty(void);
@@ -41,6 +42,7 @@ const struct test winetest_testlist[] =
     { "InterfacePresent", func_InterfacePresent },
     { "ProfileItems", func_ProfileItems },
     { "RestartDisk", func_RestartDisk },
+    { "RestartSystemDevices", func_RestartSystemDevices },
     { "SetupCopyOEMInf", func_SetupCopyOEMInf },
     { "SetupDiCreateDeviceInfo", func_SetupDiCreateDeviceInfo },
     { "SetupDiDeviceProperty", func_SetupDiDeviceProperty },
