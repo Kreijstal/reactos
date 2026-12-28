@@ -291,9 +291,10 @@ USBPORT_InsertIrpInTable(IN PUSBPORT_IRP_TABLE IrpTable,
             }
         }
 
-        if (ix != 0x200)
+        if (IrpTable->LinkNextTable != NULL)
         {
-            KeBugCheckEx(BUGCODE_USB_DRIVER, 1, 0, 0, 0);
+            IrpTable = IrpTable->LinkNextTable;
+            continue;
         }
 
         IrpTable->LinkNextTable = ExAllocatePoolWithTag(NonPagedPool,
@@ -456,7 +457,7 @@ USBPORT_FindIrpInTable(IN PUSBPORT_IRP_TABLE IrpTable,
 
         IrpTable = IrpTable->LinkNextTable;
     }
-    while (IrpTable->LinkNextTable);
+    while (IrpTable);
 
     DPRINT_CORE("USBPORT_FindIrpInTable: Not found!!!\n");
     return NULL;
@@ -482,6 +483,7 @@ USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
     PURB Urb;
     PUSBPORT_TRANSFER Transfer;
     PUSBPORT_ENDPOINT Endpoint;
+    PUSBPORT_RHDEVICE_EXTENSION PdoExtension;
     PDEVICE_OBJECT FdoDevice;
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     KIRQL OldIrql;
@@ -491,12 +493,9 @@ USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
                 DeviceObject,
                 Irp);
 
-    Urb = URB_FROM_IRP(Irp);
-    Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
-    Endpoint = Transfer->Endpoint;
-
-    FdoDevice = Endpoint->FdoDevice;
-    FdoExtension = DeviceObject->DeviceExtension;
+    PdoExtension = DeviceObject->DeviceExtension;
+    FdoDevice = PdoExtension->FdoDevice;
+    FdoExtension = FdoDevice->DeviceExtension;
 
     IoReleaseCancelSpinLock(Irp->CancelIrql);
 
@@ -510,6 +509,11 @@ USBPORT_CancelPendingTransferIrp(IN PDEVICE_OBJECT DeviceObject,
                           OldIrql);
         return;
     }
+
+    /* The transfer is ours only now that nobody else can complete it */
+    Urb = URB_FROM_IRP(irp);
+    Transfer = Urb->UrbControlTransfer.hca.Reserved8[0];
+    Endpoint = Transfer->Endpoint;
 
     KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
 
