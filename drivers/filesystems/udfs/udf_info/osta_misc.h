@@ -121,6 +121,9 @@ typedef struct _METADATA_PARTITION_MAP
 
 #define UDF_METADATA_DUPLICATED 0x01U
 
+#define UDF_FILE_TYPE_METADATA          0xfaU
+#define UDF_FILE_TYPE_METADATA_MIRROR   0xfbU
+
 /* DVD Copyright Management Info, see UDF 1.02 3.3.4.5.1.2 */
 /* when ImpUseExtendedAttr.impIdent= "*UDF DVD CGMS Info" */
 struct DVDCopyrightImpUse {

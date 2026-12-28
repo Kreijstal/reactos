@@ -56,6 +56,14 @@ typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
 #define VAT_FREE        0xFFFFFFFF
 #define MOVED_LBN       (FRAG_LBN + FRAG_COUNT)
 
+/* The metadata partition has two pieces, one file crosses the border */
+#define META_LENGTH     16
+#define META_BORDER     (TWO_DATA1_LBN + 1)
+#define META1_LBN       (FRAG_LBN + FRAG_COUNT)
+#define META2_LBN       (META1_LBN + META_BORDER + 1)
+#define META_FILE_LBN   (META2_LBN + META_LENGTH - META_BORDER + 1)
+#define META_MIRROR_LBN (META_FILE_LBN + 1)
+
 #define LABEL_LENGTH    60
 
 /* Closing files at the same time */
@@ -614,6 +622,74 @@ BuildVatVolume(VOID)
     SealFile(VAT_LBN);
 }
 
+/*
+ * The same volume as UDF 2.50 has it. The file entries and directories are in
+ * a metadata partition, which is the contents of a file.
+ */
+static
+VOID
+BuildMetadataVolume(VOID)
+{
+    PUCHAR Desc;
+    ULONG i;
+
+    FilePartition = 1;
+    BuildVolume();
+    FilePartition = 0;
+
+    Desc = Block(LVD_BLOCK);
+    Put16(Desc, 240, 0x0250);
+    Put16(Desc, 256, 1);                /* File set */
+    Put32(Desc, 264, 6 + 64);
+    Put32(Desc, 268, 2);
+    Desc[446] = 2;                      /* Second partition map */
+    Desc[447] = 64;
+    RtlCopyMemory(Desc + 451, "*UDF Metadata Partition", 23);
+    Put16(Desc, 474, 0x0250);
+    Put16(Desc, 482, 1);
+    Put32(Desc, 486, META_FILE_LBN);
+    Put32(Desc, 490, META_MIRROR_LBN);
+    Put32(Desc, 494, 0xFFFFFFFF);       /* No bitmap */
+    Put32(Desc, 498, 32);
+    Put16(Desc, 502, 1);
+    SetTag(Desc, TAG_LVD, LVD_BLOCK, 510);
+
+    Desc = Block(PD_BLOCK);
+    Put32(Desc, 64, 0);
+    Put32(Desc, 68, 0);
+    SetTag(Desc, TAG_PD, PD_BLOCK, 512);
+
+    Desc = PartBlock(FSD_LBN);
+    Put16(Desc, 408, 1);                /* Root directory */
+    SetTag(Desc, TAG_FSD, FSD_LBN, 512);
+
+    /* One extent in the partition, two on the disc */
+    Desc = PutFile(TWO_LBN, FALSE, AD_SHORT, BLOCK_SIZE + 100, 8);
+    Put32(Desc, 0, BLOCK_SIZE + 100);
+    Put32(Desc, 4, TWO_DATA1_LBN);
+    SealFile(TWO_LBN);
+    RtlFillMemory(PartBlock(TWO_DATA1_LBN + 1), BLOCK_SIZE, 0x22);
+
+    for (i = 0; i < META_LENGTH; i++)
+    {
+        RtlCopyMemory(PartBlock(i < META_BORDER ? META1_LBN + i : META2_LBN + i - META_BORDER),
+                      PartBlock(i),
+                      BLOCK_SIZE);
+        RtlFillMemory(PartBlock(i), BLOCK_SIZE, 0xCC);
+    }
+
+    for (i = 0; i < 2; i++)
+    {
+        Desc = PutFile(META_FILE_LBN + i, FALSE, AD_SHORT, META_LENGTH * BLOCK_SIZE, 16);
+        Desc[27 - 176] = (UCHAR)(250 + i);
+        Put32(Desc, 0, META_BORDER * BLOCK_SIZE);
+        Put32(Desc, 4, META1_LBN);
+        Put32(Desc, 8, (META_LENGTH - META_BORDER) * BLOCK_SIZE);
+        Put32(Desc, 12, META2_LBN);
+        SealFile(META_FILE_LBN + i);
+    }
+}
+
 static
 NTSTATUS
 OpenFile(
@@ -887,6 +963,30 @@ TestVat(VOID)
     TestRefused("VAT entry behind the end");
 }
 
+static
+VOID
+TestMetadata(VOID)
+{
+    BuildMetadataVolume();
+    CheckVolume("Metadata partition");
+
+    /* There is a second copy of the file entry */
+    BuildMetadataVolume();
+    PartBlock(META_FILE_LBN)[100] ^= 1;
+    CheckVolume("Damaged metadata file");
+
+    PartBlock(META_MIRROR_LBN)[100] ^= 1;
+    TestRefused("Two damaged metadata files");
+
+    /* The partition ends in front of the root directory */
+    BuildMetadataVolume();
+    Put32(PartBlock(META_FILE_LBN), 56, BLOCK_SIZE);
+    Put32(PartBlock(META_FILE_LBN), 172, 8);
+    Put32(PartBlock(META_FILE_LBN), 176, BLOCK_SIZE);
+    SealFile(META_FILE_LBN);
+    TestRefused("Short metadata file");
+}
+
 /* The label can have 126 characters, the VPB has space for 32 */
 static
 VOID
@@ -992,6 +1092,48 @@ CloseThread(
     }
 }
 
+static
+VOID
+NTAPI
+CloseOtherThread(
+    _In_ PVOID Context)
+{
+    PLONG Failures = Context;
+    HANDLE FileHandle;
+    NTSTATUS Status;
+    ULONG i;
+
+    for (i = 0; i < CLOSE_LOOPS; i++)
+    {
+        Status = OpenFile(&FileHandle, L"\\Device\\KmtestUdfDisc\\TWO.BIN", GENERIC_READ, FILE_OPEN);
+        if (NT_SUCCESS(Status))
+            ZwClose(FileHandle);
+        else
+            InterlockedIncrement(Failures);
+    }
+}
+
+/*
+ * Files of different directories are closed at once. The threads wait for locks
+ * of the volume then, which must be valid until the volume is gone.
+ */
+static
+VOID
+TestCloseTwoDirectories(VOID)
+{
+    PKTHREAD Threads[CLOSE_THREADS];
+    LONG Failures = 0;
+    ULONG i;
+
+    BuildVolume();
+    for (i = 0; i < CLOSE_THREADS; i++)
+        Threads[i] = KmtStartThread((i & 1) ? CloseOtherThread : CloseThread, &Failures);
+    for (i = 0; i < CLOSE_THREADS; i++)
+        KmtFinishThread(Threads[i], NULL);
+    ok(Failures == 0, "%ld files could not be opened\n", Failures);
+    DismountVolume();
+}
+
 /* The last file of a directory and the directory itself are closed at once */
 static
 VOID
@@ -1043,10 +1185,12 @@ START_TEST(UdfVolume)
 
     TestGoodVolume();
     TestCloseRace();
+    TestCloseTwoDirectories();
     TestLongLabel();
     TestSpaceDescriptor();
     TestSystemStreams();
     TestVat();
+    TestMetadata();
 
     /* An entry that leads back to the root directory */
     BuildVolume();

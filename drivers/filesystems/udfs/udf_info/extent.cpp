@@ -304,6 +304,8 @@ UDFAllocDescToMapping(
 {
     uint32 i, n, lim, len, extLength, type, Size;
     uint32 FragCount = 0;
+    uint32 FragSize;        // number of extents Frag has space for
+    uint32 MappedCount = 0; // blocks in virtual & metadata partitions
     PEXTENT_MAP Extent = NULL, Frag, AllocMap, NewMap;
     EXTENT_AD AllocExt;
     PALLOC_EXT_DESC NextAllocDesc = NULL;   // block with current descriptors
@@ -333,7 +335,8 @@ UDFAllocDescToMapping(
         lim = AllocDescLength / Size;
         ExtPrint(("UDFAllocDescToMapping: mode %x, len=%x\n", AllocMode, AllocDescLength));
 
-        Frag = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, (lim+1) * sizeof(EXTENT_MAP), MEM_EXTMAP_TAG);
+        FragSize = lim+1;
+        Frag = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, FragSize * sizeof(EXTENT_MAP), MEM_EXTMAP_TAG);
         if(!Frag) goto err_exit;
 
         for(i=0, n=0; i<lim; i++) {
@@ -423,25 +426,45 @@ UDFAllocDescToMapping(
             }
             // Note: for compatibility Adaptec DirectCD we check 'len' before.
             //       That strange implementation records bogus extLocation in terminal entries
+            if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED &&
+               UDFIsMappedPartition(Vcb, locAddr.partitionReferenceNum)) {
+                // the blocks may be anywhere, make an extent of each
+                // contiguous part
+                uint32 j, Lba, First = n;
+                for(j = len >> Vcb->LBlockSizeBits; j; j--, locAddr.logicalBlockNum++) {
+                    Lba = UDFPartLbaToPhys(Vcb, &locAddr);
+                    if(!Lba || Lba == LBA_OUT_OF_EXTENT ||
+                       ++MappedCount > Vcb->LastPossibleLBA) {
+                        UDFPrint(("bad address (3)\n"));
+                        goto err_exit;
+                    }
+                    if(n > First &&
+                       Lba == Frag[n-1].extLocation +
+                              ((Frag[n-1].extLength & UDF_EXTENT_LENGTH_MASK) >> Vcb->BlockSizeBits)) {
+                        Frag[n-1].extLength += Vcb->LBlockSize;
+                        continue;
+                    }
+                    // keep space for the other descriptors & the terminator
+                    if(n + (lim-i) >= FragSize) {
+                        NewMap = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, FragSize*2 * sizeof(EXTENT_MAP), MEM_EXTMAP_TAG);
+                        if(!NewMap) goto err_exit;
+                        RtlCopyMemory(NewMap, Frag, n * sizeof(EXTENT_MAP));
+                        MyFreePool__(Frag);
+                        Frag = NewMap;
+                        FragSize *= 2;
+                    }
+                    Frag[n].extLocation = Lba;
+                    Frag[n].extLength = Vcb->LBlockSize | (type << 30);
+                    n++;
+                }
+                continue;
+            }
             if(type != EXTENT_NOT_RECORDED_NOT_ALLOCATED) {
                 Frag[n].extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
                 if(!Frag[n].extLocation || Frag[n].extLocation == LBA_OUT_OF_EXTENT ||
                    (len >> Vcb->BlockSizeBits) - 1 > Vcb->LastPossibleLBA - Frag[n].extLocation) {
                     UDFPrint(("bad address (2)\n"));
                     goto err_exit;
-                }
-                // blocks of the virtual partition may be anywhere,
-                // we need contiguous ones
-                if(UDFIsVirtualPartition(Vcb, locAddr.partitionReferenceNum)) {
-                    lb_addr NextAddr = locAddr;
-                    uint32 j;
-                    for(j=1; j < (len >> Vcb->BlockSizeBits); j++) {
-                        NextAddr.logicalBlockNum++;
-                        if(UDFPartLbaToPhys(Vcb, &NextAddr) != Frag[n].extLocation + j) {
-                            UDFPrint(("virtual extent is not contiguous\n"));
-                            goto err_exit;
-                        }
-                    }
                 }
             } else {
                 Frag[n].extLocation = 0;

@@ -91,6 +91,9 @@ typedef struct _UDFPartMap
     uint16  PartitionType;
     uint16  PartitionNum;
     uint16  VolumeSeqNum;
+    // for metadata partitions
+    uint32  MetadataFELoc[2];       // main & mirror file, in the physical partition
+    struct _EXTENT_AD* MetadataMap; // blocks of the metadata file
 } UDFPartMap, *PUDFPartMap;
 
 

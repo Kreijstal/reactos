@@ -1503,9 +1503,11 @@ UDFLoadLogicalVol(
             else if(!strncmp((int8*)&(upm2->partIdent.ident), UDF_ID_METADATA, strlen(UDF_ID_METADATA)))
             {
                 UDFPrint(("Found metadata partition\n"));
-//                PMETADATA_PARTITION_MAP mpm = (PMETADATA_PARTITION_MAP)(((uint8*)(lvd+1))+offset);
+                PMETADATA_PARTITION_MAP mpm = (PMETADATA_PARTITION_MAP)(((uint8*)(lvd+1))+offset);
                 Vcb->Partitions[i].PartitionType = UDF_METADATA_MAP25;
-                //status = UDFLoadSparingTable(Vcb, spm);
+                Vcb->Partitions[i].MetadataFELoc[0] = mpm->metadataFELocation;
+                Vcb->Partitions[i].MetadataFELoc[1] = mpm->metadataMirrorFELocation;
+                status = STATUS_SUCCESS;
             }
             else
             {
@@ -2020,6 +2022,77 @@ free_fsbm:
 } // end UDFVerifyFreeSpaceBitmap()
 
 /*
+    This routine finds out where the blocks of a metadata partition are
+ */
+static
+OSSTATUS
+UDFLoadMetadataMap(
+    IN PVCB Vcb,
+    IN uint32 PartNdx
+    )
+{
+    PUDFPartMap Part = &(Vcb->Partitions[PartNdx]);
+    PUDF_FILE_INFO FileInfo;
+    PEXTENT_MAP Mapping;
+    OSSTATUS status;
+    lb_addr Loc;
+    uint32 i, Len;
+    uint8 FileType;
+
+    if(Part->MetadataMap)
+        return STATUS_SUCCESS;
+
+    // find the physical partition
+    for(i=0; i<Vcb->PartitionMaps; i++) {
+        if(Vcb->Partitions[i].PartitionNum == Part->PartitionNum &&
+           !UDFIsMappedPartition(Vcb, i))
+            break;
+    }
+    if(i >= Vcb->PartitionMaps)
+        return STATUS_DISK_CORRUPT_ERROR;
+    Loc.partitionReferenceNum = (uint16)i;
+
+    FileInfo = (PUDF_FILE_INFO)MyAllocatePoolTag__(UDF_FILE_INFO_MT, sizeof(UDF_FILE_INFO), MEM_VATFINF_TAG);
+    if(!FileInfo)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    // use the mirror if the main file is damaged
+    status = STATUS_DISK_CORRUPT_ERROR;
+    for(i=0; i<2 && !Part->MetadataMap; i++) {
+        Loc.logicalBlockNum = Part->MetadataFELoc[i];
+        status = UDFOpenRootFile__(Vcb, &Loc, FileInfo);
+        if(!OS_SUCCESS(status)) {
+            UDFPrint(("Can't open metadata file %x\n", i));
+            UDFCleanUpFile__(Vcb, FileInfo);
+            continue;
+        }
+        FileType = ((icbtag*)(FileInfo->Dloc->FileEntry+1))->fileType;
+        Mapping = FileInfo->Dloc->DataLoc.Mapping;
+        if((FileType != UDF_FILE_TYPE_METADATA && FileType != UDF_FILE_TYPE_METADATA_MIRROR) ||
+           FileInfo->Dloc->DataLoc.Offset ||
+           !Mapping || !Mapping[0].extLength) {
+            UDFPrint(("Bad metadata file %x\n", i));
+            status = STATUS_DISK_CORRUPT_ERROR;
+        } else {
+            for(Len=0; Mapping[Len].extLength & UDF_EXTENT_LENGTH_MASK; Len++);
+            Part->MetadataMap = (PEXTENT_MAP)MyAllocatePoolTag__(NonPagedPool, (Len+1) * sizeof(EXTENT_MAP), MEM_EXTMAP_TAG);
+            if(Part->MetadataMap)
+                RtlCopyMemory(Part->MetadataMap, Mapping, (Len+1) * sizeof(EXTENT_MAP));
+            else
+                status = STATUS_INSUFFICIENT_RESOURCES;
+        }
+        UDFCloseFile__(Vcb, FileInfo);
+        UDFCleanUpFile__(Vcb, FileInfo);
+    }
+    MyFreePool__(FileInfo);
+
+    // the code that allocates blocks doesn't know this kind of partition
+    if(OS_SUCCESS(status))
+        Vcb->VCBFlags |= UDF_VCB_FLAGS_VOLUME_READ_ONLY;
+    return status;
+} // end UDFLoadMetadataMap()
+
+/*
     process Partition descriptor
  */
 OSSTATUS
@@ -2115,6 +2188,15 @@ UDFLoadPartDesc(
                     Vcb->LastModifiedTrack = 0;
                 }
             }
+        }
+    }
+    // the metadata file is in the physical partition, which is known now
+    for (i=0; i<Vcb->PartitionMaps; i++) {
+        if(Vcb->Partitions[i].PartitionNum == p->partitionNumber &&
+           Vcb->Partitions[i].PartitionType == UDF_METADATA_MAP25) {
+            RC = UDFLoadMetadataMap(Vcb, i);
+            if(!OS_SUCCESS(RC))
+                return RC;
         }
     }
 #ifdef UDF_DBG

@@ -1448,7 +1448,7 @@ UDFCleanupVCB(
         Vcb->ShutdownRegistered = FALSE;
     }
 
-    MyFreeMemoryAndPointer(Vcb->Partitions);
+    UDFFreePartitions(Vcb);
     MyFreeMemoryAndPointer(Vcb->LVid);
     MyFreeMemoryAndPointer(Vcb->Vat);
     MyFreeMemoryAndPointer(Vcb->SparingTable);
