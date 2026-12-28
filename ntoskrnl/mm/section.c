@@ -6781,6 +6781,179 @@ Quit:
     return Status;
 }
 
+/*
+ * Take over into the segment what the process wrote to its pages through the
+ * view at ViewBase. Until then only the page tables know about it.
+ */
+static
+VOID
+MiCollectDirtyPagesOfView(
+    _In_ PEPROCESS Process,
+    _In_ PMM_SECTION_SEGMENT Segment,
+    _In_ ULONG_PTR ViewBase,
+    _In_ LONGLONG ViewOffset,
+    _In_ LONGLONG Start,
+    _In_ LONGLONG End)
+{
+    LARGE_INTEGER Offset;
+    BOOLEAN AnyDirty = FALSE;
+
+    MmLockSectionSegment(Segment);
+
+    Offset.QuadPart = Start;
+    while (Offset.QuadPart < End)
+    {
+        PCACHE_SECTION_PAGE_TABLE PageTable;
+        ULONG Index;
+
+        /* What is not in memory was not written to */
+        PageTable = MiSectionPageTableGetNext(&Segment->PageTable, &Offset);
+        if (PageTable == NULL || PageTable->FileOffset.QuadPart >= End)
+            break;
+        if (PageTable->FileOffset.QuadPart > Offset.QuadPart)
+            Offset.QuadPart = PageTable->FileOffset.QuadPart;
+
+        for (Index = (ULONG)((Offset.QuadPart - PageTable->FileOffset.QuadPart) / PAGE_SIZE);
+             Index < ENTRIES_PER_ELEMENT && Offset.QuadPart < End;
+             Index++, Offset.QuadPart += PAGE_SIZE)
+        {
+            ULONG_PTR Entry = PageTable->PageEntries[Index];
+            PVOID Address = (PVOID)(ViewBase + (ULONG_PTR)(Offset.QuadPart - ViewOffset));
+
+            if (Entry == 0 || IS_SWAP_FROM_SSE(Entry) || SHARE_COUNT_FROM_SSE(Entry) == 0)
+                continue;
+
+            if (MmTestAndCleanPage(Process, Address, PFN_FROM_SSE(Entry)))
+            {
+                MmSetPageEntrySectionSegment(Segment, &Offset, DIRTY_SSE(Entry));
+                AnyDirty = TRUE;
+            }
+        }
+    }
+
+    /* Before anyone can write the pages: a processor that still has the old
+     * translation would change them without a trace */
+    if (AnyDirty)
+        MiFlushProcessTb(Process);
+
+    MmUnlockSectionSegment(Segment);
+}
+
+/*
+ * Write what was changed through a view of a file to the file. The data is
+ * then where a write to the file would have put it; making it durable takes
+ * a flush of the file, as on Windows.
+ */
+NTSTATUS
+NTAPI
+MmFlushVirtualMemory(
+    _In_ PEPROCESS Process,
+    _Inout_ PVOID *BaseAddress,
+    _Inout_ PSIZE_T RegionSize,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock)
+{
+    ULONG_PTR Address = (ULONG_PTR)PAGE_ALIGN(*BaseAddress);
+    ULONG_PTR LastByte, ViewBase, ViewEnd;
+    PMM_SECTION_SEGMENT Segment;
+    PMEMORY_AREA MemoryArea;
+    LARGE_INTEGER Offset;
+    LONGLONG ViewOffset, End;
+    IO_STATUS_BLOCK Iosb;
+    KAPC_STATE ApcState;
+    BOOLEAN Attached = FALSE;
+    NTSTATUS Status;
+
+    PAGED_CODE();
+
+    IoStatusBlock->Status = STATUS_SUCCESS;
+    IoStatusBlock->Information = 0;
+
+    if (Process != PsGetCurrentProcess())
+    {
+        KeStackAttachProcess(&Process->Pcb, &ApcState);
+        Attached = TRUE;
+    }
+
+    MmLockAddressSpace(&Process->Vm);
+
+    Segment = NULL;
+    MemoryArea = Process->VmDeleted ? NULL : MmLocateMemoryAreaByAddress(&Process->Vm, (PVOID)Address);
+    if (Process->VmDeleted)
+    {
+        Status = STATUS_PROCESS_IS_TERMINATING;
+    }
+    else if (MemoryArea == NULL)
+    {
+        /* Memory that is none of ours is no view of a file */
+        Status = MiLocateAddress((PVOID)Address) ? STATUS_NOT_MAPPED_DATA : STATUS_NOT_MAPPED_VIEW;
+    }
+    else if (MemoryArea->Type != MEMORY_AREA_SECTION_VIEW ||
+             MemoryArea->VadNode.u.VadFlags.VadType == VadImageMap ||
+             !FlagOn(*MemoryArea->SectionData.Segment->Flags, MM_DATAFILE_SEGMENT))
+    {
+        /* Private memory, an image, or a section without a file */
+        Status = STATUS_NOT_MAPPED_DATA;
+    }
+    else
+    {
+        ViewBase = MA_GetStartingAddress(MemoryArea);
+        ViewEnd = MA_GetEndingAddress(MemoryArea);
+
+        /* No size means the rest of the view */
+        if (*RegionSize == 0)
+            LastByte = ViewEnd - 1;
+        else
+            LastByte = (ULONG_PTR)*BaseAddress + *RegionSize - 1;
+
+        if (LastByte < Address || LastByte >= ViewEnd)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+        }
+        else
+        {
+            Segment = MemoryArea->SectionData.Segment;
+            InterlockedIncrement64(Segment->ReferenceCount);
+
+            ViewOffset = MemoryArea->SectionData.ViewOffset;
+            Offset.QuadPart = ViewOffset + (Address - ViewBase);
+            End = ViewOffset + (PAGE_ROUND_DOWN(LastByte) - ViewBase) + PAGE_SIZE;
+
+            MiCollectDirtyPagesOfView(Process, Segment, ViewBase, ViewOffset, Offset.QuadPart, End);
+            Status = STATUS_SUCCESS;
+        }
+    }
+
+    MmUnlockAddressSpace(&Process->Vm);
+
+    if (Attached)
+        KeUnstackDetachProcess(&ApcState);
+
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    *BaseAddress = (PVOID)Address;
+    *RegionSize = (SIZE_T)(End - Offset.QuadPart);
+
+    Status = FsRtlAcquireFileForCcFlushEx(Segment->FileObject);
+    if (NT_SUCCESS(Status))
+    {
+        while (Offset.QuadPart < End && NT_SUCCESS(Status))
+        {
+            ULONG Chunk = (ULONG)min(End - Offset.QuadPart, (LONGLONG)PAGE_ROUND_DOWN(MAXULONG));
+
+            Status = MmFlushSegment(Segment->FileObject->SectionObjectPointer, &Offset, Chunk, &Iosb);
+            if (NT_SUCCESS(Status))
+                IoStatusBlock->Information += Iosb.Information;
+            Offset.QuadPart += Chunk;
+        }
+        FsRtlReleaseFileForCcFlush(Segment->FileObject);
+    }
+
+    IoStatusBlock->Status = Status;
+    MmDereferenceSegment(Segment);
+    return Status;
+}
+
 _Requires_exclusive_lock_held_(Segment->Lock)
 BOOLEAN
 NTAPI

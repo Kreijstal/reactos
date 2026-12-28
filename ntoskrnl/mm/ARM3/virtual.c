@@ -1459,25 +1459,6 @@ MmCopyVirtualMemory(IN PEPROCESS SourceProcess,
     return Status;
 }
 
-NTSTATUS
-NTAPI
-MmFlushVirtualMemory(IN PEPROCESS Process,
-                     IN OUT PVOID *BaseAddress,
-                     IN OUT PSIZE_T RegionSize,
-                     OUT PIO_STATUS_BLOCK IoStatusBlock)
-{
-    PAGED_CODE();
-
-    UNIMPLEMENTED;
-
-    // Report actual state.
-    IoStatusBlock->Status = STATUS_NOT_IMPLEMENTED;
-    IoStatusBlock->Information = 0;
-
-    // Pretend success.
-    return STATUS_SUCCESS; // STATUS_NOT_IMPLEMENTED
-}
-
 /**
  * @brief Returns the protection a valid PTE stands for.
  *
