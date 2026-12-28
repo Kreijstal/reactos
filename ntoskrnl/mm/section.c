@@ -1992,7 +1992,17 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("MmReadFromSwapPage failed, status = %x\n", Status);
-            KeBugCheck(MEMORY_MANAGEMENT);
+
+            /* The paging file has the only copy: leave things as they were */
+            MmLockAddressSpace(AddressSpace);
+            MmDeletePageFileMapping(Process, PAddress, &DummyEntry);
+            ASSERT(DummyEntry == MM_WAIT_ENTRY);
+            MmCreatePageFileMapping(Process, PAddress, SwapEntry);
+            MmReleasePageMemoryConsumer(MC_USER, Page);
+
+            if (Status == STATUS_NO_MEMORY || Status == STATUS_INSUFFICIENT_RESOURCES)
+                return STATUS_NO_MEMORY;
+            return STATUS_IN_PAGE_ERROR;
         }
 
         MmLockAddressSpace(AddressSpace);
@@ -2188,7 +2198,19 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         Status = MmReadFromSwapPage(SwapEntry, Page);
         if (!NT_SUCCESS(Status))
         {
-            KeBugCheck(MEMORY_MANAGEMENT);
+            DPRINT1("MmReadFromSwapPage failed, status = %x\n", Status);
+
+            /* As above, and others may be waiting for the page */
+            MmLockAddressSpace(AddressSpace);
+            MmLockSectionSegment(Segment);
+            ASSERT(MmGetPageEntrySectionSegment(Segment, &Offset) == MAKE_SWAP_SSE(MM_WAIT_ENTRY));
+            MmSetPageEntrySectionSegment(Segment, &Offset, MAKE_SWAP_SSE(SwapEntry));
+            MmUnlockSectionSegment(Segment);
+            MmReleasePageMemoryConsumer(MC_USER, Page);
+
+            if (Status == STATUS_NO_MEMORY || Status == STATUS_INSUFFICIENT_RESOURCES)
+                return STATUS_NO_MEMORY;
+            return STATUS_IN_PAGE_ERROR;
         }
 
         /*

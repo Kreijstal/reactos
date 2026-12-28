@@ -196,6 +196,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_mm/MmFaultPreempt.c
     ntos_mm/MmCommitCharge.c
     ntos_mm/MmMdl.c
+    ntos_mm/MmPageFileError.c
     ntos_mm/MmPageOutLocked.c
     ntos_mm/MmPagedPool.c
     ntos_mm/MmReservedMapping.c
