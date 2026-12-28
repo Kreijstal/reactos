@@ -107,6 +107,20 @@ EO_pl2p:
 } // end UDFPhysLbaToPart()
 
 /*
+    This routine tells if the partition is addressed through the VAT
+ */
+BOOLEAN
+UDFIsVirtualPartition(
+    IN PVCB Vcb,
+    IN uint32 PartNdx
+    )
+{
+    return PartNdx < Vcb->PartitionMaps &&
+           (Vcb->Partitions[PartNdx].PartitionType == UDF_VIRTUAL_MAP15 ||
+            Vcb->Partitions[PartNdx].PartitionType == UDF_VIRTUAL_MAP20);
+} // end UDFIsVirtualPartition()
+
+/*
     This routine returns physycal Lba for partition-relative addr
  */
 uint32
@@ -128,6 +142,19 @@ UDFPartLbaToPhys(
         } else {
             return LBA_OUT_OF_EXTENT;
         }
+    }
+    i = Addr->partitionReferenceNum;
+    if(UDFIsVirtualPartition(Vcb, i)) {
+        // addresses in the virtual partition are indexes in the VAT,
+        // which holds addresses in the physical partition
+        if(!Vcb->Vat ||
+           Addr->logicalBlockNum >= Vcb->VatCount ||
+           Vcb->Vat[Addr->logicalBlockNum] == UDF_VAT_FREE_ENTRY ||
+           Vcb->Vat[Addr->logicalBlockNum] > Vcb->LastPossibleLBA - Vcb->Partitions[i].PartitionRoot) {
+            AdPrint(("UDFPartLbaToPhys: lbn %x is not in VAT\n", Addr->logicalBlockNum));
+            return LBA_OUT_OF_EXTENT;
+        }
+        return Vcb->Partitions[i].PartitionRoot + Vcb->Vat[Addr->logicalBlockNum];
     }
     // walk through partition maps & transform relative address
     // to physical

@@ -430,6 +430,19 @@ UDFAllocDescToMapping(
                     UDFPrint(("bad address (2)\n"));
                     goto err_exit;
                 }
+                // blocks of the virtual partition may be anywhere,
+                // we need contiguous ones
+                if(UDFIsVirtualPartition(Vcb, locAddr.partitionReferenceNum)) {
+                    lb_addr NextAddr = locAddr;
+                    uint32 j;
+                    for(j=1; j < (len >> Vcb->BlockSizeBits); j++) {
+                        NextAddr.logicalBlockNum++;
+                        if(UDFPartLbaToPhys(Vcb, &NextAddr) != Frag[n].extLocation + j) {
+                            UDFPrint(("virtual extent is not contiguous\n"));
+                            goto err_exit;
+                        }
+                    }
+                }
             } else {
                 Frag[n].extLocation = 0;
             }

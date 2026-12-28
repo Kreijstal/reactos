@@ -857,6 +857,9 @@ OSSTATUS UDFReadTagged(IN PVCB Vcb,
                        IN uint32 Block,
                        IN uint32 Location,
                        OUT uint16 *Ident);
+// check if the partition is addressed through the VAT
+BOOLEAN UDFIsVirtualPartition(IN PVCB Vcb,
+                              IN uint32 PartNdx);
 // get physycal Lba for partition-relative addr
 uint32
 __fastcall UDFPartLbaToPhys(IN PVCB Vcb,
