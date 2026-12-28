@@ -3565,9 +3565,19 @@ Return Value:
                 //  Now make a new bitmap bufffer
                 //
 
+#ifdef __REACTOS__
+                //
+                //  The bitmap consists of whole ULONGs.
+                //
+
+                BytesInBitmapBuffer = ((NewNumberOfDirents + 31) / 32) * sizeof(ULONG);
+
+                BytesInOldBitmapBuffer = ((OldNumberOfDirents + 31) / 32) * sizeof(ULONG);
+#else
                 BytesInBitmapBuffer = NewNumberOfDirents / 8;
 
                 BytesInOldBitmapBuffer = OldNumberOfDirents / 8;
+#endif
 
                 if (DCB_UNION_SLACK_SPACE >= BytesInBitmapBuffer) {
 
@@ -3599,7 +3609,7 @@ Return Value:
                     }
                 }
 
-                NT_ASSERT( BytesInBitmapBuffer > BytesInOldBitmapBuffer );
+                NT_ASSERT( BytesInBitmapBuffer >= BytesInOldBitmapBuffer );
 
                 RtlZeroMemory( (PUCHAR)BitmapBuffer + BytesInOldBitmapBuffer,
                                BytesInBitmapBuffer - BytesInOldBitmapBuffer );

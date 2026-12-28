@@ -96,6 +96,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_fsrtl/FsRtlMcb.c
     ntos_fsrtl/FsRtlModWrite.c
     ntos_fsrtl/FsRtlTunnel.c
+    ntos_io/FatDamagedVolume.c
     ntos_io/IoCreateFile.c
     ntos_io/IoDeviceInterface.c
     ntos_io/IoDeviceProperty.c
