@@ -16,6 +16,13 @@
 
 ULONG CompBattDebug;
 
+/*
+ * A notification may still be on its way after it was unregistered. It can only
+ * use the extension it was registered with while that is the active one.
+ */
+KMUTEX CompBattPnpLock;
+PCOMPBATT_DEVICE_EXTENSION CompBattActiveExtension;
+
 /* FUNCTIONS ******************************************************************/
 
 NTSTATUS
@@ -145,6 +152,8 @@ CompBattMonitorIrpCompleteWorker(
 
     /* Has the I/O composite battery request succeeded? */
     Status = Irp->IoStatus.Status;
+    if (DeviceExtension->Removing)
+        Status = STATUS_DEVICE_REMOVED;
     if (!NT_SUCCESS(Status) && Status != STATUS_CANCELLED)
     {
         /*
@@ -156,8 +165,10 @@ CompBattMonitorIrpCompleteWorker(
             if (CompBattDebug & COMPBATT_DEBUG_WARN)
                 DbgPrint("CompBatt: Battery (0x%p) is being removed from composite battery\n", BatteryData);
 
-            IoFreeIrp(Irp);
+            /* The IRP can be cancelled as long as the battery is on the list */
             CompBattRemoveBattery(&BatteryData->BatteryName, DeviceExtension);
+            IoFreeIrp(Irp);
+            InterlockedDecrement(&DeviceExtension->MonitoredBatteries);
             return;
         }
 
@@ -1775,6 +1786,8 @@ DriverEntry(
     _In_ PDRIVER_OBJECT DriverObject,
     _In_ PUNICODE_STRING RegistryPath)
 {
+    KeInitializeMutex(&CompBattPnpLock, 0);
+
     /* Register add device routine */
     DriverObject->DriverExtension->AddDevice = CompBattAddDevice;
 

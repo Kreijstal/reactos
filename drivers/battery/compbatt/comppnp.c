@@ -169,17 +169,18 @@ CompBattAddNewBattery(
                     IoSetNextIrpStackLocation(Irp);
                     Irp->IoStatus.Status = STATUS_DEVICE_NOT_CONNECTED;
 
-                    /* Insert this battery in the list */
-                    ExAcquireFastMutex(&DeviceExtension->Lock);
-                    InsertTailList(&DeviceExtension->BatteryList,
-                                   &BatteryData->BatteryLink);
-                    ExReleaseFastMutex(&DeviceExtension->Lock);
-
                     /* Initialize the work item and delete lock */
                     IoInitializeRemoveLock(&BatteryData->RemoveLock, COMPBATT_TAG, 0, 0);
                     ExInitializeWorkItem(&BatteryData->WorkItem,
                                          (PVOID)CompBattMonitorIrpCompleteWorker,
                                          BatteryData);
+
+                    /* Insert this battery in the list */
+                    InterlockedIncrement(&DeviceExtension->MonitoredBatteries);
+                    ExAcquireFastMutex(&DeviceExtension->Lock);
+                    InsertTailList(&DeviceExtension->BatteryList,
+                                   &BatteryData->BatteryLink);
+                    ExReleaseFastMutex(&DeviceExtension->Lock);
 
                     /* Setup the IRP work entry */
                     CompBattMonitorIrpComplete(BatteryData->DeviceObject, Irp, NULL);
@@ -272,7 +273,7 @@ CompBattGetBatteries(
 
             /* Add this battery and move on */
             Status = CompBattAddNewBattery(&LinkString, DeviceExtension);
-            p += (LinkString.Length / sizeof(WCHAR)) + sizeof(UNICODE_NULL);
+            p += (LinkString.Length / sizeof(WCHAR)) + 1;
         }
 
         /* Parsing complete, clean up buffer */
@@ -304,7 +305,10 @@ CompBattPnpEventHandler(
         /* Add the new battery */
         if (CompBattDebug & COMPBATT_DEBUG_WARN)
             DbgPrint("CompBatt: Received notification of battery arrival\n");
-        CompBattAddNewBattery(Notification->SymbolicLinkName, DeviceExtension);
+        KeWaitForSingleObject(&CompBattPnpLock, Executive, KernelMode, FALSE, NULL);
+        if (DeviceExtension == CompBattActiveExtension)
+            CompBattAddNewBattery(Notification->SymbolicLinkName, DeviceExtension);
+        KeReleaseMutex(&CompBattPnpLock, FALSE);
     }
     else if (IsEqualGUIDAligned(&Notification->Event, &GUID_DEVICE_INTERFACE_REMOVAL))
     {
@@ -365,6 +369,7 @@ CompBattAddDevice(
         /* Fail */
         if (CompBattDebug & COMPBATT_DEBUG_ERR)
             DbgPrint("CompBattAddDevice: Could not attach to LowerDevice.\n");
+        IoDeleteSymbolicLink(&SymbolicLinkName);
         IoDeleteDevice(DeviceObject);
         return STATUS_UNSUCCESSFUL;
     }
@@ -399,12 +404,58 @@ CompBattAddDevice(
     if (!NT_SUCCESS(Status))
     {
         /* Undo everything */
+        IoDeleteSymbolicLink(&SymbolicLinkName);
         IoDetachDevice(DeviceExtension->AttachedDevice);
         IoDeleteDevice(DeviceObject);
     }
 
     /* Return status */
     return Status;
+}
+
+static
+VOID
+CompBattStopMonitoring(
+    _In_ PCOMPBATT_DEVICE_EXTENSION DeviceExtension)
+{
+    PCOMPBATT_BATTERY_DATA BatteryData;
+    PLIST_ENTRY NextEntry;
+    LARGE_INTEGER Interval;
+
+    /* No battery is added from here on */
+    KeWaitForSingleObject(&CompBattPnpLock, Executive, KernelMode, FALSE, NULL);
+    if (CompBattActiveExtension == DeviceExtension)
+        CompBattActiveExtension = NULL;
+    KeReleaseMutex(&CompBattPnpLock, FALSE);
+
+    if (DeviceExtension->NotificationEntry)
+    {
+        IoUnregisterPlugPlayNotification(DeviceExtension->NotificationEntry);
+        DeviceExtension->NotificationEntry = NULL;
+    }
+
+    /*
+     * Each battery has an IRP that waits for its next change, or a worker that is
+     * about to send it again. The worker lets go of the battery once the IRP is
+     * back. It may just be sending it now, so cancel until all have ended.
+     */
+    DeviceExtension->Removing = TRUE;
+    KeMemoryBarrier();
+    Interval.QuadPart = -10 * 10000;
+    while (InterlockedCompareExchange(&DeviceExtension->MonitoredBatteries, 0, 0) != 0)
+    {
+        ExAcquireFastMutex(&DeviceExtension->Lock);
+        for (NextEntry = DeviceExtension->BatteryList.Flink;
+             NextEntry != &DeviceExtension->BatteryList;
+             NextEntry = NextEntry->Flink)
+        {
+            BatteryData = CONTAINING_RECORD(NextEntry, COMPBATT_BATTERY_DATA, BatteryLink);
+            IoCancelIrp(BatteryData->Irp);
+        }
+        ExReleaseFastMutex(&DeviceExtension->Lock);
+
+        KeDelayExecutionThread(KernelMode, FALSE, &Interval);
+    }
 }
 
 NTSTATUS
@@ -416,6 +467,7 @@ CompBattPnpDispatch(
     PIO_STACK_LOCATION IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
     NTSTATUS Status;
     PCOMPBATT_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+    UNICODE_STRING SymbolicLinkName;
     if (CompBattDebug & COMPBATT_DEBUG_TRACE) DbgPrint("CompBatt: ENTERING PnpDispatch\n");
 
     /* Set default error */
@@ -427,6 +479,9 @@ CompBattPnpDispatch(
         case IRP_MN_START_DEVICE:
 
             /* Device is starting, register for new batteries and pick up current ones */
+            KeWaitForSingleObject(&CompBattPnpLock, Executive, KernelMode, FALSE, NULL);
+            CompBattActiveExtension = DeviceExtension;
+            KeReleaseMutex(&CompBattPnpLock, FALSE);
             Status = IoRegisterPlugPlayNotification(EventCategoryDeviceInterfaceChange,
                                                     0,
                                                     (PVOID)&GUID_DEVICE_BATTERY,
@@ -439,7 +494,9 @@ CompBattPnpDispatch(
                 /* Now go get the batteries */
                 if (CompBattDebug & COMPBATT_DEBUG_WARN)
                     DbgPrint("CompBatt: Successfully registered for PnP notification\n");
+                KeWaitForSingleObject(&CompBattPnpLock, Executive, KernelMode, FALSE, NULL);
                 Status = CompBattGetBatteries(DeviceExtension);
+                KeReleaseMutex(&CompBattPnpLock, FALSE);
             }
             else
             {
@@ -466,6 +523,22 @@ CompBattPnpDispatch(
             /* Explicitly say ok */
             Status = STATUS_SUCCESS;
             break;
+
+        case IRP_MN_REMOVE_DEVICE:
+
+            /* Let go of the batteries and of everyone who waits for the composite one */
+            CompBattStopMonitoring(DeviceExtension);
+            BatteryClassUnload(DeviceExtension->ClassData);
+            RtlInitUnicodeString(&SymbolicLinkName, L"\\DosDevices\\CompositeBattery");
+            IoDeleteSymbolicLink(&SymbolicLinkName);
+
+            /* The device can be started again only if this one is gone */
+            Irp->IoStatus.Status = STATUS_SUCCESS;
+            IoSkipCurrentIrpStackLocation(Irp);
+            Status = IoCallDriver(DeviceExtension->AttachedDevice, Irp);
+            IoDetachDevice(DeviceExtension->AttachedDevice);
+            IoDeleteDevice(DeviceObject);
+            return Status;
 
         case IRP_MN_QUERY_PNP_DEVICE_STATE:
 

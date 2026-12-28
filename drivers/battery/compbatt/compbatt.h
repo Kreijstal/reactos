@@ -170,6 +170,12 @@ typedef struct _COMPBATT_DEVICE_EXTENSION
     /* A list of linked batteries connected with the Composite Battery */
     LIST_ENTRY BatteryList;
 
+    /* Batteries whose monitor worker or IRP may still use this extension */
+    volatile LONG MonitoredBatteries;
+
+    /* The Composite Battery is being removed, the monitoring of each battery ends */
+    BOOLEAN Removing;
+
     /* A mutex lock which ensures proper synchronization of Composite Battery operations */
     FAST_MUTEX Lock;
 
@@ -325,5 +331,7 @@ CompBattRemoveBattery(
 );
 
 extern ULONG CompBattDebug;
+extern KMUTEX CompBattPnpLock;
+extern PCOMPBATT_DEVICE_EXTENSION CompBattActiveExtension;
 
 #endif /* _COMPBATT_PCH_ */
