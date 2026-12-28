@@ -778,7 +778,7 @@ UDFSetDstring(
     return TRUE;
 } // end UDFSetDstring()
 
-void
+OSSTATUS
 __fastcall
 UDFGetDstring(
     IN OUT PUNICODE_STRING UName,
@@ -788,8 +788,7 @@ UDFGetDstring(
 {
     uint32 len = min(Dest[Length-1], Length-1);
 
-    UDFDecompressUnicode(UName, Dest, len, NULL);
-    return;
+    return UDFDecompressUnicode(UName, Dest, len, NULL);
 } // end UDFGetDstring()
 
 #ifndef UDF_READ_ONLY_BUILD
@@ -865,6 +864,7 @@ UDFUpdateNonAllocated(
     EXTENT_AD Ext;
     PEXTENT_MAP Map = NULL;
     PEXTENT_INFO DataLoc;
+    OSSTATUS status;
 
     UDFPrint(("UDFUpdateNonAllocated:\n"));
     if(!Vcb->NonAllocFileInfo) {
@@ -901,7 +901,12 @@ UDFUpdateNonAllocated(
         // align lba on LogicalBlock boundary
         Ext.extLocation = i & ~((1<<Vcb->LB2B_Bits) - 1);
         Map = UDFExtentToMapping(&Ext);
-        DataLoc->Mapping = UDFMergeMappings(DataLoc->Mapping, Map);
+        if(!Map)
+            break;
+        status = UDFMergeMappings(&(DataLoc->Mapping), Map);
+        MyFreePool__(Map);
+        if(!OS_SUCCESS(status))
+            break;
     }
     UDFPackMapping(Vcb, DataLoc);
     DataLoc->Length = UDFGetExtentLength(DataLoc->Mapping);
@@ -1007,13 +1012,11 @@ UDFUmount__(
     The UDFGetDiskInfoAndVerify() will invoke this routine to find & check
     Anchor Volume Descriptors on the target device
 */
-lba_t
+OSSTATUS
 UDFFindAnchor(
     PVCB           Vcb           // Volume control block
     )
 {
-//    OSSTATUS    RC = STATUS_SUCCESS;
-
     uint16 ident;
     uint32 i;
     uint32 LastBlock;
@@ -1022,7 +1025,7 @@ UDFFindAnchor(
     BOOLEAN MRW_candidate;
     BOOLEAN IsMRW = (Vcb->MRWStatus != 0);
     if(!Buf)
-        return 0;
+        return STATUS_INSUFFICIENT_RESOURCES;
 
     UDFPrint(("UDFFindAnchor\n"));
     // init probable locations...
@@ -1066,6 +1069,11 @@ UDFFindAnchor(
                 }
 
                 Vcb->Anchor[i] = 0;
+                if(status == STATUS_INSUFFICIENT_RESOURCES) {
+                    // there may be an anchor
+                    MyFreePool__(Buf);
+                    return status;
+                }
                 if(status == STATUS_NONEXISTENT_SECTOR) {
                     UDFPrint(("UDF: disk seems to be incomplete\n"));
                     break;
@@ -1098,15 +1106,16 @@ MRW_workaround:
 
     UDFPrint(("UDF: -----------------\nUDF: Last block %x\n",LastBlock));
     MyFreePool__(Buf);
-    return LastBlock;
+    return LastBlock ? STATUS_SUCCESS : STATUS_UNRECOGNIZED_VOLUME;
 } // end UDFFindAnchor()
 
 /*
     Look for Volume recognition sequence
  */
-uint32
+OSSTATUS
 UDFFindVRS(
-    PVCB           Vcb
+    PVCB           Vcb,
+    uint32*        NSRDesc
     )
 {
     VolStructDesc  *vsd = NULL;
@@ -1117,7 +1126,7 @@ UDFFindVRS(
     int8*        buffer = (int8*)MyAllocatePool__(NonPagedPool,Vcb->BlockSize);
     SIZE_T       ReadBytes;
 
-    if(!buffer) return 0;
+    if(!buffer) return STATUS_INSUFFICIENT_RESOURCES;
     // Relative to First LBA in Last Session
     offset = Vcb->FirstLBA + 0x10;
 
@@ -1127,6 +1136,10 @@ UDFFindVRS(
     for (;(offset-BeginOffset <=0x20); offset ++) {
         // Read a block
         RC = UDFReadSectors(Vcb, FALSE, offset, 1, FALSE, buffer, &ReadBytes);
+        if(RC == STATUS_INSUFFICIENT_RESOURCES) {
+            MyFreePool__(buffer);
+            return RC;
+        }
         if(!OS_SUCCESS(RC)) continue;
 
         // Look for ISO descriptors
@@ -1184,7 +1197,8 @@ UDFFindVRS(
 
     MyFreePool__(buffer);
 
-    return retStat;
+    *NSRDesc = retStat;
+    return STATUS_SUCCESS;
 } // end UDFFindVRS()
 
 /*
@@ -1272,6 +1286,10 @@ UDFLoadLogicalVolInt(
         RC = UDFReadTagged(Vcb,Buf, loc.extLocation, loc.extLocation, &ident);
         if(!OS_SUCCESS(RC)) {
 exit_with_err:
+            if(RC == STATUS_INSUFFICIENT_RESOURCES) {
+                MyFreePool__(Buf);
+                return RC;
+            }
             UDFPrint(("UDF: Reading LVID @%x (%x) failed.\n", loc.extLocation, loc.extLength));
             switch(Vcb->PartitialDamagedVolumeAction) {
             case UDF_PART_DAMAGED_RO:
@@ -2064,6 +2082,8 @@ UDFLoadMetadataMap(
         if(!OS_SUCCESS(status)) {
             UDFPrint(("Can't open metadata file %x\n", i));
             UDFCleanUpFile__(Vcb, FileInfo);
+            if(status == STATUS_INSUFFICIENT_RESOURCES)
+                break;
             continue;
         }
         FileType = ((icbtag*)(FileInfo->Dloc->FileEntry+1))->fileType;
@@ -2627,7 +2647,7 @@ try_exit: NOTHING;
 /*
     remember some useful info about FileSet & RootDir location
  */
-void
+OSSTATUS
 UDFLoadFileset(
      IN PVCB            Vcb,
      IN PFILE_SET_DESC  fset,
@@ -2635,6 +2655,8 @@ UDFLoadFileset(
     OUT lb_addr         *sysstream
     )
 {
+    OSSTATUS status;
+
     *root = fset->rootDirectoryICB.extLocation;
     Vcb->SerialNumber = fset->descTag.tagSerialNum;
     UDFPrint(("Rootdir at block=%x, partition=%d\n",
@@ -2648,13 +2670,14 @@ UDFLoadFileset(
     if (Vcb->VolIdent.Buffer) {
         MyFreePool__(Vcb->VolIdent.Buffer);
     }
-    UDFGetDstring(&(Vcb->VolIdent), (dstring*)&(fset->logicalVolIdent), CUR_IDENT_SZ);
+    status = UDFGetDstring(&(Vcb->VolIdent), (dstring*)&(fset->logicalVolIdent), CUR_IDENT_SZ);
 #undef CUR_IDENT_SZ
     UDFPrint(("volIdent[] = '%ws'\n", Vcb->VolIdent.Buffer));
     // Get current UDF revision
     // Get Read-Only flags
     UDFReadEntityID_Domain(Vcb, &(fset->domainIdent));
 
+    return status;
 } // end UDFLoadFileset()
 
 OSSTATUS
@@ -2715,8 +2738,15 @@ UDFLoadPartition(
     // walk through all available Anchors & load data
     for (i=0; i<MAX_ANCHOR_LOCATIONS; i++)
     {
-        if(Vcb->Anchor[i] && (OS_SUCCESS(UDFReadTagged(Vcb, Buf,
-            Vcb->Anchor[i], Vcb->Anchor[i] - Vcb->FirstLBA, &ident))))
+        if(!Vcb->Anchor[i])
+            continue;
+        RC2 = UDFReadTagged(Vcb, Buf,
+            Vcb->Anchor[i], Vcb->Anchor[i] - Vcb->FirstLBA, &ident);
+        if(RC2 == STATUS_INSUFFICIENT_RESOURCES) {
+            RC = RC2;
+            break;
+        }
+        if(OS_SUCCESS(RC2))
         {
             anchor = (AnchorVolDescPtr *)Buf;
 
@@ -2742,6 +2772,10 @@ UDFLoadPartition(
                 RC = UDFProcessSequence(DeviceObject, Vcb, main_s, main_e, fileset);
             }
 
+            // The sequence is not bad if there was only not enough memory
+            if(RC == STATUS_INSUFFICIENT_RESOURCES)
+                break;
+
             if(!OS_SUCCESS(RC)) {
                 // Remenber bad sequence
                 UDFRememberBadSequence(Vcb, main_s, RC);
@@ -2766,6 +2800,9 @@ UDFLoadPartition(
 //                    Vcb->VDS1_Len = 0;
 //                    Vcb->VDS1 = 0;
                     break;
+                } else if(RC2 == STATUS_INSUFFICIENT_RESOURCES) {
+                    RC = RC2;
+                    break;
                 } else {
                     // This is also bad sequence. Remenber it too
                     UDFRememberBadSequence(Vcb, reserve_s, RC);
@@ -2776,7 +2813,12 @@ UDFLoadPartition(
                 Vcb->VDS1 = main_s;
 /*                if(Vcb->LVid) MyFreePool__(Vcb->LVid);
                 Vcb->LVid = NULL;*/
-                if(OS_SUCCESS(UDFVerifySequence(DeviceObject, Vcb, reserve_s, reserve_e, fileset)))
+                RC2 = UDFVerifySequence(DeviceObject, Vcb, reserve_s, reserve_e, fileset);
+                if(RC2 == STATUS_INSUFFICIENT_RESOURCES) {
+                    RC = RC2;
+                    break;
+                }
+                if(OS_SUCCESS(RC2))
                 {
                     UDFPrint(("-----------------------------------\n"));
                     Vcb->VDS2_Len = reserve_e - reserve_s;
@@ -3103,12 +3145,15 @@ UDFGetDiskInfoAndVerify(
     UDFPrint(("UDFGetDiskInfoAndVerify\n"));
     _SEH2_TRY {
 
-        if(!UDFFindAnchor(Vcb)) {
+        RC = UDFFindAnchor(Vcb);
+        if(RC == STATUS_INSUFFICIENT_RESOURCES) try_return(RC);
+        if(!OS_SUCCESS(RC)) {
             if(Vcb->FsDeviceType == FILE_DEVICE_CD_ROM_FILE_SYSTEM) {
                 // check if this disc is mountable for CDFS
                 UDFPrint(("   FILE_DEVICE_CD_ROM_FILE_SYSTEM\n"));
 check_NSR:
-                NSRDesc = UDFFindVRS(Vcb);
+                RC = UDFFindVRS(Vcb, &NSRDesc);
+                if(!OS_SUCCESS(RC)) try_return(RC);
                 if(!(NSRDesc & VRS_ISO9660_FOUND)) {
                     // no CDFS VRS found
                     UDFPrint(("UDFGetDiskInfoAndVerify: no CDFS VRS found\n"));
@@ -3124,6 +3169,8 @@ check_NSR:
                 Buf = (int8*)MyAllocatePool__(NonPagedPool, 0x10000);
                 if(!Buf) try_return(RC = STATUS_INSUFFICIENT_RESOURCES);
                 RC = UDFReadData(Vcb, FALSE, 0, 0x10000, FALSE, Buf, &ReadBytes);
+                if(RC == STATUS_INSUFFICIENT_RESOURCES)
+                    try_return(RC);
                 if(!OS_SUCCESS(RC))
                     try_return(RC = STATUS_UNRECOGNIZED_VOLUME);
                 RC = STATUS_UNRECOGNIZED_VOLUME;
@@ -3152,7 +3199,8 @@ check_NSR:
         RC = UDFFindLastFileSet(Vcb,&fileset,FileSetDesc);
         if(!OS_SUCCESS(RC)) try_return(RC);
 
-        UDFLoadFileset(Vcb,FileSetDesc, &(Vcb->RootLbAddr), &(Vcb->SysStreamLbAddr));
+        RC = UDFLoadFileset(Vcb,FileSetDesc, &(Vcb->RootLbAddr), &(Vcb->SysStreamLbAddr));
+        if(!OS_SUCCESS(RC)) try_return(RC);
 
         Vcb->FSBM_OldBitmap = (int8*)DbgAllocatePool(NonPagedPool, Vcb->FSBM_ByteCount);
         if(!(Vcb->FSBM_OldBitmap)) try_return(RC = STATUS_INSUFFICIENT_RESOURCES);

@@ -257,9 +257,16 @@ ULONG inline MyReallocPool__(PCHAR addr, ULONG len, PCHAR *pnewaddr, ULONG newle
         newaddr = (PCHAR)MyAllocatePool__(NonPagedPool,_newlen);
 #endif //TRACK_SYS_ALLOC_CALLERS
         if (!newaddr) {
-            __debugbreak();
             *pnewaddr = addr;
-            return 0;
+            // the old block is large enough if we truncate it
+            if(newlen > len)
+                return 0;
+#ifdef MY_MEM_BOUNDS_CHECK
+            for(i=0; i<MY_HEAP_ALIGN+1; i++) {
+                addr[newlen+i] = (UCHAR)('A'+i);
+            }
+#endif //MY_MEM_BOUNDS_CHECK
+            return newlen;
         }
 #ifdef MY_MEM_BOUNDS_CHECK
         for(i=0; i<MY_HEAP_ALIGN+1; i++) {

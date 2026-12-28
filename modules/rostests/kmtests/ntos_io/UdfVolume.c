@@ -97,6 +97,15 @@ static PDRIVER_OBJECT TestDriverObject;
 static PDEVICE_OBJECT DiskDevice;
 static PUCHAR DiskData;
 
+/* The disc is another one when this has changed */
+static ULONG MediaChangeCount = 1;
+
+/* This read request fails, 1 is the next one */
+static LONG FailRead;
+
+/* This block of the disc can't be read if it is not 0 */
+static ULONG BadBlock;
+
 /* The partition of the file entries that directories refer to */
 static USHORT FilePartition;
 
@@ -164,9 +173,10 @@ TestDeviceControl(
 
         case IOCTL_CDROM_CHECK_VERIFY:
         case IOCTL_DISK_CHECK_VERIFY:
+        case IOCTL_STORAGE_CHECK_VERIFY:
             if (Length >= sizeof(ULONG))
             {
-                *(PULONG)Buffer = 1;
+                *(PULONG)Buffer = MediaChangeCount;
                 Irp->IoStatus.Information = sizeof(ULONG);
             }
             return STATUS_SUCCESS;
@@ -189,6 +199,14 @@ TestRead(
         return STATUS_INVALID_PARAMETER;
     if (Length == 0)
         return STATUS_SUCCESS;
+    if (FailRead > 0 && InterlockedDecrement(&FailRead) == 0)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    if (BadBlock != 0 &&
+        Offset < (LONGLONG)(BadBlock + 1) * BLOCK_SIZE &&
+        Offset + Length > (LONGLONG)BadBlock * BLOCK_SIZE)
+    {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
 
     Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
     if (Buffer == NULL)
@@ -987,6 +1005,102 @@ TestMetadata(VOID)
     TestRefused("Short metadata file");
 }
 
+/* The drive says that somebody may have changed the disc */
+static
+VOID
+ChangeDisc(VOID)
+{
+    MediaChangeCount++;
+    DiskDevice->Flags |= DO_VERIFY_VOLUME;
+}
+
+static
+VOID
+TestVerify(
+    _In_ PCSTR Description,
+    _In_ VOID (*Build)(VOID))
+{
+    PDEVICE_OBJECT Volume;
+    HANDLE Handle;
+    PUCHAR Desc;
+    NTSTATUS Status;
+    LONG Count;
+
+    trace("%s\n", Description);
+    Build();
+    CheckOne(Description);
+    Volume = DiskDevice->Vpb->DeviceObject;
+    ok(Volume != NULL, "%s: not mounted\n", Description);
+
+    /* It is still the same disc */
+    ChangeDisc();
+    CheckOne(Description);
+    ok(DiskDevice->Vpb->DeviceObject == Volume, "%s: mounted again\n", Description);
+    ok((DiskDevice->Flags & DO_VERIFY_VOLUME) == 0, "%s: not verified\n", Description);
+
+    /* Another disc, but the drive has a problem at first */
+    BuildVolume();
+    Desc = PartBlock(FSD_LBN);
+    RtlCopyMemory(Desc + 112, "\10OTHER", 6);
+    Desc[112 + 127] = 6;
+    SetTag(Desc, TAG_FSD, FSD_LBN, 512);
+    PutEntry(ROOT_DATA_LBN,
+             PutEntry(ROOT_DATA_LBN, 0, FID_DIRECTORY | FID_PARENT, ROOT_LBN, NULL, 0),
+             0,
+             ONE_LBN,
+             "\10NEW.TXT",
+             8);
+    ChangeDisc();
+    FailRead = 3;
+    Status = OpenFile(&Handle, L"\\Device\\KmtestUdfDisc\\ONE.TXT", GENERIC_READ, FILE_OPEN);
+    ok(Status == STATUS_INSUFFICIENT_RESOURCES, "%s: 0x%lx\n", Description, Status);
+    if (NT_SUCCESS(Status))
+        ZwClose(Handle);
+    FailRead = 0;
+
+    Status = OpenFile(&Handle, L"\\Device\\KmtestUdfDisc\\ONE.TXT", GENERIC_READ, FILE_OPEN);
+    ok(Status == STATUS_OBJECT_NAME_NOT_FOUND, "%s: 0x%lx\n", Description, Status);
+    if (NT_SUCCESS(Status))
+        ZwClose(Handle);
+    Count = CountFiles(L"\\Device\\KmtestUdfDisc\\", Description);
+    ok(Count == ROOT_FILES, "%s: %ld files\n", Description, Count);
+    Status = OpenFile(&Handle, L"\\Device\\KmtestUdfDisc\\NEW.TXT", GENERIC_READ, FILE_OPEN);
+    ok(Status == STATUS_SUCCESS, "%s: 0x%lx\n", Description, Status);
+    if (NT_SUCCESS(Status))
+        ZwClose(Handle);
+    DismountVolume();
+}
+
+/* If there is not enough memory for a request, nobody may think that the disc is empty or damaged */
+static
+VOID
+TestNoMemory(
+    _In_ PCSTR Description,
+    _In_ VOID (*Build)(VOID))
+{
+    HANDLE Handle;
+    NTSTATUS Status;
+    LONG i;
+
+    trace("%s\n", Description);
+    Build();
+    for (i = 1; i < 200; i++)
+    {
+        FailRead = i;
+        Status = OpenFile(&Handle, L"\\Device\\KmtestUdfDisc\\ONE.TXT", GENERIC_READ, FILE_OPEN);
+        if (NT_SUCCESS(Status))
+            ZwClose(Handle);
+        if (FailRead > 0)
+            break;
+        ok(Status == STATUS_INSUFFICIENT_RESOURCES || Status == STATUS_SUCCESS,
+           "%s, request %ld: 0x%lx\n", Description, i, Status);
+        DismountVolume();
+    }
+    FailRead = 0;
+    ok(i > 5 && i < 200, "%s: %ld requests\n", Description, i);
+    CheckVolume(Description);
+}
+
 /* The label can have 126 characters, the VPB has space for 32 */
 static
 VOID
@@ -1013,6 +1127,50 @@ TestLongLabel(VOID)
     ok(DiskDevice->Vpb->VolumeLabel[0] == L'A' && DiskDevice->Vpb->VolumeLabel[31] == L'F',
        "The label is wrong\n");
     DismountVolume();
+}
+
+/* A scratch on the disc must not be taken for data */
+static
+VOID
+TestUnreadable(VOID)
+{
+    UCHAR Buffer[BLOCK_SIZE / 8];
+    ULONG_PTR Length;
+    NTSTATUS Status;
+    ULONG i;
+
+    BuildVolume();
+    CheckOne("Unreadable block");
+    BadBlock = PART_START + FRAG_LBN + FRAG_COUNT - 1 - 100;
+    for (i = 0; i < 2; i++)
+    {
+        Status = ReadAt(L"\\Device\\KmtestUdfDisc\\Man\x0434", 100 * BLOCK_SIZE, Buffer, sizeof(Buffer), &Length);
+        ok(Status == STATUS_DEVICE_DATA_ERROR, "Read %lu: 0x%lx, %lu bytes, 0x%lx\n",
+           i, Status, (ULONG)Length, *(PULONG)(Buffer + 8));
+    }
+
+    /* Only the page with the block is affected */
+    Status = ReadAt(L"\\Device\\KmtestUdfDisc\\Man\x0434", 102 * BLOCK_SIZE, Buffer, sizeof(Buffer), &Length);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Length == sizeof(Buffer) && *(PULONG)(Buffer + 8) == 102,
+       "%lu bytes, 0x%lx\n", (ULONG)Length, *(PULONG)(Buffer + 8));
+
+    /* The drive can read it after all */
+    BadBlock = 0;
+    CheckVolume("Readable again");
+
+    /* The last block of a file, only a part of it is used */
+    BuildVolume();
+    BadBlock = PART_START + TWO_DATA2_LBN;
+    CheckOne("Unreadable last block");
+    for (i = 0; i < 2; i++)
+    {
+        Status = ReadAt(L"\\Device\\KmtestUdfDisc\\TWO.BIN", BLOCK_SIZE, Buffer, sizeof(Buffer), &Length);
+        ok(Status == STATUS_DEVICE_DATA_ERROR, "Read %lu: 0x%lx, %lu bytes, 0x%x\n",
+           i, Status, (ULONG)Length, Buffer[0]);
+    }
+    BadBlock = 0;
+    CheckVolume("Last block readable again");
 }
 
 /* The damage concerns one file only */
@@ -1191,6 +1349,13 @@ START_TEST(UdfVolume)
     TestSystemStreams();
     TestVat();
     TestMetadata();
+    TestUnreadable();
+    TestVerify("Verify", BuildVolume);
+    TestVerify("Verify a CD-R", BuildVatVolume);
+    TestVerify("Verify a metadata partition", BuildMetadataVolume);
+    TestNoMemory("No memory", BuildVolume);
+    TestNoMemory("No memory for a CD-R", BuildVatVolume);
+    TestNoMemory("No memory for a metadata partition", BuildMetadataVolume);
 
     /* An entry that leads back to the root directory */
     BuildVolume();

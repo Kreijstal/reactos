@@ -99,11 +99,18 @@ UDFDirIndexFree(
     PDIR_INDEX_HDR hDirNdx
     )
 {
+    uint_di i;
     uint32 k;
     PDIR_INDEX_ITEM* FrameList;
+    PDIR_INDEX_ITEM DirNdx;
 
     FrameList = (PDIR_INDEX_ITEM*)(hDirNdx+1);
     if(!hDirNdx) return;
+    // the names of '.' & '..' are constants, wherever these entries are
+    for(i=0; (DirNdx = UDFDirIndex(hDirNdx,i)); i++) {
+        if(DirNdx->FName.Buffer && !(DirNdx->FI_Flags & UDF_FI_FLAG_KEEP_NAME))
+            MyFreePool__(DirNdx->FName.Buffer);
+    }
     for(k=0; k<hDirNdx->FrameCount; k++, FrameList++) {
         if(*FrameList) MyFreePool__(*FrameList);
     }
@@ -135,6 +142,8 @@ UDFDirIndexGrow(
         if(!MyReallocPool__((int8*)hDirNdx, sizeof(DIR_INDEX_HDR) + k*sizeof(PDIR_INDEX_ITEM),
                        (int8**)(&hDirNdx), sizeof(DIR_INDEX_HDR) + (k+1)*sizeof(PDIR_INDEX_ITEM) ) )
             return STATUS_INSUFFICIENT_RESOURCES;
+        // the old header is gone, even if we fail below
+        (*_hDirNdx) = hDirNdx;
         FrameList = (PDIR_INDEX_ITEM*)(hDirNdx+1);
         // Grow last frame
         if(!MyReallocPool__((int8*)(FrameList[k-1]), AlignDirIndex(hDirNdx->LastFrameCount)*sizeof(DIR_INDEX_ITEM),
@@ -142,7 +151,6 @@ UDFDirIndexGrow(
             return STATUS_INSUFFICIENT_RESOURCES;
         RtlZeroMemory(&(FrameList[k-1][hDirNdx->LastFrameCount]),
                        (UDF_DIR_INDEX_FRAME-hDirNdx->LastFrameCount)*sizeof(DIR_INDEX_ITEM));
-        hDirNdx->LastFrameCount = UDF_DIR_INDEX_FRAME;
         // Allocate new frame
         FrameList[k] = (PDIR_INDEX_ITEM)MyAllocatePoolTag__(UDF_DIR_INDEX_MT, AlignDirIndex(j-UDF_DIR_INDEX_FRAME)*sizeof(DIR_INDEX_ITEM), MEM_DIR_NDX_TAG );
         if(!FrameList[k])
@@ -150,7 +158,6 @@ UDFDirIndexGrow(
         hDirNdx->FrameCount++;
         RtlZeroMemory(FrameList[k], (j-UDF_DIR_INDEX_FRAME)*sizeof(DIR_INDEX_ITEM));
         hDirNdx->LastFrameCount = j-UDF_DIR_INDEX_FRAME;
-        (*_hDirNdx) = hDirNdx;
 #else   // UDF_LIMIT_DIR_SIZE
         return STATUS_INSUFFICIENT_RESOURCES;
 #endif  // UDF_LIMIT_DIR_SIZE
@@ -435,6 +442,7 @@ UDFBuildHashEntry(
 {
     UNICODE_STRING UName;
     WCHAR ShortNameBuffer[13];
+    WCHAR Upcased[32];
     uint8 RetFlags = 0;
 
     if(!Name->Buffer) return 0;
@@ -443,18 +451,16 @@ UDFBuildHashEntry(
         hashes->hPosix = crc32((uint8*)(Name->Buffer), Name->Length);
 
     if(Mask & HASH_ULFN) {
-/*        if(OS_SUCCESS(MyInitUnicodeString(&UName, L"")) &&
-           OS_SUCCESS(MyAppendUnicodeStringToStringTag(&UName, Name, MEM_USDIRHASH_TAG))) {*/
-        if(OS_SUCCESS(MyCloneUnicodeString(&UName, Name))) {
-            RtlUpcaseUnicodeString(&UName, &UName, FALSE);
-    /*        if(!RtlCompareUnicodeString(Name, &UName, FALSE)) {
-                RetFlags |= UDF_FI_FLAG_LFN;
-            }*/
-            hashes->hLfn = crc32((uint8*)(UName.Buffer), UName.Length);
-        } else {
-            BrutePoint();
+        uint32 i, n, len = Name->Length / sizeof(WCHAR);
+        // Without this hash the file could not be found, so it must not
+        // depend on an allocation
+        hashes->hLfn = 0;
+        for(i=0; i<len; i+=n) {
+            for(n=0; n<sizeof(Upcased)/sizeof(WCHAR) && i+n<len; n++) {
+                Upcased[n] = RtlUpcaseUnicodeChar(Name->Buffer[i+n]);
+            }
+            hashes->hLfn = crc32Update(hashes->hLfn, (uint8*)Upcased, n*sizeof(WCHAR));
         }
-        MyFreePool__(UName.Buffer);
     }
 
     if(Mask & HASH_DOS) {
@@ -673,10 +679,15 @@ UDFIndexDirectory(
             // init plain file/dir entry
             ASSERT( (Offset+sizeof(FILE_IDENT_DESC)+FileId->lengthOfImpUse+FileId->lengthFileIdent) <=
                     ExtInfo->Length );
-            UDFDecompressUnicode(&(DirNdx->FName),
+            status = UDFDecompressUnicode(&(DirNdx->FName),
                              ((uint8*)(FileId+1)) + (FileId->lengthOfImpUse),
                              FileId->lengthFileIdent,
                              &valueCRC);
+            if(!OS_SUCCESS(status)) {
+                DbgFreePool(buff);
+                UDFDirIndexFree(hDirNdx);
+                return status;
+            }
             UDFNormalizeFileName(&(DirNdx->FName), valueCRC);
             DirNdx->FI_Flags |= UDFBuildHashEntry(Vcb, &(DirNdx->FName), &(DirNdx->hashes), HASH_ALL);
         }

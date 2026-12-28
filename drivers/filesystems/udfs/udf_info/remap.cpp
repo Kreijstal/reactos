@@ -1015,13 +1015,20 @@ UDFRelocateSectors(
             locExt.extLength = j << Vcb->BlockSizeBits;
             locExt.extLocation = LastLba-j+1;
             Extent2 = UDFExtentToMapping(&locExt);
+            if(!Extent2) {
+                if(Extent) MyFreePool__(Extent);
+                return NULL;
+            }
             if(!Extent) {
                 Extent = Extent2;
             } else {
-                Extent = UDFMergeMappings(Extent, Extent2);
+                OSSTATUS status = UDFMergeMappings(&Extent, Extent2);
                 MyFreePool__(Extent2);
+                if(!OS_SUCCESS(status)) {
+                    MyFreePool__(Extent);
+                    return NULL;
+                }
             }
-            if(!Extent) return NULL;
             j = 0;
         }
         LastLba = NewLba;

@@ -334,8 +334,10 @@ try_exit: NOTHING;
     } _SEH2_FINALLY {
 
         // Update the media change count to note that we have verified the volume
-        // at this value
-        Vcb->MediaChangeCount = MediaChangeCount;
+        // at this value. If the check could not be completed, it has to be
+        // done again, the disc may be another one.
+        if(NT_SUCCESS(RC) || RC == STATUS_WRONG_VOLUME)
+            Vcb->MediaChangeCount = MediaChangeCount;
 
         // If we got the wrong volume, mark the Vcb as not mounted.
         if(RC == STATUS_WRONG_VOLUME) {
@@ -428,6 +430,12 @@ try_exit: NOTHING;
         if(NewVcb) {
             // Release internal cache
             UDFPrint(("UDFVerifyVolume: delete NewVcb\n"));
+            if(NewVcb->VatFileInfo) {
+                UDFCloseFile__(NewVcb, NewVcb->VatFileInfo);
+                UDFCleanUpFile__(NewVcb, NewVcb->VatFileInfo);
+                MyFreePool__(NewVcb->VatFileInfo);
+                NewVcb->VatFileInfo = NULL;
+            }
             WCacheFlushAll__(&(NewVcb->FastCache),NewVcb);
             WCacheRelease__(&(NewVcb->FastCache));
 
@@ -744,14 +752,10 @@ UDFDismountVcb(
     //  Mark the Vcb as DismountInProgress.
     Vcb->VCBFlags |= UDF_VCB_FLAGS_BEING_DISMOUNTED;
 
-    //  Allocate a new Vpb in case we will need it.
-    NewVpb = (PVPB)DbgAllocatePoolWithTag( NonPagedPool, sizeof( VPB ), 'bpvU' );
-    if(!NewVpb) {
-        Vcb->VCBFlags &= ~UDF_VCB_FLAGS_BEING_DISMOUNTED;
-        return TRUE;
-    }
-
-    RtlZeroMemory( NewVpb, sizeof(VPB) );
+    //  Take the Vpb that was allocated for the device in case we will need it.
+    //  A dismount must not fail.
+    NewVpb = Vcb->SwapVpb;
+    Vcb->SwapVpb = NULL;
 
     OldVpb = Vcb->Vpb;
 
@@ -954,7 +958,7 @@ UDFCompareVcb(
     if(!NT_SUCCESS(RC)) {
         UDFPrint(("  Can't open root file, status %x\n", RC));
         UDFCleanUpFile__(NewVcb, &RootFileInfo);
-        return STATUS_WRONG_VOLUME;
+        return (RC == STATUS_INSUFFICIENT_RESOURCES) ? RC : STATUS_WRONG_VOLUME;
     }
     // perform exhaustive check
     if(!(OldVcb->RootDirFCB)) {
