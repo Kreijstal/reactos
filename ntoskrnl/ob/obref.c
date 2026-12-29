@@ -286,9 +286,9 @@ ObReferenceFileObjectForWrite(IN HANDLE Handle,
 
             /* No match, deny write access */
             Status = STATUS_ACCESS_DENIED;
-
-            ExUnlockHandleTableEntry(HandleTable, HandleEntry);
         }
+
+        ExUnlockHandleTableEntry(HandleTable, HandleEntry);
     }
     else
     {

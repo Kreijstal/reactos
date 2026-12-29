@@ -69,6 +69,29 @@ TestEventBoost(VOID)
     CloseHandle(Event);
 }
 
+/* A handle has to stay usable after a call that it was not made for */
+static
+VOID
+TestWriteToEvent(VOID)
+{
+    IO_STATUS_BLOCK IoStatus;
+    LARGE_INTEGER Offset;
+    CHAR Data[] = "Data";
+    HANDLE Event;
+    NTSTATUS Status;
+    ULONG i;
+
+    Offset.QuadPart = 0;
+    Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    for (i = 0; i < 2; i++)
+    {
+        Status = NtWriteFile(Event, NULL, NULL, NULL, &IoStatus, Data, sizeof(Data), &Offset, NULL);
+        ok_ntstatus(Status, STATUS_OBJECT_TYPE_MISMATCH);
+    }
+    ok(SetEvent(Event), "SetEvent failed: %lu\n", GetLastError());
+    ok(CloseHandle(Event), "CloseHandle failed: %lu\n", GetLastError());
+}
+
 #ifdef _M_AMD64
 static
 VOID
@@ -102,6 +125,7 @@ START_TEST(BadArguments)
 {
     TestAlpcAccept();
     TestEventBoost();
+    TestWriteToEvent();
 #ifdef _M_AMD64
     TestContexts();
 #endif
