@@ -368,8 +368,9 @@ GetDeviceInstanceKeyPath(
                           pszBuffer);
             }
         }
-        else if (ulFlags & CM_REGISTRY_USER)
+        else if (!(ulFlags & CM_REGISTRY_USER))
         {
+            /* The key that drivers get from IoOpenDeviceRegistryKey */
             _swprintf(pszKeyPath,
                       L"%s\\%s",
                       L"System\\CurrentControlSet\\Enum",
@@ -6668,7 +6669,7 @@ CM_Open_DevNode_Key_Ex(
     LPWSTR pszDevInst, pszKeyPath = NULL, pszInstancePath = NULL;
     LONG lError;
     DWORD dwDisposition;
-    HKEY hRootKey = NULL;
+    HKEY hRootKey = NULL, hPredefinedKey;
     CONFIGRET ret = CR_CALL_NOT_IMPLEMENTED;
 
     TRACE("CM_Open_DevNode_Key_Ex(%lx %lx %lu %lx %p %lx %p)\n",
@@ -6742,14 +6743,15 @@ CM_Open_DevNode_Key_Ex(
 
     TRACE("pszKeyPath: %S\n", pszKeyPath);
 
+    hPredefinedKey = (ulFlags & CM_REGISTRY_USER) ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE;
     if (hMachine == NULL)
     {
-        hRootKey = HKEY_LOCAL_MACHINE;
+        hRootKey = hPredefinedKey;
     }
     else
     {
         if (RegConnectRegistryW(((PMACHINE_INFO)hMachine)->szMachineName,
-                                HKEY_LOCAL_MACHINE,
+                                hPredefinedKey,
                                 &hRootKey))
         {
             ret = CR_REGISTRY_ERROR;
@@ -6785,7 +6787,7 @@ CM_Open_DevNode_Key_Ex(
     }
 
 done:
-    if ((hRootKey != NULL) && (hRootKey != HKEY_LOCAL_MACHINE))
+    if (hMachine != NULL && hRootKey != NULL)
         RegCloseKey(hRootKey);
 
     if (pszInstancePath != NULL)

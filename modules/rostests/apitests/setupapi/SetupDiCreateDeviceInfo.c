@@ -14,6 +14,49 @@ static const GUID GUID_DEVCLASS_SAMPLE = {
     0x4d36e978, 0xe325, 0x11ce, { 0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18 }
 };
 
+/* The key for the hardware is the one that drivers use, not its parent */
+static void TestHardwareKeys(DEVINST DevInst, const WCHAR *InstanceId)
+{
+    WCHAR Path[MAX_PATH + MAX_DEVICE_ID_LEN];
+    DWORD Value = 0x4321, Size, Type;
+    CONFIGRET Cr;
+    HKEY Key;
+    LONG Error;
+
+    Cr = CM_Open_DevNode_Key(DevInst, KEY_SET_VALUE, 0, RegDisposition_OpenAlways, &Key, CM_REGISTRY_HARDWARE);
+    ok(Cr == CR_SUCCESS, "Opening the hardware key: %lu\n", Cr);
+    if (Cr == CR_SUCCESS)
+    {
+        Error = RegSetValueExW(Key, L"ApitestValue", 0, REG_DWORD, (PBYTE)&Value, sizeof(Value));
+        ok(Error == ERROR_SUCCESS, "RegSetValueExW failed: %ld\n", Error);
+        RegCloseKey(Key);
+    }
+    _snwprintf(Path, ARRAYSIZE(Path), L"SYSTEM\\CurrentControlSet\\Enum\\%s\\Device Parameters", InstanceId);
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE, &Key);
+    ok(Error == ERROR_SUCCESS, "Opening %ls: %ld\n", Path, Error);
+    if (Error == ERROR_SUCCESS)
+    {
+        Value = 0;
+        Size = sizeof(Value);
+        Error = RegQueryValueExW(Key, L"ApitestValue", NULL, &Type, (PBYTE)&Value, &Size);
+        ok(Error == ERROR_SUCCESS && Value == 0x4321, "Error %ld, value 0x%lx\n", Error, Value);
+        RegCloseKey(Key);
+    }
+
+    /* The one of the user is in the hive of the user */
+    Cr = CM_Open_DevNode_Key(DevInst, KEY_QUERY_VALUE, 0, RegDisposition_OpenExisting, &Key, CM_REGISTRY_USER);
+    ok(Cr == CR_NO_SUCH_REGISTRY_KEY, "Opening a missing user key: %lu\n", Cr);
+    if (Cr == CR_SUCCESS)
+        RegCloseKey(Key);
+    Cr = CM_Open_DevNode_Key(DevInst, KEY_QUERY_VALUE, 0, RegDisposition_OpenAlways, &Key, CM_REGISTRY_USER);
+    ok(Cr == CR_SUCCESS, "Creating the user key: %lu\n", Cr);
+    if (Cr == CR_SUCCESS)
+        RegCloseKey(Key);
+    _snwprintf(Path, ARRAYSIZE(Path), L"SYSTEM\\CurrentControlSet\\Enum\\%s", InstanceId);
+    Error = RegDeleteKeyW(HKEY_CURRENT_USER, Path);
+    ok(Error == ERROR_SUCCESS, "Deleting the user key %ls: %ld\n", Path, Error);
+}
+
 START_TEST(SetupDiCreateDeviceInfo)
 {
     static const WCHAR Hwid[] = L"ApitestCreateDeviceInfo\0";
@@ -64,6 +107,10 @@ START_TEST(SetupDiCreateDeviceInfo)
         return;
     }
 
+    ok(SetupDiGetDeviceInstanceIdW(DevInfo, &DevInfoData, InstanceId, ARRAYSIZE(InstanceId), NULL),
+       "SetupDiGetDeviceInstanceIdW failed: %lu\n", GetLastError());
+    TestHardwareKeys(DevInfoData.DevInst, InstanceId);
+
     /* Without a driver there is no software key yet */
     Length = sizeof(Driver);
     Cr = CM_Get_DevNode_Registry_PropertyW(DevInfoData.DevInst, CM_DRP_DRIVER, NULL, Driver, &Length, 0);
@@ -110,8 +157,6 @@ START_TEST(SetupDiCreateDeviceInfo)
     }
 
     /* Removing the device removes it with its keys, without a reboot */
-    ok(SetupDiGetDeviceInstanceIdW(DevInfo, &DevInfoData, InstanceId, ARRAYSIZE(InstanceId), NULL),
-       "SetupDiGetDeviceInstanceIdW failed: %lu\n", GetLastError());
     ok(SetupDiRemoveDevice(DevInfo, &DevInfoData), "SetupDiRemoveDevice failed: %lu\n", GetLastError());
     ok(SetupDiGetDeviceInstallParamsW(DevInfo, &DevInfoData, &InstallParams) &&
        !(InstallParams.Flags & (DI_NEEDREBOOT | DI_NEEDRESTART)), "Install flags 0x%lx\n", InstallParams.Flags);
