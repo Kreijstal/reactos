@@ -2858,6 +2858,84 @@ DEFINE_TEST(test_PSEH3_bug2)
     return (status == STATUS_ACCESS_VIOLATION);
 }
 
+struct split_body
+{
+    int values[16];
+};
+
+static volatile int split_body_calls;
+
+DECLSPEC_NOINLINE
+static void split_body_probe(void *pointer)
+{
+    (void)pointer;
+    split_body_calls++;
+}
+
+/*
+ * The optional pointer is checked twice: the compiler may make two copies of
+ * the code between the checks, and has to protect both of them.
+ */
+DECLSPEC_NOINLINE
+static unsigned long split_body(int probe, struct split_body *optional, int *required, struct split_body *out)
+{
+    struct split_body copy;
+    struct split_body *captured = 0;
+    unsigned long status = 0;
+    int header = 0;
+
+    _SEH2_TRY
+    {
+        if (probe)
+        {
+            if (header == 0)
+                split_body_probe(required);
+            if (optional)
+                split_body_probe(optional);
+        }
+
+        header = *required;
+        if (optional)
+        {
+            copy = *optional;
+            captured = &copy;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    if (captured)
+        *out = *captured;
+    out->values[0] += header;
+    return status;
+}
+
+DEFINE_TEST(test_split_body)
+{
+    struct split_body in, out;
+    int value = 5;
+    int i;
+
+    for (i = 0; i < 16; i++)
+        in.values[i] = i + 1;
+
+    if (split_body(1, &in, &value, &out) != 0 || out.values[0] != 6 || out.values[15] != 16)
+        return 0;
+    if (split_body(0, &in, &value, &out) != 0 || out.values[0] != 6)
+        return 0;
+    if (split_body(1, 0, &value, &out) != 0 || out.values[0] != 11)
+        return 0;
+
+    return split_body(1, (struct split_body *)16, &value, &out) == STATUS_ACCESS_VIOLATION &&
+           split_body(0, (struct split_body *)16, &value, &out) == STATUS_ACCESS_VIOLATION &&
+           split_body(1, &in, (int *)16, &out) == STATUS_ACCESS_VIOLATION &&
+           split_body(1, 0, (int *)16, &out) == STATUS_ACCESS_VIOLATION &&
+           split_body(0, 0, (int *)16, &out) == STATUS_ACCESS_VIOLATION;
+}
+
 #define USE_TEST_NAME_(NAME_) # NAME_
 #define USE_TEST_NAME(NAME_) USE_TEST_NAME_(NAME_)
 #define USE_TEST(NAME_) { USE_TEST_NAME(NAME_), NAME_ }
@@ -3258,6 +3336,7 @@ START_TEST(pseh)
 		USE_TEST(test_nested_exception),
 		USE_TEST(test_PSEH3_bug),
 		USE_TEST(test_PSEH3_bug2),
+		USE_TEST(test_split_body),
 	};
 
 	size_t i;

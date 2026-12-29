@@ -17,13 +17,19 @@
 #include <memmodel.h>
 #include <rtl.h>
 #include <emit-rtl.h>
+#include <basic-block.h>
+#include <df.h>
+#include <cfgrtl.h>
 #include <diagnostic-core.h>
 
 #include <iostream>
 #include <sstream>
+#include <algorithm>
 #include <unordered_map>
 #include <vector>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 #if 0 // To enable tracing
 #define trace(...) fprintf(stderr, __VA_ARGS__)
@@ -85,6 +91,16 @@ static std::unordered_map<struct function*, struct seh_function*> func_seh_map =
 
 /* Functions with SEH scopes, kept until code generation (see seh_check_pass) */
 static std::unordered_map<tree, location_t> seh_decls = {};
+
+/* The source lines of the try bodies of a function (see seh_order_pass) */
+struct seh_lines
+{
+    unsigned int name;  /* The number in the names of its assembler labels */
+    int begin;
+    int end;
+};
+
+static std::unordered_map<tree, std::vector<seh_lines>> seh_body_lines = {};
 
 /* Whether this source file uses SEH at all */
 static bool seh_seen = false;
@@ -226,8 +242,8 @@ finish_seh_function(void* event_data, void* UNUSED user_data)
          * covered the code after the try body (e.g. up to the filter, which
          * GCC places after the function body) would keep the __finally of
          * an inner scope from running when an outer __except of the same
-         * function catches. -fno-reorder-blocks (forced in plugin_init)
-         * keeps the try body between the two labels.
+         * function catches. seh_order_pass keeps the try body between the
+         * two labels.
          */
         asm_str << "\n\t.rva " << "__seh2$$begin_try__" << handler.line; /* Begin of tried code */
         asm_str << "\n\t.rva " << "__seh2$$end_try__" << handler.line; /* End of tried code */
@@ -282,6 +298,253 @@ struct seh_check_pass : rtl_opt_pass
 };
 
 /*
+ * A scope is one range of addresses, but GCC does not keep a try body in one
+ * piece, even with -fno-reorder-blocks: every pass that copies basic blocks,
+ * such as jump threading ("if (p) Probe(p); ... if (p) Value = *p;"), adds the
+ * copies at the end of the function. An exception there would not be handled.
+ * So move such blocks back in front of the end of their try body, after the
+ * last pass that changes the order of the blocks.
+ */
+static const pass_data seh_order_pass_data =
+{
+    RTL_PASS, "seh_order", OPTGROUP_NONE, TV_NONE, 0, 0, 0, 0, 0
+};
+
+typedef std::vector<bool> seh_block_set;
+
+struct seh_body
+{
+    basic_block begin;
+    basic_block end;
+    basic_block filter;
+    basic_block except;
+    int first_line;
+    int last_line;
+    seh_block_set blocks;
+    size_t count;
+};
+
+struct seh_order_pass : rtl_opt_pass
+{
+    seh_order_pass(gcc::context* ctxt)
+        : rtl_opt_pass(seh_order_pass_data, ctxt)
+    {
+    }
+
+    bool gate(function* fun) final override
+    {
+        /* seh_decls has the declaration of a template, not those of its instances */
+        if (optimize <= 0 || !seh_seen)
+            return false;
+
+        basic_block bb;
+        FOR_EACH_BB_FN(bb, fun)
+        {
+            if (get_names(bb) != NULL_RTX)
+                return true;
+        }
+        return false;
+    }
+
+    /* The statement that names the labels of a scope (_SEH3$_EMIT_DEFS_AND_PRAGMA) */
+    static rtx get_names(basic_block bb)
+    {
+        rtx_insn* insn = BB_END(bb);
+        rtx names;
+        if (!JUMP_P(insn) || (names = extract_asm_operands(PATTERN(insn))) == NULL_RTX ||
+            strstr(ASM_OPERANDS_TEMPLATE(names), "__seh2$$begin_try__") == NULL)
+        {
+            return NULL_RTX;
+        }
+        return names;
+    }
+
+    /*
+     * The blocks that control reaches from the start without passing a stop.
+     * GCC takes the statement that names the labels for a jump to them.
+     */
+    static seh_block_set reach(function* fun, basic_block start, const seh_block_set& stops, bool backwards)
+    {
+        seh_block_set seen(last_basic_block_for_fn(fun), false);
+        std::vector<basic_block> work(1, start);
+        edge e;
+        edge_iterator ei;
+
+        while (!work.empty())
+        {
+            basic_block bb = work.back();
+            work.pop_back();
+            FOR_EACH_EDGE(e, ei, backwards ? bb->preds : bb->succs)
+            {
+                basic_block next = backwards ? e->src : e->dest;
+                if (!(e->flags & EDGE_FALLTHRU) && get_names(e->src) != NULL_RTX)
+                    continue;
+                if (seen[next->index] || stops[next->index])
+                    continue;
+                seen[next->index] = true;
+                work.push_back(next);
+            }
+        }
+        return seen;
+    }
+
+    static bool find_body(function* fun, basic_block bb, seh_body* body)
+    {
+        rtx labels = get_names(bb);
+        if (labels == NULL_RTX || ASM_OPERANDS_LABEL_LENGTH(labels) != 4)
+            return false;
+
+        static const char prefix[] = "__seh2$$begin_try__";
+        const char* name = strstr(ASM_OPERANDS_TEMPLATE(labels), prefix);
+        basic_block* blocks[4] = { &body->begin, &body->end, &body->filter, &body->except };
+        for (int i = 0; i < 4; i++)
+            *blocks[i] = BLOCK_FOR_INSN(XEXP(ASM_OPERANDS_LABEL(labels, i), 0));
+
+        body->first_line = 0;
+        body->last_line = -1;
+        unsigned int number = strtoul(name + sizeof(prefix) - 1, NULL, 10);
+        for (auto& lines : seh_body_lines[fun->decl])
+        {
+            if (lines.name == number)
+            {
+                body->first_line = lines.begin;
+                body->last_line = lines.end;
+            }
+        }
+        return true;
+    }
+
+    /* Whether the block comes from a source line of the try body */
+    static bool is_in_lines(basic_block bb, const seh_body& body)
+    {
+        rtx_insn* insn;
+        FOR_BB_INSNS(bb, insn)
+        {
+            if (!NONDEBUG_INSN_P(insn) || !INSN_HAS_LOCATION(insn))
+                continue;
+
+            /* Where the outermost function inlined there was called */
+            location_t loc = INSN_LOCATION(insn);
+            for (tree block = LOCATION_BLOCK(loc);
+                 block != NULL_TREE && TREE_CODE(block) == BLOCK;
+                 block = BLOCK_SUPERCONTEXT(block))
+            {
+                if (inlined_function_outer_scope_p(block))
+                    loc = BLOCK_SOURCE_LOCATION(block);
+            }
+
+            int line = LOCATION_LINE(loc);
+            if (line >= body.first_line && line <= body.last_line)
+                return true;
+        }
+        return false;
+    }
+
+    static void find_blocks(function* fun, seh_body* body)
+    {
+        size_t count = last_basic_block_for_fn(fun);
+        seh_block_set stops(count, false);
+
+        /* What the end can be reached from, without leaving the body */
+        stops[body->begin->index] = true;
+        seh_block_set outside = reach(fun, ENTRY_BLOCK_PTR_FOR_FN(fun), stops, false);
+        stops[body->end->index] = true;
+        stops[body->filter->index] = true;
+        stops[body->except->index] = true;
+        stops[EXIT_BLOCK_PTR_FOR_FN(fun)->index] = true;
+        seh_block_set inside = reach(fun, body->begin, stops, false);
+        seh_block_set before = reach(fun, body->end, stops, true);
+        seh_block_set exits = reach(fun, EXIT_BLOCK_PTR_FOR_FN(fun), seh_block_set(count, false), true);
+
+        body->blocks.assign(count, false);
+        body->count = 0;
+        basic_block bb;
+        FOR_EACH_BB_FN(bb, fun)
+        {
+            int i = bb->index;
+            if (!inside[i])
+                continue;
+
+            /*
+             * Or a way out of the body: a call that does not return, such as
+             * the raise of an exception, or a statement of the body that ends
+             * with a jump out of it.
+             */
+            if (before[i] || (!outside[i] && (!exits[i] || is_in_lines(bb, *body))))
+            {
+                body->blocks[i] = true;
+                body->count++;
+            }
+        }
+    }
+
+    unsigned int execute(function* fun) final override
+    {
+        std::vector<seh_body> bodies;
+        std::vector<basic_block> order;
+        basic_block bb;
+
+        /* As pass_reorder_blocks does it. This may remove blocks, so it goes first. */
+        cfg_layout_initialize(0);
+
+        FOR_EACH_BB_FN(bb, fun)
+        {
+            seh_body body;
+            order.push_back(bb);
+            if (find_body(fun, bb, &body))
+            {
+                find_blocks(fun, &body);
+                bodies.push_back(body);
+            }
+        }
+        seh_body_lines.erase(fun->decl);
+
+        /* A nested try body moves along with the outer one, so that goes first */
+        std::stable_sort(bodies.begin(), bodies.end(),
+                         [](const seh_body& a, const seh_body& b) { return a.count > b.count; });
+
+        for (auto& body : bodies)
+        {
+            std::vector<basic_block> kept, moved;
+            bool in_range = false, seen_begin = false;
+
+            for (auto block : order)
+            {
+                if (block == body.begin)
+                    in_range = seen_begin = true;
+                else if (block == body.end)
+                {
+                    if (!seen_begin)
+                    {
+                        error_at(DECL_SOURCE_LOCATION(fun->decl),
+                                 "the end of a %<__try%> in %qD comes before its start", fun->decl);
+                        break;
+                    }
+                    in_range = false;
+                }
+
+                if (body.blocks[block->index] && !in_range)
+                    moved.push_back(block);
+                else
+                    kept.push_back(block);
+            }
+            if (moved.empty() || kept.size() + moved.size() != order.size())
+                continue;
+
+            kept.insert(std::find(kept.begin(), kept.end(), body.end), moved.begin(), moved.end());
+            order.swap(kept);
+        }
+
+        /* This adds the jumps that are needed */
+        for (size_t i = 0; i + 1 < order.size(); i++)
+            order[i]->aux = order[i + 1];
+        order.back()->aux = NULL;
+        cfg_layout_finalize();
+        return 0;
+    }
+};
+
+/*
  * The exception dispatcher leaves a try body anywhere, and enters the filter,
  * the __except and the __finally with other registers. GCC knows nothing of
  * these jumps: it may keep a variable that changes in the body in a register,
@@ -300,6 +563,8 @@ struct seh_scope
     size_t body_begin;
     size_t handler_begin;
     bool in_handler;
+    int begin_line;
+    int end_line;
 };
 
 struct seh_variable
@@ -315,6 +580,7 @@ struct seh_walk
     std::vector<seh_part> parts;
     std::unordered_map<tree, seh_variable> variables;
     std::unordered_map<tree, bool> save_exprs;
+    std::vector<seh_lines> lines;
 };
 
 static
@@ -327,7 +593,7 @@ seh_walk_label(seh_walk* walk, tree label)
 
     if (strcmp(name, "__seh2$$begin_try__") == 0)
     {
-        walk->scopes.push_back({walk->position, 0, false});
+        walk->scopes.push_back({walk->position, 0, false, (int)DECL_SOURCE_LINE(label), 0});
         return;
     }
     if (walk->scopes.empty())
@@ -337,6 +603,7 @@ seh_walk_label(seh_walk* walk, tree label)
     if (strcmp(name, "__seh2$$end_try__") == 0)
     {
         walk->parts.push_back({scope.body_begin, walk->position});
+        scope.end_line = DECL_SOURCE_LINE(label);
     }
     else if (strcmp(name, "__seh2$$filter_funclet__") == 0)
     {
@@ -364,6 +631,25 @@ seh_walk_label(seh_walk* walk, tree label)
             walk->parts.push_back({scope.handler_begin, walk->position});
         walk->scopes.pop_back();
     }
+}
+
+/* The statement that names the labels follows the end of the try body */
+static
+void
+seh_walk_asm(seh_walk* walk, tree statement)
+{
+    static const char prefix[] = "__seh2$$begin_try__";
+    tree text = ASM_STRING(statement);
+
+    if (walk->scopes.empty() || text == NULL_TREE || TREE_CODE(text) != STRING_CST)
+        return;
+
+    const char* name = strstr(TREE_STRING_POINTER(text), prefix);
+    if (name == NULL || strstr(name, "%l0") == NULL)
+        return;
+
+    walk->lines.push_back({(unsigned int)strtoul(name + sizeof(prefix) - 1, NULL, 10),
+                           walk->scopes.back().begin_line, walk->scopes.back().end_line});
 }
 
 /* Note a change of the variable that the expression is, or is a part of */
@@ -419,6 +705,7 @@ seh_walk_tree(tree* tp, int* walk_subtrees, void* data)
             break;
 
         case ASM_EXPR:
+            seh_walk_asm(walk, t);
             for (tree out = ASM_OUTPUTS(t); out != NULL_TREE; out = TREE_CHAIN(out))
                 seh_walk_change(walk, TREE_VALUE(out));
             break;
@@ -466,6 +753,8 @@ keep_seh_variables_in_memory(void* event_data, void* UNUSED user_data)
 
     seh_walk walk = {};
     walk_tree(&DECL_SAVED_TREE(fndef), seh_walk_tree, &walk, NULL);
+    if (!walk.lines.empty())
+        seh_body_lines[fndef] = walk.lines;
 
     for (auto& item : walk.variables)
     {
@@ -508,10 +797,18 @@ int plugin_init(struct plugin_name_args   *info,  /* Argument infor */
 
     /*
      * The scope table describes each try body as one address range, so its
-     * basic blocks must stay in source order and in one section.
+     * basic blocks must stay in source order and in one section. That still
+     * leaves the copies of blocks to seh_order_pass.
      */
     flag_reorder_blocks = 0;
     flag_reorder_blocks_and_partition = 0;
+
+    struct register_pass_info order_pass;
+    order_pass.pass = new seh_order_pass(g);
+    order_pass.reference_pass_name = "bbro";
+    order_pass.ref_pass_instance_number = 1;
+    order_pass.pos_op = PASS_POS_INSERT_AFTER;
+    register_callback(info->base_name, PLUGIN_PASS_MANAGER_SETUP, NULL, &order_pass);
 
     struct register_pass_info check_pass;
     check_pass.pass = new seh_check_pass(g);
