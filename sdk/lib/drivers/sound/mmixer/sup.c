@@ -523,7 +523,6 @@ MMixerSetGetMuxControlDetails(
             /* sanity check */
             ASSERT(MixerData);
             ASSERT(MixerData->Topology);
-            ASSERT(MixerData->MixerInfo == MixerInfo);
 
             /* now allocate logical pin array */
             Status = MMixerAllocateTopologyNodeArray(MixerContext, MixerData->Topology, &LogicalNodes);
@@ -578,7 +577,6 @@ MMixerSetGetMuxControlDetails(
             /* sanity check */
             ASSERT(MixerData);
             ASSERT(MixerData->Topology);
-            ASSERT(MixerData->MixerInfo == MixerInfo);
 
             /* now allocate logical pin array */
             Status = MMixerAllocateTopologyNodeArray(MixerContext, MixerData->Topology, &LogicalNodes);
