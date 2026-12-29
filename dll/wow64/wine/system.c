@@ -362,7 +362,6 @@ NTSTATUS WINAPI wow64_NtPowerInformation( UINT *args )
     }
 }
 
-#ifndef __REACTOS__
 /**********************************************************************
  *           wow64_NtQueryLicenseValue
  */
@@ -378,7 +377,6 @@ NTSTATUS WINAPI wow64_NtQueryLicenseValue( UINT *args )
 
     return NtQueryLicenseValue( unicode_str_32to64( &str, str32 ), type, buffer, len, retlen );
 }
-#endif
 
 /**********************************************************************
  *           wow64_NtQuerySystemEnvironmentValue

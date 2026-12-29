@@ -312,7 +312,6 @@
     SVC_(GetNextThread, 6)
     SVC_(InitializeNlsFiles, 4)
     SVC_(GetNlsSectionPtr, 5)
-    SVC_(CancelIoFileEx, 3)
     SVC_(QueryLicenseValue, 5)
 /* NTDDI_VISTA = 0x06000000. Use the literal so the assembler preprocessor
  * (which doesn't include sdkddkver.h) gates this correctly too. */

@@ -1037,12 +1037,10 @@ VOID
 NTAPI
 KeFlushQueuedDpcs(VOID)
 {
-    PKTHREAD Thread = KeGetCurrentThread();
-    BOOLEAN WasSystemAffinity = Thread->SystemAffinityActive;
-    KAFFINITY PreviousAffinity = Thread->Affinity;
-    BOOLEAN IsMoved = FALSE;
     ULONG ProcessorIndex;
     PKPRCB TargetPrcb;
+    KAFFINITY OldAffinity = 0;
+    BOOLEAN Switched = FALSE;
 
     PAGED_CODE();
 
@@ -1068,23 +1066,27 @@ KeFlushQueuedDpcs(VOID)
                 /* Request a DPC interrupt */
                 HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
             }
-            else
+            else if (!Switched)
             {
                 /* Attach to the target processor. This will cause a DPC
-                   interrupt on the target processor and flush all DPCs. */
+                   interrupt on the target processor and flush all DPCs.
+                   The caller may have a system affinity of its own (the
+                   shutdown thread is pinned to the boot processor while it
+                   powers the devices down), which is restored below. */
+                OldAffinity = KiSetSystemAffinityThreadSave(TargetPrcb->SetMember);
+                Switched = TRUE;
+            }
+            else
+            {
                 KeSetSystemAffinityThread(TargetPrcb->SetMember);
-                IsMoved = TRUE;
             }
         }
     }
 
-    /* Give the caller back the affinity it had, which may be a system one */
-    if (IsMoved)
+    /* Give the caller back the affinity it had */
+    if (Switched)
     {
-        if (WasSystemAffinity)
-            KeSetSystemAffinityThread(PreviousAffinity);
-        else
-            KeRevertToUserAffinityThread();
+        KiRestoreSystemAffinityThread(OldAffinity);
     }
 }
 

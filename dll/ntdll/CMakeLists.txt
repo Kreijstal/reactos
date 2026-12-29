@@ -47,7 +47,6 @@ include_directories(
 
 add_library(rtl_um OBJECT
     rtl/alpclist.c
-    rtl/license.c
     rtl/libsupp.c
     rtl/uilist.c
     rtl/version.c)

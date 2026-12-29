@@ -5,7 +5,7 @@ add_definitions(
     -D_COMCTL32_
     -D__WINE_COMCTL32_VERSION_MINOR=0)
 
-remove_definitions(-D_WIN32_WINNT=0x502 -DWINVER=0x502)
+remove_definitions(-D_WIN32_WINNT=${REACTOS_TARGET_NT} -DWINVER=${REACTOS_TARGET_NT})
 add_definitions(-D_WIN32_WINNT=0x600 -DWINVER=0x600 -D__WINE_COMCTL32_VERSION=6)
 
 spec2def(comctl32_v6.dll comctl32_v6.spec ADD_IMPORTLIB)

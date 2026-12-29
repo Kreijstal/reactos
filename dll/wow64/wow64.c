@@ -1023,6 +1023,7 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(QueryDefaultUILanguage);
         WINE_WOW_IMPL_CASE(QueryInformationAtom);
         WINE_WOW_IMPL_CASE(QueryInstallUILanguage);
+        WINE_WOW_IMPL_CASE(QueryLicenseValue);
         WINE_WOW_IMPL_CASE(RaiseException);
         WINE_WOW_IMPL_CASE(SetDebugFilterState);
         WINE_WOW_IMPL_CASE(SetDefaultLocale);

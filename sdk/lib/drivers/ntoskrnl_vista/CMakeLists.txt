@@ -11,7 +11,8 @@ list(APPEND SOURCE
     io.c
     ioprop.c
     po.c
-    ke.c)
+    ke.c
+    keaffinity.c)
 
 # The kernel has the power framework from NT 6.2 on; these stubs would hide it
 if(DLL_EXPORT_VERSION LESS 0x602)
