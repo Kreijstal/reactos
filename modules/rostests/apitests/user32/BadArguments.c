@@ -62,6 +62,48 @@ TestGetClassInfo(VOID)
     HeapFree(GetProcessHeap(), 0, Buffer);
 }
 
+static
+VOID
+TestGetDCEx(HWND hWnd)
+{
+    HGDIOBJ hObject;
+    HRGN hRgn;
+    HDC hdc;
+    UINT i;
+
+    /* A clip region that does not exist or is something else */
+    for (i = 0; i < 2; i++)
+    {
+        hObject = i ? (HGDIOBJ)CreateSolidBrush(RGB(1, 2, 3)) : (HGDIOBJ)(ULONG_PTR)0x1234;
+        hdc = GetDCEx(hWnd, (HRGN)hObject, DCX_CACHE | DCX_EXCLUDERGN);
+        if (hdc)
+            ReleaseDC(hWnd, hdc);
+        hdc = GetDCEx(hWnd, (HRGN)hObject, DCX_CACHE | DCX_INTERSECTRGN);
+        if (hdc)
+            ReleaseDC(hWnd, hdc);
+        if (i)
+            ok(DeleteObject(hObject), "The brush is gone\n");
+    }
+
+    /* A region that goes away while the DC uses it */
+    hRgn = CreateRectRgn(0, 0, 5, 5);
+    hdc = GetDCEx(hWnd, hRgn, DCX_CACHE | DCX_EXCLUDERGN | DCX_KEEPCLIPRGN);
+    ok(hdc != NULL, "GetDCEx failed\n");
+    ok(DeleteObject(hRgn), "DeleteObject failed\n");
+    ShowWindow(hWnd, SW_SHOW);
+    MoveWindow(hWnd, 10, 10, 30, 30, TRUE);
+    SetPixel(hdc, 1, 1, RGB(0, 0, 0));
+    ReleaseDC(hWnd, hdc);
+
+    /* These need a window */
+    hdc = GetDCEx(NULL, NULL, DCX_CACHE | DCX_INTERSECTUPDATE);
+    ok(hdc != NULL, "GetDCEx failed\n");
+    ReleaseDC(NULL, hdc);
+    hdc = GetDCEx(NULL, (HRGN)1, DCX_CACHE | DCX_INTERSECTRGN);
+    ok(hdc != NULL, "GetDCEx failed\n");
+    ReleaseDC(NULL, hdc);
+}
+
 /* A thread that waits in the kernel for the mouse has to end with its process */
 static
 VOID
@@ -101,6 +143,7 @@ START_TEST(BadArguments)
 
     TestGetClassInfo();
     TestGetCPD(hWnd);
+    TestGetDCEx(hWnd);
     DestroyWindow(hWnd);
     TestDragDetect();
 }

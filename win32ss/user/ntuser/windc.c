@@ -287,9 +287,13 @@ noparent:
    }
    else if ((Flags & DCX_EXCLUDERGN) && Dce->hrgnClip != NULL)
    {
+       /* The program can delete its region at any time */
        PREGION RgnClip = REGION_LockRgn(Dce->hrgnClip);
-       IntGdiCombineRgn(RgnVisible, RgnVisible, RgnClip, RGN_DIFF);
-       REGION_UnlockRgn(RgnClip);
+       if (RgnClip)
+       {
+          IntGdiCombineRgn(RgnVisible, RgnVisible, RgnClip, RGN_DIFF);
+          REGION_UnlockRgn(RgnClip);
+       }
    }
 
    /* Like Windows, the DCs of a window locked by LockWindowUpdate and of its
@@ -407,6 +411,14 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
    {
       Flags &= ~DCX_USESTYLE;
       Flags |= DCX_CACHE;
+
+      /* Without a window there is no window region and nothing to update */
+      Flags &= ~DCX_INTERSECTUPDATE;
+      if (ClipRegion == HRGN_WINDOW)
+      {
+         ClipRegion = NULL;
+         Flags &= ~(DCX_INTERSECTRGN | DCX_EXCLUDERGN);
+      }
    }
 
    if (Flags & DCX_PARENTCLIP) Flags |= DCX_CACHE;
@@ -1087,6 +1099,15 @@ NtUserGetDCEx(HWND hWnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
   {
       goto Exit; // Return NULL
   }
+
+  /* The DC only takes over a region that belongs to the program */
+  if (ClipRegion != NULL && ClipRegion != HRGN_WINDOW &&
+      (GDI_HANDLE_GET_TYPE(ClipRegion) != GDILoObjType_LO_REGION_TYPE ||
+       GreGetObjectOwner(ClipRegion) != GDI_OBJ_HMGR_POWNED))
+  {
+      Flags |= DCX_KEEPCLIPRGN;
+  }
+
   Ret = UserGetDCEx(Wnd, ClipRegion, Flags);
 
 Exit:
