@@ -15,6 +15,9 @@
 #define MODULE_INVOLVED_IN_ARM3
 #include <mm/ARM3/miarm.h>
 
+/* WRITE_WATCH_FLAG_RESET of NtGetWriteWatch, which only user mode headers have */
+#define MI_WRITE_WATCH_FLAG_RESET 0x01
+
 #define MI_MAPPED_COPY_PAGES  14
 #define MI_POOL_COPY_BYTES    512
 #define MI_MAX_TRANSFER_SIZE  64 * 1024
@@ -5190,6 +5193,11 @@ NtGetWriteWatch(IN HANDLE ProcessHandle,
     PAGED_CODE();
 
     //
+    // Check for valid flags
+    //
+    if (Flags & ~(ULONG)MI_WRITE_WATCH_FLAG_RESET) return STATUS_INVALID_PARAMETER_2;
+
+    //
     // Check if we came from user mode
     //
     if (PreviousMode != KernelMode)
@@ -5305,39 +5313,11 @@ NtGetWriteWatch(IN HANDLE ProcessHandle,
     }
 
     //
-    // Oops :(
-    //
-    UNIMPLEMENTED;
-
-    //
-    // Dereference if needed
+    // Memory that keeps track of writes (MEM_WRITE_WATCH) cannot be allocated yet,
+    // so there is none in this range. Do not report that nothing was written.
     //
     if (ProcessHandle != NtCurrentProcess()) ObDereferenceObject(Process);
-
-    //
-    // Enter SEH to return data
-    //
-    _SEH2_TRY
-    {
-        //
-        // Return data to user
-        //
-        *EntriesInUserAddressArray = 0;
-        *Granularity = PAGE_SIZE;
-    }
-    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-    {
-        //
-        // Get exception code
-        //
-        Status = _SEH2_GetExceptionCode();
-    }
-    _SEH2_END;
-
-    //
-    // Return success
-    //
-    return STATUS_SUCCESS;
+    return STATUS_INVALID_PARAMETER_1;
 }
 
 /*
@@ -5409,19 +5389,10 @@ NtResetWriteWatch(IN HANDLE ProcessHandle,
     }
 
     //
-    // Oops :(
-    //
-    UNIMPLEMENTED;
-
-    //
-    // Dereference if needed
+    // See NtGetWriteWatch
     //
     if (ProcessHandle != NtCurrentProcess()) ObDereferenceObject(Process);
-
-    //
-    // Return success
-    //
-    return STATUS_SUCCESS;
+    return STATUS_INVALID_PARAMETER_1;
 }
 
 NTSTATUS

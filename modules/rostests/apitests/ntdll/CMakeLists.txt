@@ -70,6 +70,7 @@ list(APPEND SOURCE
     NtFlushVirtualMemory.c
     NtFreeVirtualMemory.c
     NtGetCurrentProcessorNumberEx.c
+    NtGetWriteWatch.c
     NtImpersonateAnonymousToken.c
     NtLoadUnloadKey.c
     NtCreateSectionHuge.c

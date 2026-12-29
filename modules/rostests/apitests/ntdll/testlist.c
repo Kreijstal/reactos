@@ -55,6 +55,7 @@ extern void func_NtDuplicateToken(void);
 extern void func_NtFilterToken(void);
 extern void func_NtFlushVirtualMemory(void);
 extern void func_NtFreeVirtualMemory(void);
+extern void func_NtGetWriteWatch(void);
 extern void func_NtImpersonateAnonymousToken(void);
 extern void func_NtLoadUnloadKey(void);
 extern void func_NtCreateSectionHuge(void);
@@ -229,6 +230,7 @@ const struct test winetest_testlist[] =
     { "NtFilterToken",                  func_NtFilterToken },
     { "NtFlushVirtualMemory",            func_NtFlushVirtualMemory },
     { "NtFreeVirtualMemory",            func_NtFreeVirtualMemory },
+    { "NtGetWriteWatch",                func_NtGetWriteWatch },
     { "NtImpersonateAnonymousToken",    func_NtImpersonateAnonymousToken },
     { "NtLoadUnloadKey",                func_NtLoadUnloadKey },
     { "NtCreateSectionHuge",            func_NtCreateSectionHuge },
