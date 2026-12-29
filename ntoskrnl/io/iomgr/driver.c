@@ -830,7 +830,13 @@ LdrProcessDriverModule(PLDR_DATA_TABLE_ENTRY LdrEntry,
     ExFreePoolWithTag(Buffer, TAG_LDR_WSTR);
 
     /* Check the result of the imports resolution */
-    if (!NT_SUCCESS(Status)) return Status;
+    if (!NT_SUCCESS(Status))
+    {
+        /* The low bit marks a name that we have to free */
+        if ((ULONG_PTR)MissingDriverName & 1)
+            ExFreePoolWithTag((PVOID)((ULONG_PTR)MissingDriverName & ~1), TAG_LDR_WSTR);
+        return Status;
+    }
 
     /* Return */
     *ModuleObject = LdrEntry;

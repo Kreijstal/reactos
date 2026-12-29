@@ -361,6 +361,7 @@ list(APPEND KMTEST_SOURCE
     ntos_io/NtfsChkdsk_user.c
     ntos_kd/NtSystemDebugControl.c
     ntos_mm/MmMapLockedPagesSpecifyCache_user.c
+    ntos_mm/MmImportSearch_user.c
     ntos_mm/MmLockedExit_user.c
     ntos_mm/MmPageoutSysView_user.c
     ntos_mm/MmDeleteSection_user.c
@@ -379,7 +380,7 @@ list(APPEND KMTEST_SOURCE
 add_executable(kmtest ${KMTEST_SOURCE})
 set_module_type(kmtest win32cui)
 target_link_libraries(kmtest ${PSEH_LIB})
-add_importlibs(kmtest fltlib advapi32 setupapi ws2_32 iphlpapi msvcrt kernel32 ntdll)
+add_importlibs(kmtest fltlib advapi32 setupapi ws2_32 iphlpapi psapi msvcrt kernel32 ntdll)
 target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=${REACTOS_TARGET_NTDDI})
 #add_pch(kmtest include/kmt_test.h)
 add_rostests_file(TARGET kmtest)
@@ -412,6 +413,8 @@ add_dependencies(kmtest_drivers
     netcxtun21_drv
     netcxproto_drv
     mmmaplockedpagesspecifycache_drv
+    mmimportsearch_drv
+    mmimportlib
     mmlockedexit_drv
     mmpageoutsysview_drv
     ntcreatesection_drv

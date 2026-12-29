@@ -162,7 +162,7 @@ WdfRegisterLibrary(
     _In_ PUNICODE_STRING ServicePath,
     _In_ PCUNICODE_STRING LibraryDeviceName);
 
-VOID
+NTSTATUS
 NTAPI
 DllUnload(VOID);
 

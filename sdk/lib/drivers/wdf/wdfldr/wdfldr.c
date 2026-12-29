@@ -178,13 +178,13 @@ DllInitialize(
 }
 
 
-VOID
+NTSTATUS
 NTAPI
 DllUnload(VOID)
 {
     if (gAlreadyUnloaded)
     {
-        return;
+        return STATUS_SUCCESS;
     }
 
     DPRINT_TRACE_ENTRY();
@@ -216,6 +216,7 @@ DllUnload(VOID)
 
     ExDeleteResourceLite(&WdfLdrGlobals.LoadedModulesListLock);
     DPRINT_TRACE_EXIT();
+    return STATUS_SUCCESS;
 }
 
 /**

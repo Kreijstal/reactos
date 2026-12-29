@@ -32,6 +32,22 @@ target_compile_definitions(mmmaplockedpagesspecifycache_drv PRIVATE KMT_STANDALO
 add_rostests_file(TARGET mmmaplockedpagesspecifycache_drv)
 
 #
+# MmImportSearch
+#
+spec2def(mmimportlib.sys mmimportlib.spec ADD_IMPORTLIB)
+add_library(mmimportlib MODULE
+    MmImportSearch_lib.c
+    ${CMAKE_CURRENT_BINARY_DIR}/mmimportlib.def)
+set_module_type(mmimportlib kernelmodedriver)
+add_importlibs(mmimportlib ntoskrnl hal)
+add_rostests_file(TARGET mmimportlib)
+
+add_library(mmimportsearch_drv MODULE MmImportSearch_drv.c)
+set_module_type(mmimportsearch_drv kernelmodedriver)
+add_importlibs(mmimportsearch_drv mmimportlib ntoskrnl hal)
+add_rostests_file(TARGET mmimportsearch_drv)
+
+#
 # MmLockedExit
 #
 list(APPEND MMLOCKEDEXIT_DRV_SOURCE

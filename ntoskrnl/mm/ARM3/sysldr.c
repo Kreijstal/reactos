@@ -1157,6 +1157,79 @@ Done:
     return STATUS_SUCCESS;
 }
 
+/*
+ * Loads an image that another image imports from. The folder of the importer
+ * comes first, then its drivers subfolder (win32k and GDI drivers live in
+ * system32), then the system folders: a driver may be installed anywhere,
+ * for example in the driver store.
+ *
+ * ImportPath receives the last path that was tried, for the caller to free
+ * from the pool; its buffer is NULL if there was no memory for it.
+ */
+static
+NTSTATUS
+MiLoadImportedImage(
+    _In_ PCUNICODE_STRING ImportName,
+    _In_ PCUNICODE_STRING ImporterDirectory,
+    _In_opt_ PUNICODE_STRING NamePrefix,
+    _Out_ PUNICODE_STRING ImportPath,
+    _Out_ PLDR_DATA_TABLE_ENTRY *ImportEntry,
+    _Out_ PVOID *ImportBase)
+{
+    static const UNICODE_STRING NoDirectory = RTL_CONSTANT_STRING(L"");
+    static const UNICODE_STRING DriversDirectory = RTL_CONSTANT_STRING(L"drivers\\");
+    static const UNICODE_STRING SystemDirectory = RTL_CONSTANT_STRING(L"\\SystemRoot\\System32\\");
+    const struct
+    {
+        PCUNICODE_STRING Directory;
+        PCUNICODE_STRING SubDirectory;
+    } SearchPath[] =
+    {
+        { ImporterDirectory, &NoDirectory },
+        { ImporterDirectory, &DriversDirectory },
+        { &SystemDirectory, &DriversDirectory },
+        { &SystemDirectory, &NoDirectory },
+    };
+    NTSTATUS Status = STATUS_OBJECT_NAME_NOT_FOUND;
+    ULONG Length;
+    ULONG i;
+
+    PAGED_CODE();
+
+    /* Get a buffer that is large enough for every path */
+    RtlInitEmptyUnicodeString(ImportPath, NULL, 0);
+    Length = max(ImporterDirectory->Length, SystemDirectory.Length) +
+             DriversDirectory.Length + ImportName->Length + sizeof(UNICODE_NULL);
+    if (Length > UNICODE_STRING_MAX_BYTES)
+        return STATUS_NAME_TOO_LONG;
+
+    ImportPath->Buffer = ExAllocatePoolWithTag(NonPagedPool, Length, TAG_LDR_WSTR);
+    if (!ImportPath->Buffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    ImportPath->MaximumLength = (USHORT)Length;
+
+    for (i = 0; i < RTL_NUMBER_OF(SearchPath); i++)
+    {
+        RtlCopyUnicodeString(ImportPath, SearchPath[i].Directory);
+        RtlAppendUnicodeStringToString(ImportPath, SearchPath[i].SubDirectory);
+        RtlAppendUnicodeStringToString(ImportPath, ImportName);
+
+        Status = MmLoadSystemImage(ImportPath,
+                                   NamePrefix,
+                                   NULL,
+                                   FALSE,
+                                   (PVOID *)ImportEntry,
+                                   ImportBase);
+        if ((Status != STATUS_OBJECT_NAME_NOT_FOUND) &&
+            (Status != STATUS_OBJECT_PATH_NOT_FOUND))
+        {
+            break;
+        }
+    }
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 MiResolveImageReferences(IN PVOID ImageBase,
@@ -1166,7 +1239,6 @@ MiResolveImageReferences(IN PVOID ImageBase,
                          OUT PWCHAR *MissingDriver,
                          OUT PLOAD_IMPORTS *LoadImports)
 {
-    static UNICODE_STRING DriversFolderName = RTL_CONSTANT_STRING(L"drivers\\");
     PCHAR MissingApiBuffer = *MissingApi, ImportName;
     PIMAGE_IMPORT_DESCRIPTOR ImportDescriptor, CurrentImport;
     ULONG ImportSize, ImportCount = 0, LoadedImportsSize, ExportSize;
@@ -1188,8 +1260,9 @@ MiResolveImageReferences(IN PVOID ImageBase,
     DPRINT("%s - ImageBase: %p. ImageFileDirectory: %wZ\n",
            __FUNCTION__, ImageBase, ImageFileDirectory);
 
-    /* No name string buffer yet */
-    NameString.Buffer = NULL;
+    /* No name string buffer and no missing driver yet */
+    RtlInitEmptyUnicodeString(&NameString, NULL, 0);
+    *MissingDriver = NULL;
 
     /* Assume no imports */
     *LoadImports = MM_SYSLDR_NO_IMPORTS;
@@ -1298,8 +1371,8 @@ MiResolveImageReferences(IN PVOID ImageBase,
         if (NamePrefix) DPRINT1("Name Prefix not yet supported!\n");
 
         /* Remember that we haven't loaded the import at this point */
-CheckDllState:
         Loaded = FALSE;
+CheckDllState:
         ImportBase = NULL;
 
         /* Loop the driver list */
@@ -1317,7 +1390,7 @@ CheckDllState:
                 /* Get the base address */
                 ImportBase = LdrEntry->DllBase;
 
-                /* Check if we haven't loaded yet, and we need references */
+                /* An image that we just loaded already has our reference */
                 if (!(Loaded) && (ReferenceNeeded))
                 {
                     /* Make sure we're not already loading */
@@ -1339,83 +1412,21 @@ CheckDllState:
         /* Check if we haven't loaded the import yet */
         if (!ImportBase)
         {
-            /* Setup the import DLL name */
-            DllName.MaximumLength = NameString.Length +
-                                    ImageFileDirectory->Length +
-                                    sizeof(UNICODE_NULL);
-            DllName.Buffer = ExAllocatePoolWithTag(NonPagedPool,
-                                                   DllName.MaximumLength,
-                                                   TAG_LDR_WSTR);
-            if (!DllName.Buffer)
-            {
-                /* We're out of resources */
-                Status = STATUS_INSUFFICIENT_RESOURCES;
-                goto Failure;
-            }
-
-            /* Add the import name to the base directory */
-            RtlCopyUnicodeString(&DllName, ImageFileDirectory);
-            RtlAppendUnicodeStringToString(&DllName,
-                                           &NameString);
-
-            /* Load the image */
-            Status = MmLoadSystemImage(&DllName,
-                                       NamePrefix,
-                                       NULL,
-                                       FALSE,
-                                       (PVOID *)&DllEntry,
-                                       &DllBase);
-
-            /* win32k / GDI drivers can also import from system32 folder */
-            if ((Status == STATUS_OBJECT_NAME_NOT_FOUND) &&
-                (MI_IS_SESSION_ADDRESS(ImageBase) || 1)) // HACK
-            {
-                /* Free the old name buffer */
-                ExFreePoolWithTag(DllName.Buffer, TAG_LDR_WSTR);
-
-                /* Calculate size for a string the adds 'drivers\' */
-                DllName.MaximumLength += DriversFolderName.Length;
-
-                /* Allocate the new buffer */
-                DllName.Buffer = ExAllocatePoolWithTag(NonPagedPool,
-                                                       DllName.MaximumLength,
-                                                       TAG_LDR_WSTR);
-                if (!DllName.Buffer)
-                {
-                    /* We're out of resources */
-                    Status = STATUS_INSUFFICIENT_RESOURCES;
-                    goto Failure;
-                }
-
-                /* Copy image directory and append 'drivers\' folder name */
-                RtlCopyUnicodeString(&DllName, ImageFileDirectory);
-                RtlAppendUnicodeStringToString(&DllName, &DriversFolderName);
-
-                /* Now add the import name */
-                RtlAppendUnicodeStringToString(&DllName, &NameString);
-
-                /* Try once again to load the image */
-                Status = MmLoadSystemImage(&DllName,
-                                           NamePrefix,
-                                           NULL,
-                                           FALSE,
-                                           (PVOID *)&DllEntry,
-                                           &DllBase);
-            }
-
+            /* Find and load it */
+            Status = MiLoadImportedImage(&NameString,
+                                         ImageFileDirectory,
+                                         NamePrefix,
+                                         &DllName,
+                                         &DllEntry,
+                                         &DllBase);
             if (!NT_SUCCESS(Status))
             {
-                /* Fill out the information for the error */
-                *MissingDriver = DllName.Buffer;
-                *(PULONG)MissingDriver |= 1;
+                DPRINT1("Failed to load dependency: %wZ\n", &NameString);
+
+                /* The caller frees the path, the low bit tells it to */
                 *MissingApi = NULL;
-
-                DPRINT1("Failed to load dependency: %wZ\n", &DllName);
-
-                /* Don't free the name */
-                DllName.Buffer = NULL;
-
-                /* Cleanup and return */
+                *MissingDriver = DllName.Buffer;
+                if (DllName.Buffer) *(PULONG_PTR)MissingDriver |= 1;
                 goto Failure;
             }
 
@@ -1433,10 +1444,11 @@ CheckDllState:
             Status = MmCallDllInitialize(DllEntry, &PsLoadedModuleList);
             if (!NT_SUCCESS(Status))
             {
-                /* We failed, unload the image */
+                /* We failed, unload the image and give up */
+                DPRINT1("DllInitialize of %wZ failed with status 0x%x\n", &NameString, Status);
                 MmUnloadSystemImage(DllEntry);
-                ERROR_DBGBREAK("MmCallDllInitialize failed with status 0x%x\n", Status);
-                Loaded = FALSE;
+                *MissingApi = NULL;
+                goto Failure;
             }
 
             /* Loop again to make sure that everything is OK */
@@ -1575,6 +1587,19 @@ CheckDllState:
     return STATUS_SUCCESS;
 
 Failure:
+
+    /* The name of the driver may go away together with its image, copy it */
+    if ((*MissingDriver) && !(*(PULONG_PTR)MissingDriver & 1))
+    {
+        ExportSize = (ULONG)(wcslen(*MissingDriver) + 1) * sizeof(WCHAR);
+        DllName.Buffer = ExAllocatePoolWithTag(NonPagedPool, ExportSize, TAG_LDR_WSTR);
+        if (DllName.Buffer)
+        {
+            RtlCopyMemory(DllName.Buffer, *MissingDriver, ExportSize);
+            *(PULONG_PTR)&DllName.Buffer |= 1;
+        }
+        *MissingDriver = DllName.Buffer;
+    }
 
     /* Cleanup and return */
     RtlFreeUnicodeString(&NameString);
