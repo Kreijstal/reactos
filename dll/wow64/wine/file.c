@@ -71,6 +71,7 @@ AllocIosbStorage(PIO_STATUS_BLOCK32 StatusBlock32,
                  PWOW64_IOSB_STORAGE* Result)
 {
     PWOW64_IOSB_STORAGE Current = &IosbStorageHead, NewBlock;
+    BOOLEAN Accessible = TRUE;
     LONG Size;
 
     *Result = NULL;
@@ -78,6 +79,20 @@ AllocIosbStorage(PIO_STATUS_BLOCK32 StatusBlock32,
     /* No block: the service fails as it does for a 64-bit caller */
     if (!StatusBlock32)
         return NULL;
+
+    /* The same goes for one that can't be written: the service refuses it */
+    _SEH2_TRY
+    {
+        InterlockedOr((volatile LONG *)&StatusBlock32->Status, 0);
+        InterlockedOr((volatile LONG *)&StatusBlock32->Information, 0);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Accessible = FALSE;
+    }
+    _SEH2_END;
+    if (!Accessible)
+        return (PIO_STATUS_BLOCK)StatusBlock32;
 
     while (!ClaimIosbStorage(Current))
     {

@@ -993,6 +993,9 @@ Wow64DispatchSystemService(ULONG syscallNum,
         WINE_WOW_IMPL_CASE(AlertThreadByThreadId);
 #endif
         WINE_WOW_IMPL_CASE(AssignProcessToJobObject);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN) /* in sysfuncs.h only from Vista */
+        WINE_WOW_IMPL_CASE(CreateUserProcess);
+#endif
         WINE_WOW_IMPL_CASE(DebugActiveProcess);
         WINE_WOW_IMPL_CASE(FlushWriteBuffer);
         WINE_WOW_IMPL_CASE(GetCurrentProcessorNumberEx);

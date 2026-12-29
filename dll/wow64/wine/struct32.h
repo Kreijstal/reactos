@@ -250,8 +250,6 @@ typedef struct
     PROCESS_STACK_ALLOCATION_INFORMATION32 AllocInfo;
 } PROCESS_STACK_ALLOCATION_INFORMATION_EX32;
 
-#ifndef __REACTOS__
-/* FIXME: this does not compile */
 typedef struct
 {
     ULONG Size;
@@ -290,7 +288,6 @@ typedef struct
         } SuccessState;
     };
 } PS_CREATE_INFO32;
-#endif
 
 typedef struct
 {
