@@ -973,7 +973,7 @@ wow64_NtUserSetImeHotKey(UINT *pArgs)
     DWORD dwHotkeyId = get_ulong(&pArgs);
     UINT uModifiers = get_ulong(&pArgs);
     UINT uVirtualKey = get_ulong(&pArgs);
-    HKL hKl = get_handle(&pArgs);
+    HKL hKl = get_layout(&pArgs);
     DWORD dwAction = get_ulong(&pArgs);
     
     return NtUserSetImeHotKey(dwHotkeyId, uModifiers, uVirtualKey, hKl, dwAction);
@@ -1105,7 +1105,7 @@ wow64_NtUserLoadKeyboardLayoutEx(UINT *pArgs)
     HANDLE hFile32 = get_handle(&pArgs);
     DWORD offTable = get_ulong(&pArgs);
     PKBDTABLE_MULTI_EX32 pMulti32 = get_ptr(&pArgs);
-    HKL hOldKl = get_handle(&pArgs);
+    HKL hOldKl = get_layout(&pArgs);
     PUNICODE_STRING32 pusKLID32 = get_ptr(&pArgs);
     DWORD dwNewKl = get_ulong(&pArgs);
     UINT Flags = get_ulong(&pArgs);

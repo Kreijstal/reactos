@@ -1963,7 +1963,7 @@ static LRESULT call_next_hook( INT code, WPARAM wparam, ULONG lparam, BOOL ansi 
 
 NTSTATUS WINAPI wow64_NtUserActivateKeyboardLayout( UINT *args )
 {
-    HKL layout = get_handle( &args );
+    HKL layout = get_layout( &args );
     UINT flags = get_ulong( &args );
 
     return HandleToUlong( NtUserActivateKeyboardLayout( layout, flags ));
@@ -3959,7 +3959,7 @@ NTSTATUS WINAPI wow64_NtUserMapVirtualKeyEx( UINT *args )
 #ifdef __REACTOS__
     DWORD keyboardId = get_ulong( &args );
 #endif
-    HKL layout = get_handle( &args );
+    HKL layout = get_layout( &args );
 
 #ifndef __REACTOS__
     return NtUserMapVirtualKeyEx( code, type, layout );
@@ -5583,7 +5583,7 @@ NTSTATUS WINAPI wow64_NtUserToUnicodeEx( UINT *args )
     WCHAR *str = get_ptr( &args );
     int size = get_ulong( &args );
     UINT flags = get_ulong( &args );
-    HKL layout = get_handle( &args );
+    HKL layout = get_layout( &args );
 
     return NtUserToUnicodeEx( virt, scan, state, str, size, flags, layout );
 }
@@ -5746,7 +5746,7 @@ NTSTATUS WINAPI wow64_NtUserValidateRect( UINT *args )
 NTSTATUS WINAPI wow64_NtUserVkKeyScanEx( UINT *args )
 {
     WCHAR chr = get_ulong( &args );
-    HKL layout = get_handle( &args );
+    HKL layout = get_layout( &args );
 
 #ifdef __REACTOS__
     BOOL use_layout = get_ulong( &args );

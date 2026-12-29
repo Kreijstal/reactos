@@ -355,8 +355,8 @@ NTSTATUS WINAPI wow64_NtUserSetSystemCursor(UINT *args)
 
 NTSTATUS WINAPI wow64_NtUserSetThreadLayoutHandles(UINT *args)
 {
-    HKL new_layout = get_handle(&args);
-    HKL old_layout = get_handle(&args);
+    HKL new_layout = get_layout(&args);
+    HKL old_layout = get_layout(&args);
 
     NtUserSetThreadLayoutHandles(new_layout, old_layout);
     return STATUS_SUCCESS;
@@ -373,7 +373,7 @@ NTSTATUS WINAPI wow64_NtUserSetWindowsHookAW(UINT *args)
 
 NTSTATUS WINAPI wow64_NtUserUnloadKeyboardLayout(UINT *args)
 {
-    HKL layout = get_handle(&args);
+    HKL layout = get_layout(&args);
 
     return NtUserUnloadKeyboardLayout(layout);
 }

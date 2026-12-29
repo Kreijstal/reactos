@@ -36,9 +36,33 @@ static void Test_Layout(PCWSTR Name, WORD LangId, UINT Vk, UINT ScanCode, WCHAR 
         UnloadKeyboardLayout(Layout);
 }
 
+/* The handle of a layout with an id of its own has the top bit set */
+static void Test_LayoutWithId(void)
+{
+    HKL Old, Layout;
+
+    Layout = LoadKeyboardLayoutW(L"00010409", KLF_NOTELLSHELL);
+    ok(Layout == (HKL)(LONG_PTR)(LONG)0xF0020409, "layout %p, error %lu\n", Layout, GetLastError());
+    if (!Layout)
+        return;
+
+    SetLastError(0xdeadbeef);
+    Old = ActivateKeyboardLayout(Layout, 0);
+    ok(Old != NULL, "ActivateKeyboardLayout failed, error %lu\n", GetLastError());
+    ok(GetKeyboardLayout(0) == Layout, "layout %p, expected %p\n", GetKeyboardLayout(0), Layout);
+    ok(VkKeyScanExW(L'y', Layout) == 'Y', "key 0x%x\n", VkKeyScanExW(L'y', Layout));
+
+    if (Old && Old != Layout)
+        ok(ActivateKeyboardLayout(Old, 0) == Layout, "Wrong previous layout\n");
+    if (Old != Layout)
+        ok(UnloadKeyboardLayout(Layout), "UnloadKeyboardLayout failed, error %lu\n", GetLastError());
+}
+
 START_TEST(LoadKeyboardLayout)
 {
     Test_Layout(L"00000409", 0x0409, 'Y', 0x15, L'y');
     Test_Layout(L"00000407", 0x0407, 'Y', 0x2C, L'y');
     Test_Layout(L"0000040c", 0x040C, 'A', 0x10, L'a');
+    Test_Layout(L"00010409", 0x0409, 'Y', 0x14, L'y');
+    Test_LayoutWithId();
 }

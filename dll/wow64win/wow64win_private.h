@@ -194,6 +194,8 @@ static HANDLE UlongToHandleNoSignExtend(ULONG ulong)
 
 #define UlongToHandle(ulong) UlongToHandleNoSignExtend(ulong)
 #define get_handle(ppArgs) UlongToHandle(get_ulong(ppArgs))
+/* Keyboard layouts are sign extended, unlike window handles */
+#define get_layout(ppArgs) ((HKL)LongToHandle(get_ulong(ppArgs)))
 
 typedef struct
 {
