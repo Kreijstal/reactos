@@ -229,7 +229,7 @@ MMixerCreateDestinationLine(
 
     /* allocate a mixer destination line */
     DestinationLine = (LPMIXERLINE_EXT) MixerContext->Alloc(sizeof(MIXERLINE_EXT));
-    if (!MixerInfo)
+    if (!DestinationLine)
     {
         /* no memory */
         return MM_STATUS_NO_MEMORY;
@@ -1384,12 +1384,6 @@ MMixerHandlePhysicalConnection(
 
     DPRINT("Name %S, Pin %lu bInput %lu\n", OutConnection->SymbolicLinkName, OutConnection->Pin, bInput);
 
-    /* sanity check */
-    ASSERT(MixerData->MixerInfo == NULL || MixerData->MixerInfo == MixerInfo);
-
-    /* associate with mixer */
-    MixerData->MixerInfo = MixerInfo;
-
     if (MixerData->Topology == NULL)
     {
         /* construct new topology */
@@ -1408,6 +1402,18 @@ MMixerHandlePhysicalConnection(
         /* re-use existing topology */
         Topology = MixerData->Topology;
     }
+
+    MMixerGetTopologyPinCount(Topology, &PinsCount);
+    if (OutConnection->Pin >= PinsCount)
+    {
+        /* the connection leads to a pin that the filter does not have */
+        return MM_STATUS_UNSUCCESSFUL;
+    }
+
+    /* Associate with mixer. Several filters can be connected to this one: the
+     * first of them gets the lines that belong to none */
+    if (!MixerData->MixerInfo)
+        MixerData->MixerInfo = MixerInfo;
 
     /* mark pin as consumed */
     MMixerSetTopologyPinReserved(Topology, OutConnection->Pin);
@@ -1445,8 +1451,12 @@ MMixerHandlePhysicalConnection(
          */
         MMixerApplyOutputFilterHack(MixerContext, MixerData, MixerData->hDevice, &PinsCount, Pins);
 
-        /* sanity checks */
-        ASSERT(PinsCount != 0);
+        if (PinsCount == 0)
+        {
+            /* The path ends at this pin, so it is the destination */
+            Pins[0] = OutConnection->Pin;
+            PinsCount = 1;
+        }
         if (PinsCount != 1)
         {
             DPRINT1("MMixerHandlePhysicalConnection Expected 1 pin but got %lu\n", PinsCount);
@@ -1577,8 +1587,13 @@ MMixerInitializeFilter(
     PinsFound = 0;
     MMixerGetAllUpOrDownstreamPinsFromNodeIndex(MixerContext, Topology, NodeIndex, !bInputMixer, &PinsFound, Pins);
 
-    /* if there is no pin found, we have a broken topology */
-    ASSERT(PinsFound != 0);
+    if (PinsFound == 0)
+    {
+        /* no pin leads to the ADC / DAC, so nobody can use it */
+        MixerContext->Free(Pins);
+        Status = MM_STATUS_UNSUCCESSFUL;
+        goto Cleanup;
+    }
 
     /* now create a wave info struct */
     Status = MMixerInitializeWaveInfo(MixerContext, MixerList, MixerData, MixerInfo->MixCaps.szPname, bInputMixer, PinsFound, Pins);
@@ -1619,18 +1634,22 @@ MMixerInitializeFilter(
     PinsFound = 0;
     MMixerGetAllUpOrDownstreamPinsFromNodeIndex(MixerContext, Topology, NodeIndex, bInputMixer, &PinsFound, Pins);
 
-    /* if there is no pin found, we have a broken topology */
-    ASSERT(PinsFound != 0);
-
     /* there should be exactly one bridge pin */
-    ASSERT(PinsFound == 1);
+    if (PinsFound != 1)
+        DPRINT1("Expected 1 bridge pin but got %lu\n", PinsFound);
 
     DPRINT("BridgePin %lu bInputMixer %lu\n", Pins[0], bInputMixer);
 
     /* does the pin have a physical connection */
-    Status = MMixerGetPhysicalConnection(MixerContext, MixerData->hDevice, Pins[0], &OutConnection);
+    if (PinsFound != 0)
+        Status = MMixerGetPhysicalConnection(MixerContext, MixerData->hDevice, Pins[0], &OutConnection);
 
-    if (Status == MM_STATUS_SUCCESS)
+    if (PinsFound == 0)
+    {
+        /* the path ends in the filter: the device works, but has no lines */
+        Status = MM_STATUS_UNSUCCESSFUL;
+    }
+    else if (Status == MM_STATUS_SUCCESS)
     {
         /* mark pin as reserved */
         MMixerSetTopologyPinReserved(Topology, Pins[0]);
@@ -1791,11 +1810,7 @@ MMixerSetupFilter(
             /* increment mixer count */
             (*DeviceCount)++;
         }
-        else
-        {
-            /* reset mixer info in case of error */
-            MixerInfo = NULL;
-        }
+        /* The mixer may be in the list despite an error. The wave in node shares it then */
     }
 
     /* check if the filter has an wave in node */
