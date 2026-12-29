@@ -1288,7 +1288,10 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 #endif
                     {
 #ifdef _WIN32K_
-                        ExFreePoolWithTag(retstr, USERTAG_RTL);
+                        if (retstr)
+                            ExFreePoolWithTag(retstr, USERTAG_RTL);
+                        if (hrgn)
+                            GreDeleteObject(hrgn);
 #else
                         HeapFree (GetProcessHeap(), 0, retstr);
 #endif
@@ -1310,7 +1313,10 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 #endif
                 {
 #ifdef _WIN32K_
-                    ExFreePoolWithTag(retstr, USERTAG_RTL);
+                    if (retstr)
+                        ExFreePoolWithTag(retstr, USERTAG_RTL);
+                    if (hrgn)
+                        GreDeleteObject(hrgn);
 #else
                     HeapFree (GetProcessHeap(), 0, retstr);
 #endif

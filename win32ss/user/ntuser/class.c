@@ -2607,6 +2607,7 @@ NtUserRegisterClassExWOW(
             ERR("NtUserRegisterClassExWOW MenuName Error!\n");
 InvalidParameter:
             EngSetLastError(ERROR_INVALID_PARAMETER);
+            Exception = TRUE;
             _SEH2_LEAVE;
         }
 

@@ -1635,7 +1635,8 @@ NtUserSetWindowsHookEx( HINSTANCE Mod,
        Status = MmCopyFromCaller(&ModuleName,
                                   UnsafeModuleName,
                                   sizeof(UNICODE_STRING));
-       if (NT_SUCCESS(Status) && ModuleName.Length > ModuleName.MaximumLength)
+       if (NT_SUCCESS(Status) &&
+           (ModuleName.Length > ModuleName.MaximumLength || ModuleName.MaximumLength == 0))
           Status = STATUS_INVALID_PARAMETER;
        if (!NT_SUCCESS(Status))
        {

@@ -1564,7 +1564,8 @@ UserMessageWindowProc(PWND pwnd, UINT Msg, WPARAM wParam, LPARAM lParam, LRESULT
         *lResult = (LRESULT)TRUE;
         break;
     case WM_DESTROY:
-        pwnd->fnid |= FNID_DESTROY;
+    case WM_CLOSE:
+        /* Any program can send these. The window exists as long as its desktop */
         break;
     default:
         ERR("UMWP calling IDWP\n");

@@ -9,6 +9,9 @@
 
 typedef ULONG_PTR (NTAPI *FN_NtUserGetCPD)(HWND, ULONG, ULONG_PTR);
 typedef BOOL (NTAPI *FN_NtUserGetClassInfo)(HINSTANCE, PVOID, LPWNDCLASSEXW, LPWSTR *, BOOL);
+typedef DWORD (NTAPI *FN_NtUserPaintMenuBar)(HWND, HDC, ULONG, ULONG, ULONG, BOOL);
+typedef ATOM (NTAPI *FN_NtUserRegisterClassExWOW)(WNDCLASSEXW *, PVOID, PVOID, PVOID, DWORD, DWORD, LPDWORD);
+typedef HHOOK (NTAPI *FN_NtUserSetWindowsHookEx)(HINSTANCE, PVOID, DWORD, INT, HOOKPROC, BOOL);
 
 static
 FARPROC
@@ -104,6 +107,125 @@ TestGetDCEx(HWND hWnd)
     ReleaseDC(NULL, hdc);
 }
 
+static
+VOID
+TestRegisterClass(VOID)
+{
+    FN_NtUserRegisterClassExWOW pRegisterClass;
+    WNDCLASSEXW Class = { sizeof(Class) };
+    struct { USHORT Length, MaximumLength; PCWSTR Buffer; } Name, Bad, Menu;
+    struct { LPSTR pszClientAnsiMenuName; LPWSTR pwszClientUnicodeMenuName; PVOID pusMenuName; } MenuName;
+    ATOM Atom;
+
+    pRegisterClass = (FN_NtUserRegisterClassExWOW)GetSystemCall("NtUserRegisterClassExWOW");
+    if (!pRegisterClass)
+        return;
+
+    Class.lpfnWndProc = DefWindowProcW;
+    Class.hInstance = GetModuleHandleW(NULL);
+    ZeroMemory(&Menu, sizeof(Menu));
+    ZeroMemory(&MenuName, sizeof(MenuName));
+    MenuName.pusMenuName = &Menu;
+    Name.Buffer = L"BadArguments class";
+    Name.Length = wcslen(Name.Buffer) * sizeof(WCHAR);
+    Name.MaximumLength = Name.Length + sizeof(WCHAR);
+    ZeroMemory(&Bad, sizeof(Bad));
+
+    /* Neither a name nor an atom */
+    SetLastError(0xdeadbeef);
+    Atom = pRegisterClass(&Class, &Bad, &Name, &MenuName, 0, 0, NULL);
+    ok(Atom == 0, "Registered\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    Atom = pRegisterClass(&Class, &Name, &Bad, &MenuName, 0, 0, NULL);
+    ok(Atom == 0, "Registered\n");
+
+    /* An odd menu name */
+    Menu.Buffer = L"Menu";
+    SetLastError(0xdeadbeef);
+    Atom = pRegisterClass(&Class, &Name, &Name, &MenuName, 0, 0, NULL);
+    ok(Atom == 0, "Registered\n");
+    ok_long(GetLastError(), ERROR_INVALID_PARAMETER);
+    Menu.Buffer = NULL;
+
+    Atom = pRegisterClass(&Class, &Name, &Name, &MenuName, 0, 0, NULL);
+    ok(Atom != 0, "Not registered: %lu\n", GetLastError());
+    UnregisterClassW(Name.Buffer, Class.hInstance);
+}
+
+static
+LRESULT
+CALLBACK
+HookProc(INT Code, WPARAM wParam, LPARAM lParam)
+{
+    return CallNextHookEx(NULL, Code, wParam, lParam);
+}
+
+static
+VOID
+TestSetWindowsHookEx(VOID)
+{
+    FN_NtUserSetWindowsHookEx pSetWindowsHookEx;
+    struct { USHORT Length, MaximumLength; PWCHAR Buffer; } Name = { 0, 0, NULL };
+    HHOOK hHook;
+
+    pSetWindowsHookEx = (FN_NtUserSetWindowsHookEx)GetSystemCall("NtUserSetWindowsHookEx");
+    if (!pSetWindowsHookEx)
+        return;
+
+    hHook = pSetWindowsHookEx(GetModuleHandleW(NULL), &Name, GetCurrentThreadId(), WH_GETMESSAGE, HookProc, FALSE);
+    ok(hHook == NULL, "A module without a name was accepted\n");
+    if (hHook)
+        UnhookWindowsHookEx(hHook);
+}
+
+static
+VOID
+TestPaintMenuBar(VOID)
+{
+    FN_NtUserPaintMenuBar pPaintMenuBar = (FN_NtUserPaintMenuBar)GetSystemCall("NtUserPaintMenuBar");
+    HMENU hMenu;
+    HWND hWnd;
+
+    if (!pPaintMenuBar)
+        return;
+
+    hMenu = CreateMenu();
+    AppendMenuW(hMenu, MF_STRING, 1, L"&One");
+    AppendMenuW(hMenu, MF_STRING, 2, L"Two\tTabs");
+    hWnd = CreateWindowW(L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, hMenu, NULL, NULL);
+    ok(hWnd != NULL, "CreateWindow failed\n");
+    pPaintMenuBar(hWnd, (HDC)(ULONG_PTR)0x1234, 0, 0, 0, TRUE);
+    pPaintMenuBar(hWnd, NULL, 0, 0, 0, TRUE);
+    ok(IsWindow(hWnd), "The window is gone\n");
+    DestroyWindow(hWnd);
+}
+
+/* The parent of all message-only windows belongs to the system */
+static
+VOID
+TestMessageWindow(VOID)
+{
+    HWND hWnd, hParent;
+
+    hWnd = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+    ok(hWnd != NULL, "CreateWindow failed\n");
+    hParent = GetAncestor(hWnd, GA_PARENT);
+    ok(hParent != NULL && hParent != GetDesktopWindow(), "Unexpected parent %p\n", hParent);
+
+    PostMessageW(hParent, WM_DESTROY, 0, 0);
+    PostMessageW(hParent, WM_CLOSE, 0, 0);
+    SendMessageW(hParent, WM_CLOSE, 0, 0);
+    Sleep(500);
+    ok(IsWindow(hParent), "The parent is gone\n");
+    ok(IsWindow(hWnd), "The window is gone\n");
+    DestroyWindow(hWnd);
+
+    hWnd = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+    ok(hWnd != NULL, "CreateWindow failed\n");
+    ok(GetAncestor(hWnd, GA_PARENT) == hParent, "Another parent\n");
+    DestroyWindow(hWnd);
+}
+
 /* A thread that waits in the kernel for the mouse has to end with its process */
 static
 VOID
@@ -144,6 +266,10 @@ START_TEST(BadArguments)
     TestGetClassInfo();
     TestGetCPD(hWnd);
     TestGetDCEx(hWnd);
+    TestRegisterClass();
+    TestSetWindowsHookEx();
+    TestPaintMenuBar();
+    TestMessageWindow();
     DestroyWindow(hWnd);
     TestDragDetect();
 }
