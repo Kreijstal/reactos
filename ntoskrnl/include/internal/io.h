@@ -1654,6 +1654,14 @@ PiShutdownDeviceActions(VOID);
 //
 CODE_SEG("PAGE")
 VOID
+PiLockDeviceInterfaceState(VOID);
+
+CODE_SEG("PAGE")
+VOID
+PiUnlockDeviceInterfaceState(VOID);
+
+CODE_SEG("PAGE")
+VOID
 PiNotifyDeviceInterfaceChange(
     _In_ LPCGUID Event,
     _In_ LPCGUID InterfaceClassGuid,

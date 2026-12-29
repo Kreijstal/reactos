@@ -1911,6 +1911,9 @@ IoSetDeviceInterfaceState(IN PUNICODE_STRING SymbolicLinkName,
 
     LinkedValue = (Enable ? 1 : 0);
 
+    /* Whoever registers for notifications sees both the new state and its notification, or neither */
+    PiLockDeviceInterfaceState();
+
     RtlInitUnicodeString(&KeyName, L"Linked");
     Status = ZwSetValueKey(ControlHandle,
                            &KeyName,
@@ -1921,6 +1924,7 @@ IoSetDeviceInterfaceState(IN PUNICODE_STRING SymbolicLinkName,
     ZwClose(ControlHandle);
     if (!NT_SUCCESS(Status))
     {
+        PiUnlockDeviceInterfaceState();
         DPRINT1("Failed to write the Linked value\n");
         return Status;
     }
@@ -1929,6 +1933,7 @@ IoSetDeviceInterfaceState(IN PUNICODE_STRING SymbolicLinkName,
     DeviceInstance.Length = (USHORT)((GuidString.Buffer - LinkNameNoPrefix.Buffer - 1) * sizeof(WCHAR));
     if (DeviceInstance.Length == 0)
     {
+        PiUnlockDeviceInterfaceState();
         DPRINT1("No device instance in link name '%wZ'\n", SymbolicLinkName);
         return STATUS_OBJECT_NAME_NOT_FOUND;
     }
@@ -1938,6 +1943,7 @@ IoSetDeviceInterfaceState(IN PUNICODE_STRING SymbolicLinkName,
                                                   TAG_IO);
     if (DeviceInstance.Buffer == NULL)
     {
+        PiUnlockDeviceInterfaceState();
         /* no memory */
         return STATUS_INSUFFICIENT_RESOURCES;
     }
@@ -1958,6 +1964,7 @@ IoSetDeviceInterfaceState(IN PUNICODE_STRING SymbolicLinkName,
 
     if (!PhysicalDeviceObject)
     {
+        PiUnlockDeviceInterfaceState();
         DPRINT1("IopGetDeviceObjectFromDeviceInstance failed to find device object for %wZ\n", &DeviceInstance);
         ExFreePoolWithTag(DeviceInstance.Buffer, TAG_IO);
         return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -1968,6 +1975,7 @@ IoSetDeviceInterfaceState(IN PUNICODE_STRING SymbolicLinkName,
     EventGuid = Enable ? &GUID_DEVICE_INTERFACE_ARRIVAL : &GUID_DEVICE_INTERFACE_REMOVAL;
 
     PiNotifyDeviceInterfaceChange(EventGuid, &DeviceGuid, SymbolicLinkName);
+    PiUnlockDeviceInterfaceState();
     IopQueueDeviceChangeEvent(EventGuid, &DeviceGuid, SymbolicLinkName);
 
     ObDereferenceObject(PhysicalDeviceObject);
