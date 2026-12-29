@@ -66,6 +66,12 @@ typedef struct
     ULONG MaxYResolution;
     ULONG VramSize64K;
 
+    /* The mode of the firmware, which the boot video driver draws in */
+    USHORT InitialXResolution;
+    USHORT InitialYResolution;
+    USHORT InitialBpp;
+    USHORT InitialEnable;
+
     /* The ICD that the OpenGLDriver value of the device key names, if any */
     WCHAR OpenGLDriver[FB_OPENGL_NAME_CHARS];
 } BOCHS_DEVICE_EXTENSION, *PBOCHS_DEVICE_EXTENSION;
