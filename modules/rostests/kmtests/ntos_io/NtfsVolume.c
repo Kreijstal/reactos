@@ -274,6 +274,147 @@ CleanupExtend:
     ZwClose(File);
 }
 
+/* FileDispositionInformationEx and FileRenameInformationEx, for older SDKs */
+#define POSIX_DISPOSITION_CLASS ((FILE_INFORMATION_CLASS)64)
+#define POSIX_RENAME_CLASS      ((FILE_INFORMATION_CLASS)65)
+#define POSIX_DELETE_FLAGS      0x3 /* DELETE | POSIX_SEMANTICS */
+#define POSIX_REPLACE_FLAGS     0x3 /* REPLACE_IF_EXISTS | POSIX_SEMANTICS */
+
+/* Whether the file record of FileId is in use. The file system returns the
+ * next lower one that is if not. */
+static BOOLEAN
+IsRecordInUse(HANDLE Volume, ULONGLONG FileId)
+{
+    NTFS_FILE_RECORD_INPUT_BUFFER Input;
+    PNTFS_FILE_RECORD_OUTPUT_BUFFER Output;
+    const ULONG OutputSize = 8192;
+    BOOLEAN InUse = FALSE;
+    NTSTATUS Status;
+
+    Output = NtfsKmtAlloc(OutputSize);
+    if (Output == NULL) return FALSE;
+    Input.FileReferenceNumber.QuadPart = FileId & 0x0000ffffffffffffULL;
+    Status = NtfsKmtFsctl(Volume, FSCTL_GET_NTFS_FILE_RECORD, &Input, sizeof(Input), Output, OutputSize, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+        InUse = (Output->FileReferenceNumber.QuadPart & 0x0000ffffffffffffULL) == Input.FileReferenceNumber.QuadPart;
+    NtfsKmtFree(Output);
+    return InUse;
+}
+
+static LONGLONG
+QueryFreeClusters(HANDLE Volume)
+{
+    NTFS_VOLUME_DATA_BUFFER Data;
+    NTSTATUS Status;
+
+    Status = NtfsKmtFsctl(Volume, FSCTL_GET_NTFS_VOLUME_DATA, NULL, 0, &Data, sizeof(Data), NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    return NT_SUCCESS(Status) ? Data.FreeClusters.QuadPart : 0;
+}
+
+/* A file that lost its last name while it was open goes with its last handle.
+ * If the volume goes first (a dismount here, a power cut as well), the next
+ * mount has to free it: nothing leads to it any more. */
+static VOID
+TestDeletedOpenFile(WCHAR Letter, PCWSTR Dir, BOOLEAN Replace, BOOLEAN Dismount)
+{
+    WCHAR Path[MAX_PATH], Source[MAX_PATH];
+    UCHAR RenameBuffer[FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + 32 * sizeof(WCHAR)];
+    PFILE_RENAME_INFORMATION Rename = (PFILE_RENAME_INFORMATION)RenameBuffer;
+    static const WCHAR NewName[] = L"deleted-while-open.bin";
+    FILE_ALLOCATION_INFORMATION Allocation;
+    FILE_STANDARD_INFORMATION Standard;
+    HANDLE Volume, First, Second;
+    LONGLONG FreeBefore, FreeAfter;
+    ULONGLONG FileId;
+    ULONG Flags;
+    NTSTATUS Status;
+
+    NtfsKmtJoin(Path, RTL_NUMBER_OF(Path), Dir, NewName);
+    NtfsKmtJoin(Source, RTL_NUMBER_OF(Source), Dir, L"replacement.bin");
+    if (Replace)
+    {
+        Status = NtfsKmtCreateFileWithData(Source, "replacement", 11);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+    }
+    Status = NtfsKmtCreateFileWithData(Path, "deleted", 7);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+
+    Status = NtfsKmtOpenVolume(Letter, FILE_READ_DATA | FILE_WRITE_DATA, &Volume);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) return;
+    FreeBefore = QueryFreeClusters(Volume);
+
+    Status = NtfsKmtCreate(&Second, NULL, Path, GENERIC_READ | GENERIC_WRITE, 0,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           FILE_OPEN, FILE_NON_DIRECTORY_FILE, NULL, 0, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status)) goto Close;
+    Allocation.AllocationSize.QuadPart = 4 * 1024 * 1024;
+    Status = NtfsKmtSetInfo(Second, &Allocation, sizeof(Allocation), FileAllocationInformation);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    FileId = NtfsKmtQueryFileId(Second);
+
+    Status = NtfsKmtCreate(&First, NULL, Replace ? Source : Path, DELETE | SYNCHRONIZE, 0,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           FILE_OPEN, FILE_NON_DIRECTORY_FILE, NULL, 0, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        if (Replace)
+        {
+            RtlZeroMemory(RenameBuffer, sizeof(RenameBuffer));
+            Flags = POSIX_REPLACE_FLAGS;
+            RtlCopyMemory(Rename, &Flags, sizeof(Flags));
+            Rename->FileNameLength = sizeof(NewName) - sizeof(UNICODE_NULL);
+            RtlCopyMemory(Rename->FileName, NewName, Rename->FileNameLength);
+            Status = NtfsKmtSetInfo(First, Rename, sizeof(RenameBuffer), POSIX_RENAME_CLASS);
+        }
+        else
+        {
+            Flags = POSIX_DELETE_FLAGS;
+            Status = NtfsKmtSetInfo(First, &Flags, sizeof(Flags), POSIX_DISPOSITION_CLASS);
+        }
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ZwClose(First);
+    }
+
+    /* The file is whole for the handle it has left, but has no link */
+    ok(IsRecordInUse(Volume, FileId), "the open file lost its record\n");
+    Status = NtfsKmtQueryStandard(Second, &Standard);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status)) ok_eq_ulong(Standard.NumberOfLinks, 0LU);
+    Status = NtfsKmtWrite(Second, 0, "still open", 10, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+
+    if (Dismount)
+    {
+        Status = NtfsKmtFsctl(Volume, FSCTL_DISMOUNT_VOLUME, NULL, 0, NULL, 0, NULL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ZwClose(Second);
+        ZwClose(Volume);
+        Status = NtfsKmtOpenVolume(Letter, FILE_READ_DATA | FILE_WRITE_DATA, &Volume);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (!NT_SUCCESS(Status)) return;
+    }
+    else
+    {
+        ZwClose(Second);
+    }
+
+    ok(!IsRecordInUse(Volume, FileId), "the deleted file kept its record\n");
+    FreeAfter = QueryFreeClusters(Volume);
+    ok(FreeAfter + 64 >= FreeBefore, "%I64d clusters were lost\n", FreeBefore - FreeAfter);
+Close:
+    ZwClose(Volume);
+    if (Replace)
+    {
+        Status = NtfsKmtDelete(Path);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+    }
+}
+
 START_TEST(NtfsVolumeControl)
 {
     WCHAR Root[MAX_PATH];
@@ -284,6 +425,7 @@ START_TEST(NtfsVolumeControl)
     HANDLE Volume, File;
     ULONGLONG ExpectedSectors = 0;
     BOOLEAN ExtendedFile = FALSE;
+    ULONG i;
     NTFS_VOLUME_DATA_BUFFER VolumeData;
     UCHAR Data[16];
     ULONG_PTR Read;
@@ -397,6 +539,12 @@ START_TEST(NtfsVolumeControl)
         }
         ZwClose(Volume);
     }
+    for (i = 0; i < 4; i++)
+    {
+        trace("deleted open file: %s, %s\n", (i & 1) ? "replaced" : "deleted", (i & 2) ? "dismount" : "close");
+        TestDeletedOpenFile(Letter, Dir, (i & 1) != 0, (i & 2) != 0);
+    }
+
     Status = NtfsKmtDeleteTree(Dir);
     ok_eq_hex(Status, STATUS_SUCCESS);
 }

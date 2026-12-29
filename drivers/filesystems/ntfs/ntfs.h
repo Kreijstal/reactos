@@ -2145,6 +2145,13 @@ NtfsUnlinkFileName(PDEVICE_EXTENSION DeviceExt,
                    PUSHORT LinksLeft);
 
 NTSTATUS
+NtfsParkDeletedFile(PDEVICE_EXTENSION Vcb,
+                    ULONGLONG MftIndex);
+
+VOID
+NtfsEmptyDeletedDirectory(PDEVICE_EXTENSION Vcb);
+
+NTSTATUS
 NtfsDeleteExtensionRecords(PDEVICE_EXTENSION DeviceExt,
                            PFILE_RECORD_HEADER BaseRecord);
 

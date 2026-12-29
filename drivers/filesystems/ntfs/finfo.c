@@ -2816,12 +2816,19 @@ NtfsRetireReplacedLink(PDEVICE_EXTENSION Vcb,
     if (!NT_SUCCESS(Status))
         return Status;
     NtfsSetLinkCount(Vcb, Target->MFTRecordNumber, Links);
-    if (Links == 0 &&
-        !NtfsDeferFileDeletion(Vcb, Target->MFTRecordNumber | ((ULONGLONG)Target->SequenceNumber << 48)))
+    if (Links == 0)
     {
-        Status = NtfsDeleteFileRecord(Vcb, Target->MFTRecordNumber, CaseSensitive);
-        if (NT_SUCCESS(Status))
-            NtfsReleaseFileQuota(Vcb, Target);
+        if (NtfsDeferFileDeletion(Vcb, Target->MFTRecordNumber | ((ULONGLONG)Target->SequenceNumber << 48)))
+        {
+            /* It's open: only chkdsk would find it if the volume goes first */
+            NtfsParkDeletedFile(Vcb, Target->MFTRecordNumber);
+        }
+        else
+        {
+            Status = NtfsDeleteFileRecord(Vcb, Target->MFTRecordNumber, CaseSensitive);
+            if (NT_SUCCESS(Status))
+                NtfsReleaseFileQuota(Vcb, Target);
+        }
     }
     return Status;
 }
@@ -3422,6 +3429,11 @@ NtfsSetLinkInformation(
 
     if (NtfsFCBIsDirectory(Fcb))
         return STATUS_FILE_IS_A_DIRECTORY;
+
+    /* A file that lost its last name goes with its last handle, whatever
+     * names it would get */
+    if (Fcb->LinkCount == 0)
+        return STATUS_ACCESS_DENIED;
 
     Status = NtfsBuildRenamePath(Fcb, TargetFileObject, (PFILE_RENAME_INFORMATION)LinkInfo, BufferLength,
                                  &NewName, &NewPath, &TargetDirMft);

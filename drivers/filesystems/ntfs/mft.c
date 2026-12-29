@@ -6174,6 +6174,272 @@ NtfsUnlinkFileName(PDEVICE_EXTENSION DeviceExt,
     return Status;
 }
 
+/* Finds $Extend\$Deleted, the directory of the files that lost their last name
+ * while they were open. */
+static
+NTSTATUS
+NtfsFindDeletedDirectory(PDEVICE_EXTENSION Vcb,
+                         PULONGLONG MftIndex)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"$Deleted");
+    ULONG FirstEntry = 0;
+    NTSTATUS Status;
+
+    Status = NtfsFindMftRecord(Vcb, NTFS_FILE_EXTEND, &Name, &FirstEntry, FALSE, FALSE, MftIndex, NULL);
+    if (Status == STATUS_OBJECT_PATH_NOT_FOUND)
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+
+    return Status;
+}
+
+/* Creates $Extend\$Deleted, with $Extend's descriptor */
+static
+NTSTATUS
+NtfsCreateDeletedDirectory(PDEVICE_EXTENSION Vcb,
+                           PFILE_RECORD_HEADER Scratch,
+                           PULONGLONG MftIndex)
+{
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(L"$Deleted");
+    PSTANDARD_INFORMATION StdInfo;
+    ULONGLONG Reference;
+    ULONG SecurityId = 0;
+    NTSTATUS Status;
+
+    Status = ReadFileRecord(Vcb, NTFS_FILE_EXTEND, Scratch);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    StdInfo = GetStandardInformationFromRecord(Vcb, Scratch);
+    if (StdInfo != NULL && NtfsHasNtfs3StandardInformation(Vcb, Scratch))
+        SecurityId = StdInfo->SecurityId;
+
+    Status = NtfsCreateFileRecord(Vcb,
+                                  NTFS_FILE_EXTEND | ((ULONGLONG)Scratch->SequenceNumber << 48),
+                                  &Name,
+                                  FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
+                                  TRUE, SecurityId, FALSE, TRUE, &Reference);
+    if (NT_SUCCESS(Status))
+        *MftIndex = Reference & NTFS_MFT_MASK;
+
+    return Status;
+}
+
+/**
+* @name NtfsParkDeletedFile
+* @implemented
+*
+* Gives a file that lost its last name while it's open a name in $Extend\$Deleted, as
+* Windows does. The file goes with its last handle (NtfsDeferFileDeletion); if the volume
+* goes first, NtfsEmptyDeletedDirectory finds it there at the next mount. Without a name
+* it would keep its record and its clusters until chkdsk finds it.
+*
+* @param MftIndex
+* MFT index of the file, whose record has no $FILE_NAME.
+*
+* @remarks
+* The caller holds DirResource and, across this and the removal of the last name,
+* IndexResource exclusively: they are one transaction. A failure leaves the file without a
+* name, which only matters if the volume goes before the last handle.
+*/
+NTSTATUS
+NtfsParkDeletedFile(PDEVICE_EXTENSION Vcb,
+                    ULONGLONG MftIndex)
+{
+    static const WCHAR Digits[] = L"0123456789ABCDEF";
+    UCHAR ValueBuffer[FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + 24 * sizeof(WCHAR)];
+    PFILENAME_ATTRIBUTE Value = (PFILENAME_ATTRIBUTE)ValueBuffer;
+    PFILE_RECORD_HEADER FileRecord;
+    PSTANDARD_INFORMATION StdInfo;
+    PNTFS_ATTR_RECORD Attribute;
+    ULONGLONG DirIndex, Reference;
+    LARGE_INTEGER Now;
+    UNICODE_STRING Name;
+    ULONG i;
+    NTSTATUS Status;
+
+    ASSERT(ExIsResourceAcquiredExclusiveLite(&Vcb->IndexResource));
+
+    /* NTFS before 3.0 has no $Extend */
+    if (Vcb->NtfsInfo.MajorVersion < 3)
+        return STATUS_VOLUME_NOT_UPGRADED;
+
+    FileRecord = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+    if (FileRecord == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = NtfsFindDeletedDirectory(Vcb, &DirIndex);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+        Status = NtfsCreateDeletedDirectory(Vcb, FileRecord, &DirIndex);
+    if (NT_SUCCESS(Status))
+        Status = ReadFileRecord(Vcb, DirIndex, FileRecord);
+    if (NT_SUCCESS(Status) && !(FileRecord->Flags & FRH_DIRECTORY))
+        Status = STATUS_NOT_A_DIRECTORY;
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    RtlZeroMemory(ValueBuffer, sizeof(ValueBuffer));
+    Value->DirectoryFileReferenceNumber = DirIndex | ((ULONGLONG)FileRecord->SequenceNumber << 48);
+
+    Status = ReadFileRecord(Vcb, MftIndex, FileRecord);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+    StdInfo = GetStandardInformationFromRecord(Vcb, FileRecord);
+    if (StdInfo == NULL)
+    {
+        Status = STATUS_FILE_CORRUPT_ERROR;
+        goto Quit;
+    }
+
+    /* The name is the file reference, unique among the files there are, and the time */
+    Reference = MftIndex | ((ULONGLONG)FileRecord->SequenceNumber << 48);
+    KeQuerySystemTime(&Now);
+    for (i = 0; i < 16; i++)
+        Value->Name[i] = Digits[(Reference >> (60 - 4 * i)) & 0xF];
+    for (i = 0; i < 8; i++)
+        Value->Name[16 + i] = Digits[(Now.LowPart >> (28 - 4 * i)) & 0xF];
+    Value->NameLength = 24;
+    Value->NameType = NTFS_FILE_NAME_POSIX;
+    Value->CreationTime = StdInfo->CreationTime;
+    Value->ChangeTime = StdInfo->ChangeTime;
+    Value->LastWriteTime = StdInfo->LastWriteTime;
+    Value->LastAccessTime = StdInfo->LastAccessTime;
+    Value->FileAttributes = StdInfo->FileAttribute;
+
+    Attribute = NtfsBuildFileNameAttribute(Value, sizeof(ValueBuffer));
+    if (Attribute == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Quit;
+    }
+    Status = NtfsAddAttributeToFile(Vcb, FileRecord, Attribute);
+    ExFreePoolWithTag(Attribute, TAG_NTFS);
+    if (NT_SUCCESS(Status))
+        Status = NtfsRecountLinks(Vcb, FileRecord, NULL);
+    if (NT_SUCCESS(Status))
+        Status = UpdateFileRecord(Vcb, MftIndex, FileRecord);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    Status = NtfsAddFilenameToDirectory(Vcb, DirIndex, Reference, Value, TRUE);
+    if (!NT_SUCCESS(Status))
+    {
+        Name.Buffer = Value->Name;
+        Name.Length = Name.MaximumLength = 24 * sizeof(WCHAR);
+        if (!NT_SUCCESS(ReadFileRecord(Vcb, MftIndex, FileRecord)) ||
+            !NT_SUCCESS(NtfsRemoveFileNameAttribute(Vcb, FileRecord, DirIndex, &Name)) ||
+            !NT_SUCCESS(NtfsRecountLinks(Vcb, FileRecord, NULL)) ||
+            !NT_SUCCESS(UpdateFileRecord(Vcb, MftIndex, FileRecord)))
+        {
+            NtfsMarkVolumeCorrupt(Vcb);
+        }
+    }
+
+Quit:
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Deleted file %I64u stays without a name: %lx\n", MftIndex, Status);
+    ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
+    return Status;
+}
+
+/* Whether every name of a file is in the directory DirIndex */
+static
+BOOLEAN
+NtfsIsFileOnlyIn(PDEVICE_EXTENSION Vcb,
+                 ULONGLONG MftIndex,
+                 ULONGLONG DirIndex)
+{
+    PFILE_RECORD_HEADER FileRecord;
+    PFILENAME_ATTRIBUTE *Names;
+    ULONG Count, i;
+    BOOLEAN Result = FALSE;
+    NTSTATUS Status;
+
+    FileRecord = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+    if (FileRecord == NULL)
+        return FALSE;
+
+    Status = ReadFileRecord(Vcb, MftIndex, FileRecord);
+    if (NT_SUCCESS(Status) && (FileRecord->Flags & FRH_DIRECTORY))
+        Status = NtfsIsDirectoryEmpty(Vcb, MftIndex, &Result);
+    else
+        Result = TRUE;
+    if (NT_SUCCESS(Status) && Result)
+        Status = NtfsGetFileNames(Vcb, FileRecord, &Names, &Count);
+    if (NT_SUCCESS(Status) && Result)
+    {
+        Result = (Count != 0);
+        for (i = 0; i < Count; i++)
+        {
+            if ((Names[i]->DirectoryFileReferenceNumber & NTFS_MFT_MASK) != DirIndex)
+                Result = FALSE;
+        }
+        NtfsFreeFileNames(Names, Count);
+    }
+    ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
+
+    return NT_SUCCESS(Status) && Result;
+}
+
+/**
+* @name NtfsEmptyDeletedDirectory
+* @implemented
+*
+* Deletes the files a previous mount left in $Extend\$Deleted: they were open, and the
+* volume went away before their last handle did. Called at mount, before the volume can be
+* opened.
+*/
+VOID
+NtfsEmptyDeletedDirectory(PDEVICE_EXTENSION Vcb)
+{
+    UNICODE_STRING Pattern = RTL_CONSTANT_STRING(L"*");
+    NTFS_LOG_REQUEST LogRequest;
+    ULONGLONG DirIndex, MftIndex;
+    ULONG Kept = 0, Deleted = 0, Entry;
+    NTSTATUS Status;
+
+    if ((Vcb->Flags & VCB_VOLUME_READ_ONLY) || !NtfsGlobalData->EnableWriteSupport ||
+        Vcb->NtfsInfo.MajorVersion < 3 ||
+        !NT_SUCCESS(NtfsFindDeletedDirectory(Vcb, &DirIndex)))
+    {
+        return;
+    }
+
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&Vcb->DirResource, TRUE);
+    for (;;)
+    {
+        Entry = Kept;
+        Status = NtfsFindMftRecord(Vcb, DirIndex, &Pattern, &Entry, TRUE, FALSE, &MftIndex, NULL);
+        if (!NT_SUCCESS(Status))
+            break;
+
+        /* A damaged entry may lead to a file that is still in use */
+        if (!NtfsIsFileOnlyIn(Vcb, MftIndex, DirIndex))
+        {
+            Kept = Entry + 1;
+            continue;
+        }
+
+        NtfsLfsBeginRequest(Vcb->LfsWriter, &LogRequest);
+        Status = NtfsDeleteFileRecord(Vcb, MftIndex, TRUE);
+        NtfsLfsEndRequest(Vcb->LfsWriter, &LogRequest, FALSE);
+        if (!NT_SUCCESS(Status))
+        {
+            NtfsMarkVolumeCorrupt(Vcb);
+            break;
+        }
+        Deleted++;
+    }
+    if (Deleted != 0)
+    {
+        DPRINT1("Deleted %lu files that were open when the volume went away\n", Deleted);
+        if (Vcb->QuotaTracking)
+            NtfsInvalidateQuota(Vcb);
+    }
+    ExReleaseResourceLite(&Vcb->DirResource);
+    KeLeaveCriticalRegion();
+}
+
 /**
 * @name NtfsDeleteFileLink
 * @implemented

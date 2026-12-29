@@ -143,7 +143,15 @@ NtfsApplyPosixDelete(
     NtfsPostUsnChange(DeviceExt, Fcb, (Fcb->LinkCount > 1) ? USN_REASON_HARD_LINK_CHANGE : USN_REASON_FILE_DELETE);
 
     RtlInitUnicodeString(&Name, Fcb->ObjectName + 1);
+
+    /* One transaction: a file without a name left moves to $Extend\$Deleted */
+    KeEnterCriticalRegion();
+    NtfsAcquireIndexExclusive(DeviceExt);
     Status = NtfsUnlinkFileName(DeviceExt, Fcb->MFTIndex, Fcb->ParentMFTIndex, &Name, FALSE, &LinksLeft);
+    if (NT_SUCCESS(Status) && LinksLeft == 0)
+        NtfsParkDeletedFile(DeviceExt, Fcb->MFTIndex);
+    NtfsReleaseIndexExclusive(DeviceExt);
+    KeLeaveCriticalRegion();
     if (!NT_SUCCESS(Status))
     {
         /* Still pending: the last handle deletes it as usual */
