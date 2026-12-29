@@ -79,7 +79,7 @@ BochsReadDispIUnlocked(
     }
 }
 
-CODE_SEG("PAGE")
+/* Not pageable: these hold a spin lock */
 static VOID
 BochsWriteDispI(
     _In_ PBOCHS_DEVICE_EXTENSION DeviceExtension,
@@ -93,7 +93,6 @@ BochsWriteDispI(
     VideoPortReleaseSpinLock(DeviceExtension, DeviceExtension->DispiLock, OldIrql);
 }
 
-CODE_SEG("PAGE")
 static USHORT
 BochsReadDispI(
     _In_ PBOCHS_DEVICE_EXTENSION DeviceExtension,
@@ -109,7 +108,6 @@ BochsReadDispI(
     return Value;
 }
 
-CODE_SEG("PAGE")
 static BOOLEAN
 BochsWriteDispIAndCheck(
     _In_ PBOCHS_DEVICE_EXTENSION DeviceExtension,
@@ -164,6 +162,12 @@ BochsGetControllerInfo(
     USHORT Version;
     WCHAR ChipType[5];
     ULONG SizeInBytes;
+
+    /* Remember the mode before anything changes it */
+    DeviceExtension->InitialXResolution = BochsReadDispI(DeviceExtension, VBE_DISPI_INDEX_XRES);
+    DeviceExtension->InitialYResolution = BochsReadDispI(DeviceExtension, VBE_DISPI_INDEX_YRES);
+    DeviceExtension->InitialBpp = BochsReadDispI(DeviceExtension, VBE_DISPI_INDEX_BPP);
+    DeviceExtension->InitialEnable = BochsReadDispI(DeviceExtension, VBE_DISPI_INDEX_ENABLE);
 
     /* Detect DISPI version */
     for (Version = VBE_DISPI_ID5; Version >= VBE_DISPI_ID0; Version--)
@@ -762,6 +766,33 @@ BochsStartIO(
     return FALSE;
 }
 
+/*
+ * A bugcheck takes the display back. The boot video driver only knows the mode
+ * of the firmware: without it, the text of the blue screen is unreadable.
+ * Called at any IRQL, with the other processors stopped: do not wait for the lock.
+ */
+BOOLEAN NTAPI
+BochsResetHw(
+    _In_ PVOID HwDeviceExtension,
+    _In_ ULONG Columns,
+    _In_ ULONG Rows)
+{
+    PBOCHS_DEVICE_EXTENSION DeviceExtension = HwDeviceExtension;
+
+    BochsWriteDispIUnlocked(DeviceExtension, VBE_DISPI_INDEX_ENABLE, VBE_DISPI_DISABLED);
+    if (!(DeviceExtension->InitialEnable & VBE_DISPI_ENABLED))
+    {
+        /* It was a VGA mode, which the HAL sets */
+        return FALSE;
+    }
+
+    BochsWriteDispIUnlocked(DeviceExtension, VBE_DISPI_INDEX_XRES, DeviceExtension->InitialXResolution);
+    BochsWriteDispIUnlocked(DeviceExtension, VBE_DISPI_INDEX_YRES, DeviceExtension->InitialYResolution);
+    BochsWriteDispIUnlocked(DeviceExtension, VBE_DISPI_INDEX_BPP, DeviceExtension->InitialBpp);
+    BochsWriteDispIUnlocked(DeviceExtension, VBE_DISPI_INDEX_ENABLE, DeviceExtension->InitialEnable);
+    return TRUE;
+}
+
 CODE_SEG("PAGE")
 VP_STATUS NTAPI
 BochsSetPowerState(
@@ -847,6 +878,7 @@ DriverEntry(PVOID Context1, PVOID Context2)
     VideoInitData.HwFindAdapter = BochsFindAdapter;
     VideoInitData.HwInitialize = BochsInitialize;
     VideoInitData.HwStartIO = BochsStartIO;
+    VideoInitData.HwResetHw = BochsResetHw;
     VideoInitData.HwDeviceExtensionSize = sizeof(BOCHS_DEVICE_EXTENSION);
     VideoInitData.HwSetPowerState = BochsSetPowerState;
     VideoInitData.HwGetPowerState = BochsGetPowerState;
