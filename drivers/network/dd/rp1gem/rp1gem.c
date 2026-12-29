@@ -2021,6 +2021,9 @@ Rp1GemPollReceive(
                                            0,
                                            Received,
                                            Flags);
+
+        /* They were only lent */
+        Rp1GemReleaseReceiveNetBufferLists(Adapter, NblChain);
     }
 
     Rp1GemWrite32(Adapter, MACB_RSR, MACB_RSR_ALL);

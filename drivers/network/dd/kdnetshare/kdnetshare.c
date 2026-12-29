@@ -23,6 +23,8 @@
 #include "kdnetshare.h"
 #include <debug.h>
 
+static MINIPORT_RETURN_NET_BUFFER_LISTS KdnsReturnNetBufferLists;
+
 static NDIS_HANDLE KdnsMiniportDriverHandle = NULL;
 
 static NDIS_OID KdnsSupportedOids[] =
@@ -179,9 +181,13 @@ KdnsIndicateReadySlots(
                                            Chain, 0, Count,
                                            NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL |
                                            NDIS_RECEIVE_FLAGS_RESOURCES);
+
+        /* They were only lent, so release their slots here */
+        KdnsReturnNetBufferLists(Adapter, Chain, 0);
     }
 }
 
+static
 VOID
 NTAPI
 KdnsReturnNetBufferLists(

@@ -714,15 +714,12 @@ NwifiReceiveFromLower(
             Adapter->RxBytes += NWIFI_NBL_CTX(UpNbl)->DataLength;
             InterlockedIncrement(&Adapter->PendingReceives);
 
-            /* Indicate with RESOURCES so NDIS returns the NBL synchronously;
-             * the copy is then freed immediately in ReturnNetBufferLists. */
+            /* Indicate with RESOURCES, which only lends the NBL to NDIS */
             NdisMIndicateReceiveNetBufferLists(Adapter->MiniportAdapterHandle,
                                                UpNbl, NDIS_DEFAULT_PORT_NUMBER, 1,
                                                ReceiveFlags |
                                                NDIS_RECEIVE_FLAGS_RESOURCES);
-            /* ReactOS NDIS calls ReturnNetBufferLists synchronously even for
-             * a RESOURCES indication.  That callback is intentionally a
-             * no-op; reclaim exactly once here after indication returns. */
+            /* ReturnNetBufferLists isn't called for it, so free it here */
             NwifiFreeBuiltNbl(UpNbl);
             InterlockedDecrement(&Adapter->PendingReceives);
         }

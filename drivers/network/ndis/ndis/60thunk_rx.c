@@ -320,7 +320,11 @@ NdisMIndicateReceiveNetBufferLists(
      *
      * The driver may indicate a chain of NBLs in one call. Filters can
      * reorder/drop independently, so we split the chain so each NBL
-     * walks the filter stack on its own. */
+     * walks the filter stack on its own.
+     *
+     * With NDIS_RECEIVE_FLAGS_RESOURCES the miniport only lends the NBLs:
+     * they are its own again when this returns, chained as they were, and
+     * its ReturnNetBufferListsHandler is not called for them. */
     for (CurrentNbl = NetBufferLists; CurrentNbl != NULL; CurrentNbl = NextNbl)
     {
         NextNbl = NET_BUFFER_LIST_NEXT_NBL(CurrentNbl);
@@ -328,6 +332,9 @@ NdisMIndicateReceiveNetBufferLists(
 
         Ndis6FilterDispatchReceive(Adapter, CurrentNbl, PortNumber,
                                    1, ReceiveFlags);
+
+        if (ReceiveFlags & NDIS_RECEIVE_FLAGS_RESOURCES)
+            NET_BUFFER_LIST_NEXT_NBL(CurrentNbl) = NextNbl;
     }
 }
 
@@ -384,25 +391,11 @@ Ndis6FilterTerminalReceive(
             Delivered = TRUE;
         }
 
+        /* A resources indication only lends the NBLs to protocols for the
+         * duration of their receive callbacks. Whoever indicated them owns
+         * them again when this returns, so there is nothing to give back. */
         if (Delivered)
-        {
-            /* A resources indication only lends the NBLs to protocols for
-             * the duration of their receive callbacks.  Protocols must not
-             * retain or return them, so return ownership to the miniport
-             * synchronously after the last callback. */
-            if (ResourcesFlag)
-            {
-                for (CurrentNbl = NetBufferLists;
-                     CurrentNbl != NULL;
-                     CurrentNbl = NextNbl)
-                {
-                    NextNbl = NET_BUFFER_LIST_NEXT_NBL(CurrentNbl);
-                    NET_BUFFER_LIST_NEXT_NBL(CurrentNbl) = NULL;
-                    Ndis6FilterDispatchReturn(Adapter, CurrentNbl, 0);
-                }
-            }
             return;
-        }
     }
 
     for (CurrentNbl = NetBufferLists; CurrentNbl != NULL; CurrentNbl = NextNbl)
@@ -411,8 +404,10 @@ Ndis6FilterTerminalReceive(
         PNDIS_PACKET PacketArray[16];
         UINT         PacketCount = 0;
 
+        /* A lent chain stays as it is */
         NextNbl = NET_BUFFER_LIST_NEXT_NBL(CurrentNbl);
-        NET_BUFFER_LIST_NEXT_NBL(CurrentNbl) = NULL;
+        if (!ResourcesFlag)
+            NET_BUFFER_LIST_NEXT_NBL(CurrentNbl) = NULL;
 
         for (Nb = NET_BUFFER_LIST_FIRST_NB(CurrentNbl);
              Nb != NULL && PacketCount < ARRAYSIZE(PacketArray);
@@ -447,12 +442,11 @@ Ndis6FilterTerminalReceive(
          * RESOURCES case, the wrappers must not be touched after this. */
         MiniIndicateReceivePacket((NDIS_HANDLE)Adapter, PacketArray, PacketCount);
 
-        /* B3: RESOURCES path — the miniport needs the NBL back before
-         * we return, and protocols are contractually required to copy
+        /* B3: RESOURCES path: the NBL belongs to the miniport again as soon
+         * as we return, and protocols are contractually required to copy
          * the data inline (they cannot hold the wrapper). So we free
          * every wrapper immediately WITHOUT touching the per-NBL
-         * refcount, then return the NBL once through the filter chain.
-         * This is a fast path that skips the refcount bookkeeping. */
+         * refcount. The ReturnNetBufferLists handlers are not called. */
         if (ResourcesFlag)
         {
             UINT j;
@@ -461,8 +455,6 @@ Ndis6FilterTerminalReceive(
                 /* Direct free — does not touch the NBL refcount. */
                 Ndis6RxFreeLegacyPacket(PacketArray[j]);
             }
-            Ndis6FilterDispatchReturn(Adapter, CurrentNbl, 0);
-            continue;
         }
     }
 }

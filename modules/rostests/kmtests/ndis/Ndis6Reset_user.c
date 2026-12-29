@@ -161,6 +161,11 @@ TestBurst(
     ok_eq_long(Results.Received, (LONG)NDIS6BURST_PACKETS);
     ok_eq_long(Results.Early, 0L);
     ok_eq_long(Results.Returned, (LONG)NDIS6BURST_PACKETS);
+
+    /* Lent packets are the miniport's again without a call, still chained */
+    ok_eq_long(Results.LentReceived, (LONG)NDIS6BURST_LENT);
+    ok_eq_long(Results.LentReturned, 0L);
+    ok_eq_long(Results.LentChained, (LONG)NDIS6BURST_LENT);
 }
 
 START_TEST(Ndis6Reset)

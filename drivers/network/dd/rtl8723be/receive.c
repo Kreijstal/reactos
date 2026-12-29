@@ -719,11 +719,9 @@ VOID NTAPI RTL8723BEReturnNetBufferLists(NDIS_HANDLE Context,
 {
     /*
      * Receives are indicated with NDIS_RECEIVE_FLAGS_RESOURCES, which lends
-     * the NBL to the protocol only for the duration of its callback.  ROS'
-     * NDIS hands ownership back through this handler synchronously, from
-     * inside NdisMIndicateReceiveNetBufferLists, and the indicating code
-     * frees the NBL and its MDL immediately afterwards - so there is
-     * genuinely nothing to do here.
+     * the NBL to the protocol only for the duration of its callback.  NDIS
+     * doesn't call this handler for them; the indicating code frees the NBL
+     * and its MDL when NdisMIndicateReceiveNetBufferLists returns.
      */
     UNREFERENCED_PARAMETER(Context);
     UNREFERENCED_PARAMETER(NetBufferLists);

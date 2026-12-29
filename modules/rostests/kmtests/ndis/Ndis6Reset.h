@@ -100,6 +100,8 @@ typedef struct _NDIS6BIND_RESULTS
 
 /* The miniport indicates these at once */
 #define NDIS6BURST_PACKETS      512
+/* And this many when it only lends them */
+#define NDIS6BURST_LENT         3
 
 typedef struct _NDIS6BURST_RESULTS
 {
@@ -107,4 +109,9 @@ typedef struct _NDIS6BURST_RESULTS
     LONG Received;              /* By an NDIS 5 protocol, which keeps them */
     LONG Early;                 /* Back at the miniport before the protocol returned one */
     LONG Returned;              /* Back at the miniport in the end */
+
+    /* Indicated with NDIS_RECEIVE_FLAGS_RESOURCES */
+    LONG LentReceived;
+    LONG LentReturned;          /* Calls of MiniportReturnNetBufferLists */
+    LONG LentChained;           /* Still in the chain afterwards */
 } NDIS6BURST_RESULTS, *PNDIS6BURST_RESULTS;

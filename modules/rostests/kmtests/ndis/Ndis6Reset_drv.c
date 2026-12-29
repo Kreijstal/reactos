@@ -1041,6 +1041,23 @@ BurstRequestComplete(
     KeSetEvent(&BurstRequestEvent, IO_NO_INCREMENT, FALSE);
 }
 
+/* Gets the packets that the miniport only lends */
+static
+NDIS_STATUS
+NTAPI
+BurstReceive(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ NDIS_HANDLE MacReceiveContext,
+    _In_ PVOID HeaderBuffer,
+    _In_ UINT HeaderBufferSize,
+    _In_ PVOID LookaheadBuffer,
+    _In_ UINT LookaheadBufferSize,
+    _In_ UINT PacketSize)
+{
+    InterlockedIncrement(&BurstResults.LentReceived);
+    return NDIS_STATUS_NOT_ACCEPTED;
+}
+
 /* Keeps the packets, as TCP/IP does until its thread gets to them */
 static
 INT
@@ -1070,6 +1087,7 @@ TestBurst(VOID)
     NDIS_MEDIUM Medium = NdisMedium802_3;
     NDIS_STATUS Status, OpenError;
     NDIS_HANDLE Pool, Binding = NULL, Protocol = NULL;
+    PNET_BUFFER_LIST Nbl;
     LARGE_INTEGER Timeout;
     PMDL Mdl;
     KIRQL OldIrql;
@@ -1120,7 +1138,7 @@ TestBurst(VOID)
     Characteristics.TransferDataCompleteHandler = ProtoTransferDataComplete;
     Characteristics.ResetCompleteHandler = ProtoResetComplete;
     Characteristics.RequestCompleteHandler = BurstRequestComplete;
-    Characteristics.ReceiveHandler = ProtoReceive;
+    Characteristics.ReceiveHandler = BurstReceive;
     Characteristics.ReceiveCompleteHandler = ProtoBindingOnly;
     Characteristics.StatusHandler = ProtoStatus;
     Characteristics.StatusCompleteHandler = ProtoBindingOnly;
@@ -1146,6 +1164,19 @@ TestBurst(VOID)
     NdisRequest(&Status, Binding, &Request);
     if (Status == NDIS_STATUS_PENDING)
         KeWaitForSingleObject(&BurstRequestEvent, Executive, KernelMode, FALSE, NULL);
+
+    /* The first ones are only lent, the miniport keeps them */
+    NET_BUFFER_LIST_NEXT_NBL(Nbls[NDIS6BURST_LENT - 1]) = NULL;
+    BurstReturned = 0;
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    NdisMIndicateReceiveNetBufferLists(MiniportHandle, Nbls[0], NDIS_DEFAULT_PORT_NUMBER, NDIS6BURST_LENT,
+                                       NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL | NDIS_RECEIVE_FLAGS_RESOURCES);
+    KeLowerIrql(OldIrql);
+    BurstResults.LentReturned = BurstReturned;
+    for (Nbl = Nbls[0]; Nbl; Nbl = NET_BUFFER_LIST_NEXT_NBL(Nbl))
+        BurstResults.LentChained++;
+    for (i = 0; i < NDIS6BURST_LENT; i++)
+        NET_BUFFER_LIST_NEXT_NBL(Nbls[i]) = Nbls[i + 1];
 
     BurstReturned = 0;
     KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
