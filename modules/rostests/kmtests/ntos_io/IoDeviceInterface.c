@@ -281,6 +281,122 @@ AsyncNotificationCallback(
     return STATUS_SUCCESS;
 }
 
+static KEVENT HoldEntered, HoldRelease, CountedRemoval, CountedArrival;
+static LONG Arrivals, Removals;
+
+/* Keeps the changes behind the first one in the queue */
+static DRIVER_NOTIFICATION_CALLBACK_ROUTINE HoldCallback;
+static
+NTSTATUS
+NTAPI
+HoldCallback(
+    _In_ PVOID NotificationStructure,
+    _Inout_opt_ PVOID Context)
+{
+    KeSetEvent(&HoldEntered, IO_NO_INCREMENT, FALSE);
+    KeWaitForSingleObject(&HoldRelease, Executive, KernelMode, FALSE, NULL);
+    return STATUS_SUCCESS;
+}
+
+static DRIVER_NOTIFICATION_CALLBACK_ROUTINE CountCallback;
+static
+NTSTATUS
+NTAPI
+CountCallback(
+    _In_ PVOID NotificationStructure,
+    _Inout_opt_ PVOID Context)
+{
+    PDEVICE_INTERFACE_CHANGE_NOTIFICATION Notification = NotificationStructure;
+
+    if (IsEqualGUID(&Notification->Event, &GUID_INTERFACE_ARRIVAL))
+    {
+        InterlockedIncrement(&Arrivals);
+        KeSetEvent(&CountedArrival, IO_NO_INCREMENT, FALSE);
+    }
+    else
+    {
+        InterlockedIncrement(&Removals);
+        KeSetEvent(&CountedRemoval, IO_NO_INCREMENT, FALSE);
+    }
+    return STATUS_SUCCESS;
+}
+
+/* A driver that registers between the arrival of an interface and its notification
+ * hears of the interface once, whether it exists or is already gone again */
+static
+VOID
+Test_RegisterDuringChange(
+    _In_ PUNICODE_STRING InterfaceName)
+{
+    LARGE_INTEGER Timeout;
+    PVOID HoldEntry, CountEntry;
+    ULONG Gone;
+    NTSTATUS Status;
+
+    Timeout.QuadPart = -5 * 1000 * 1000 * 10LL;
+    for (Gone = 0; Gone < 2; Gone++)
+    {
+        KeInitializeEvent(&HoldEntered, NotificationEvent, FALSE);
+        KeInitializeEvent(&HoldRelease, NotificationEvent, FALSE);
+        KeInitializeEvent(&CountedArrival, SynchronizationEvent, FALSE);
+        KeInitializeEvent(&CountedRemoval, SynchronizationEvent, FALSE);
+        Arrivals = Removals = 0;
+
+        Status = IoRegisterPlugPlayNotification(EventCategoryDeviceInterfaceChange, 0,
+                                                (PVOID)&GUID_KMTEST_ASYNC_INTERFACE, KmtDriverObject,
+                                                HoldCallback, NULL, &HoldEntry);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (skip(NT_SUCCESS(Status), "PlugPlayNotification not registered\n"))
+            return;
+
+        Status = IoSetDeviceInterfaceState(InterfaceName, TRUE);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        Status = KeWaitForSingleObject(&HoldEntered, Executive, KernelMode, FALSE, &Timeout);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (Gone)
+        {
+            Status = IoSetDeviceInterfaceState(InterfaceName, FALSE);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+        }
+
+        Status = IoRegisterPlugPlayNotification(EventCategoryDeviceInterfaceChange,
+                                                PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES,
+                                                (PVOID)&GUID_KMTEST_ASYNC_INTERFACE, KmtDriverObject,
+                                                CountCallback, NULL, &CountEntry);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok_eq_long(Arrivals, Gone ? 0L : 1L);
+        KeSetEvent(&HoldRelease, IO_NO_INCREMENT, FALSE);
+        if (!skip(NT_SUCCESS(Status), "PlugPlayNotification not registered\n"))
+        {
+            /* Later changes still arrive. They are behind the held ones in the queue */
+            if (Gone)
+            {
+                Status = IoSetDeviceInterfaceState(InterfaceName, TRUE);
+                ok_eq_hex(Status, STATUS_SUCCESS);
+                Status = KeWaitForSingleObject(&CountedArrival, Executive, KernelMode, FALSE, &Timeout);
+                ok_eq_hex(Status, STATUS_SUCCESS);
+            }
+            Status = IoSetDeviceInterfaceState(InterfaceName, FALSE);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            Status = KeWaitForSingleObject(&CountedRemoval, Executive, KernelMode, FALSE, &Timeout);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            Timeout.QuadPart = -500 * 1000 * 10LL;
+            KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
+            Timeout.QuadPart = -5 * 1000 * 1000 * 10LL;
+            ok_eq_long(Arrivals, 1L);
+            ok_eq_long(Removals, 1L);
+            Status = IoUnregisterPlugPlayNotification(CountEntry);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+        }
+        else
+        {
+            IoSetDeviceInterfaceState(InterfaceName, FALSE);
+        }
+        Status = IoUnregisterPlugPlayNotification(HoldEntry);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+    }
+}
+
 static
 VOID
 Test_InterfaceChangeIsAsynchronous(VOID)
@@ -311,8 +427,9 @@ Test_InterfaceChangeIsAsynchronous(VOID)
     Pdo = IoGetDeviceAttachmentBaseRef(DeviceObject);
     ObDereferenceObject(FileObject);
 
+    /* It is there already when the test runs again */
     Status = IoRegisterDeviceInterface(Pdo, &GUID_KMTEST_ASYNC_INTERFACE, NULL, &InterfaceName);
-    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Status == STATUS_SUCCESS || Status == STATUS_OBJECT_NAME_EXISTS, "Status = 0x%08lx\n", Status);
     if (skip(NT_SUCCESS(Status), "Cannot register the interface\n"))
     {
         ObDereferenceObject(Pdo);
@@ -354,6 +471,8 @@ Test_InterfaceChangeIsAsynchronous(VOID)
         Status = IoUnregisterPlugPlayNotification(NotificationEntry);
         ok_eq_hex(Status, STATUS_SUCCESS);
     }
+
+    Test_RegisterDuringChange(&InterfaceName);
 
     RtlFreeUnicodeString(&InterfaceName);
     ObDereferenceObject(Pdo);

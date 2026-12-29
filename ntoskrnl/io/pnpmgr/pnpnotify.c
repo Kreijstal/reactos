@@ -38,6 +38,7 @@ LIST_ENTRY PiNotifyDeviceInterfaceListHead;
 typedef struct _PI_DEVICE_INTERFACE_CHANGE
 {
     LIST_ENTRY ListEntry;
+    ULONG64 Sequence;
     GUID Event;
     GUID InterfaceClassGuid;
     UNICODE_STRING SymbolicLinkName;
@@ -49,6 +50,15 @@ static LIST_ENTRY PiDeviceInterfaceChangeQueue;
 _Guarded_by_(PiDeviceInterfaceChangeQueueLock)
 static BOOLEAN PiDeviceInterfaceChangeWorkerActive;
 static WORK_QUEUE_ITEM PiDeviceInterfaceChangeWorkItem;
+_Guarded_by_(PiDeviceInterfaceChangeQueueLock)
+static ULONG64 PiDeviceInterfaceChangeSequence;
+
+/*
+ * Held while the state of an interface is changed and the change is queued.
+ * Who holds it sees no interface whose change is not queued yet, or the other
+ * way round.
+ */
+static ERESOURCE PiDeviceInterfaceStateLock;
 
 /* TYPES *********************************************************************/
 
@@ -68,6 +78,7 @@ typedef struct _PNP_NOTIFY_ENTRY
         };
     };
     IO_NOTIFICATION_EVENT_CATEGORY EventCategory;
+    ULONG64 KnownSequence; // changes up to this one were known at the registration
     UINT8 RefCount;
     BOOLEAN Deleted;
 } PNP_NOTIFY_ENTRY, *PPNP_NOTIFY_ENTRY;
@@ -85,6 +96,25 @@ PiInitializeNotifications(VOID)
     InitializeListHead(&PiNotifyDeviceInterfaceListHead);
     KeInitializeSpinLock(&PiDeviceInterfaceChangeQueueLock);
     InitializeListHead(&PiDeviceInterfaceChangeQueue);
+    ExInitializeResourceLite(&PiDeviceInterfaceStateLock);
+}
+
+CODE_SEG("PAGE")
+VOID
+PiLockDeviceInterfaceState(VOID)
+{
+    PAGED_CODE();
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&PiDeviceInterfaceStateLock, TRUE);
+}
+
+CODE_SEG("PAGE")
+VOID
+PiUnlockDeviceInterfaceState(VOID)
+{
+    PAGED_CODE();
+    ExReleaseResourceLite(&PiDeviceInterfaceStateLock);
+    KeLeaveCriticalRegion();
 }
 
 static
@@ -205,7 +235,9 @@ PiDeliverDeviceInterfaceChange(
     {
         PPNP_NOTIFY_ENTRY nEntry = CONTAINING_RECORD(entry, PNP_NOTIFY_ENTRY, PnpNotifyList);
 
-        if (!IsEqualGUID(&notifyStruct.InterfaceClassGuid, &nEntry->Guid))
+        // whoever asked for the existing interfaces has seen the result of older changes
+        if (!IsEqualGUID(&notifyStruct.InterfaceClassGuid, &nEntry->Guid) ||
+            Change->Sequence <= nEntry->KnownSequence)
         {
             entry = entry->Flink;
             continue;
@@ -250,7 +282,8 @@ PiDeviceInterfaceChangeWorker(
 
 /**
  * @brief      Queues the event for all drivers subscribed to
- *             EventCategoryDeviceInterfaceChange
+ *             EventCategoryDeviceInterfaceChange. The caller holds the lock
+ *             of PiLockDeviceInterfaceState since it changed the interface.
  *
  * @param[in]  Event               The PnP event GUID
  * @param[in]  InterfaceClassGuid  The GUID of an interface class
@@ -287,6 +320,7 @@ PiNotifyDeviceInterfaceChange(
     Change->SymbolicLinkName.Buffer[SymbolicLinkName->Length / sizeof(WCHAR)] = UNICODE_NULL;
 
     KeAcquireSpinLock(&PiDeviceInterfaceChangeQueueLock, &OldIrql);
+    Change->Sequence = ++PiDeviceInterfaceChangeSequence;
     InsertTailList(&PiDeviceInterfaceChangeQueue, &Change->ListEntry);
     StartWorker = !PiDeviceInterfaceChangeWorkerActive;
     PiDeviceInterfaceChangeWorkerActive = TRUE;
@@ -479,44 +513,62 @@ IoRegisterPlugPlayNotification(
     {
         case EventCategoryDeviceInterfaceChange:
         {
+            KIRQL OldIrql;
+
             Entry->Guid = *(LPGUID)EventCategoryData;
+            SymbolicLinkList = NULL;
 
-            // first register the notification
-            KeAcquireGuardedMutex(&PiNotifyDeviceInterfaceLock);
-            InsertTailList(&PiNotifyDeviceInterfaceListHead, &Entry->PnpNotifyList);
-            KeReleaseGuardedMutex(&PiNotifyDeviceInterfaceLock);
-
-            // then process existing interfaces if asked
+            // no interface changes between the list of the existing ones and the registration
+            PiLockDeviceInterfaceState();
             if (EventCategoryFlags & PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES)
             {
-                DEVICE_INTERFACE_CHANGE_NOTIFICATION NotificationInfos;
-                UNICODE_STRING SymbolicLinkU;
-                PWSTR SymbolicLink;
-
                 Status = IoGetDeviceInterfaces((LPGUID)EventCategoryData,
                                                NULL, /* PhysicalDeviceObject OPTIONAL */
                                                0, /* Flags */
                                                &SymbolicLinkList);
                 if (NT_SUCCESS(Status))
                 {
-                    /* Enumerate SymbolicLinkList */
-                    NotificationInfos.Version = 1;
-                    NotificationInfos.Size = sizeof(DEVICE_INTERFACE_CHANGE_NOTIFICATION);
-                    NotificationInfos.Event = GUID_DEVICE_INTERFACE_ARRIVAL;
-                    NotificationInfos.InterfaceClassGuid = *(LPGUID)EventCategoryData;
-                    NotificationInfos.SymbolicLinkName = &SymbolicLinkU;
-
-                    for (SymbolicLink = SymbolicLinkList;
-                         *SymbolicLink;
-                         SymbolicLink += (SymbolicLinkU.Length / sizeof(WCHAR)) + 1)
-                    {
-                        RtlInitUnicodeString(&SymbolicLinkU, SymbolicLink);
-                        DPRINT("Calling callback routine for %S\n", SymbolicLink);
-                        PiCallNotifyProc(CallbackRoutine, &NotificationInfos, Context);
-                    }
-
-                    ExFreePool(SymbolicLinkList);
+                    // the changes that wait for their delivery are in the list already
+                    KeAcquireSpinLock(&PiDeviceInterfaceChangeQueueLock, &OldIrql);
+                    Entry->KnownSequence = PiDeviceInterfaceChangeSequence;
+                    KeReleaseSpinLock(&PiDeviceInterfaceChangeQueueLock, OldIrql);
                 }
+                else
+                {
+                    SymbolicLinkList = NULL;
+                }
+            }
+
+            // register the notification
+            KeAcquireGuardedMutex(&PiNotifyDeviceInterfaceLock);
+            InsertTailList(&PiNotifyDeviceInterfaceListHead, &Entry->PnpNotifyList);
+            KeReleaseGuardedMutex(&PiNotifyDeviceInterfaceLock);
+            PiUnlockDeviceInterfaceState();
+
+            // then process existing interfaces if asked
+            if (SymbolicLinkList)
+            {
+                DEVICE_INTERFACE_CHANGE_NOTIFICATION NotificationInfos;
+                UNICODE_STRING SymbolicLinkU;
+                PWSTR SymbolicLink;
+
+                /* Enumerate SymbolicLinkList */
+                NotificationInfos.Version = 1;
+                NotificationInfos.Size = sizeof(DEVICE_INTERFACE_CHANGE_NOTIFICATION);
+                NotificationInfos.Event = GUID_DEVICE_INTERFACE_ARRIVAL;
+                NotificationInfos.InterfaceClassGuid = *(LPGUID)EventCategoryData;
+                NotificationInfos.SymbolicLinkName = &SymbolicLinkU;
+
+                for (SymbolicLink = SymbolicLinkList;
+                     *SymbolicLink;
+                     SymbolicLink += (SymbolicLinkU.Length / sizeof(WCHAR)) + 1)
+                {
+                    RtlInitUnicodeString(&SymbolicLinkU, SymbolicLink);
+                    DPRINT("Calling callback routine for %S\n", SymbolicLink);
+                    PiCallNotifyProc(CallbackRoutine, &NotificationInfos, Context);
+                }
+
+                ExFreePool(SymbolicLinkList);
             }
             break;
         }
