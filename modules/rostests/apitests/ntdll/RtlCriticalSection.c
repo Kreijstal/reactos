@@ -380,6 +380,16 @@ Test_Acquire(void)
     WaitForSingleObject(hThread2, INFINITE);
 }
 
+/* A thread that waits longer than this twice gets STATUS_POSSIBLE_DEADLOCK */
+static
+void
+Test_Timeout(void)
+{
+    LONGLONG Timeout = NtCurrentPeb()->CriticalSectionTimeout.QuadPart;
+
+    ok(Timeout == 30LL * 24 * 60 * 60 * -10000000LL, "Timeout is %ld s\n", (LONG)(Timeout / -10000000LL));
+}
+
 START_TEST(RtlCriticalSection)
 {
     HMODULE hmodNtDll = GetModuleHandleA("ntdll.dll");
@@ -408,4 +418,5 @@ START_TEST(RtlCriticalSection)
 
     Test_Init();
     Test_Acquire();
+    Test_Timeout();
 }
