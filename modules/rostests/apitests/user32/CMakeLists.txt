@@ -5,6 +5,7 @@ include_directories(${REACTOS_SOURCE_DIR}/win32ss/include)
 list(APPEND SOURCE
     AttachThreadInput.c
     ../include/msgtrace.c
+    BadArguments.c
     CallbackUnwind.c
     CharFuncs.c
     ClipboardBitmap.c

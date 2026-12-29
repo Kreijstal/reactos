@@ -44,7 +44,9 @@ extern void func_GdiHandleChurn(void);
 extern void func_GdiGetLocalDC(void);
 extern void func_GdiReleaseLocalDC(void);
 extern void func_GdiSetAttrs(void);
+extern void func_HugeShapes(void);
 extern void func_GetCharWidth(void);
+extern void func_StockAttributes(void);
 extern void func_GetClipBox(void);
 extern void func_GetClipRgn(void);
 extern void func_GetCurrentObject(void);
@@ -138,7 +140,9 @@ const struct test winetest_testlist[] =
     { "GdiGetLocalDC", func_GdiGetLocalDC },
     { "GdiReleaseLocalDC", func_GdiReleaseLocalDC },
     { "GdiSetAttrs", func_GdiSetAttrs },
+    { "HugeShapes", func_HugeShapes },
     { "GetCharWidth", func_GetCharWidth },
+    { "StockAttributes", func_StockAttributes },
     { "GetClipBox", func_GetClipBox },
     { "GetClipRgn", func_GetClipRgn },
     { "GetCurrentObject", func_GetCurrentObject },

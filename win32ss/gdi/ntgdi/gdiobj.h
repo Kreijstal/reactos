@@ -196,6 +196,9 @@ GDIOBJ_pvGetObjectAttr(
 
 BOOL    NTAPI GDIOBJ_ConvertToStockObj(HGDIOBJ *hObj);
 BOOL    NTAPI GDIOBJ_ConvertFromStockObj(HGDIOBJ *phObj);
+BOOL    NTAPI GreMakeStockObject(_Inout_ HGDIOBJ *phObj);
+BOOL    NTAPI GreMakeNonStockObject(_Inout_ HGDIOBJ *phObj);
+BOOL    NTAPI IntIsSystemStockObject(_In_ HGDIOBJ hObj);
 POBJ    NTAPI GDIOBJ_AllocObjWithHandle(ULONG ObjectType, ULONG cjSize);
 PGDIOBJ NTAPI GDIOBJ_ShareLockObj(HGDIOBJ hObj, DWORD ObjectType);
 PVOID   NTAPI GDI_MapHandleTable(PEPROCESS Process);

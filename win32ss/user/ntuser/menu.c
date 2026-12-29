@@ -4024,7 +4024,12 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
                   enterIdleSent = TRUE;
                   co_IntSendMessage( UserHMGetHandle(mt.OwnerWnd), WM_ENTERIDLE, MSGF_MENU, (LPARAM) win);
                 }
-                co_IntWaitMessage(NULL, 0, 0);
+                /* The wait fails when the thread has to end */
+                if (!co_IntWaitMessage(NULL, 0, 0) && PsIsThreadTerminating(PsGetCurrentThread()))
+                {
+                    ErrorExit = TRUE;
+                    break;
+                }
             }
         }
 

@@ -2264,9 +2264,13 @@ REGION_AllocRgnWithHandle(
                                           BASEFLAG_LOOKASIDE);
     if (pReg == NULL)
     {
-        DPRINT1("Could not allocate a palette.\n");
+        DPRINT1("Could not allocate a region.\n");
         return NULL;
     }
+
+    /* REGION_vCleanup needs these two */
+    pReg->Buffer = NULL;
+    pReg->prgnattr = &pReg->rgnattr;
 
     //hReg = pReg->BaseObject.hHmgr;
 
@@ -2278,13 +2282,17 @@ REGION_AllocRgnWithHandle(
     }
     else
     {
-        pReg->Buffer = ExAllocatePoolWithTag(PagedPool,
-                                             nReg * sizeof(RECT),
-                                             TAG_REGION);
+        /* The size has to fit into nRgnSize */
+        if ((UINT)nReg <= MAXLONG / sizeof(RECT))
+        {
+            pReg->Buffer = ExAllocatePoolWithTag(PagedPool,
+                                                 nReg * sizeof(RECT),
+                                                 TAG_REGION);
+        }
         if (pReg->Buffer == NULL)
         {
             DPRINT1("Could not allocate region buffer\n");
-            GDIOBJ_vDeleteObject(&pReg->BaseObject);
+            GDIOBJ_vFreeObject(&pReg->BaseObject);
             return NULL;
         }
     }
@@ -2293,7 +2301,6 @@ REGION_AllocRgnWithHandle(
     pReg->rdh.dwSize = sizeof(RGNDATAHEADER);
     pReg->rdh.nCount = nReg;
     pReg->rdh.nRgnSize = nReg * sizeof(RECT);
-    pReg->prgnattr = &pReg->rgnattr;
 
     /* Initialize the region attribute */
     pReg->rgnattr.AttrFlags = 0;
@@ -2303,9 +2310,8 @@ REGION_AllocRgnWithHandle(
     /* Finally insert the region into the handle table */
     if (!GDIOBJ_hInsertObject(&pReg->BaseObject, GDI_OBJ_HMGR_POWNED))
     {
-        if (pReg->Buffer != &pReg->rdh.rcBound)
-            ExFreePoolWithTag(pReg->Buffer, TAG_REGION);
-        DPRINT1("Could not insert palette into handle table.\n");
+        /* This also frees the buffer */
+        DPRINT1("Could not insert the region into the handle table.\n");
         GDIOBJ_vFreeObject(&pReg->BaseObject);
         return NULL;
     }
@@ -2361,7 +2367,8 @@ REGION_AllocUserRgnWithHandle(
 
     if (!REGION_bAllocRgnAttr(prgn))
     {
-        ASSERT(FALSE);
+        REGION_Delete(prgn);
+        return NULL;
     }
 
     return prgn;
@@ -3767,7 +3774,7 @@ NtGdiCreateRoundRectRgn(
     bsq = (INT64)8 * b * b;
     dx  = (INT64)4 * b * b * (1 - a);
     dy  = (INT64)4 * a * a * (1 + (b % 2));
-    err = dx + dy + a * a * (b % 2);
+    err = dx + dy + (INT64)a * a * (b % 2);
 
     x = 0;
     y = ellipse_height / 2;
@@ -3778,6 +3785,11 @@ NtGdiCreateRoundRectRgn(
     while (x <= ellipse_width / 2)
     {
         INT64 e2 = 2 * err;
+
+        /* The products of huge dimensions do not fit, see that it comes to an end */
+        if (e2 < dx && e2 > dy)
+            break;
+
         if (e2 >= dx)
         {
             x++;
@@ -3785,11 +3797,20 @@ NtGdiCreateRoundRectRgn(
         }
         if (e2 <= dy)
         {
+            if (y == b)
+                break;
             y++;
             err += dy += asq;
             rects[y].left = left + x;
             rects[y].right = right - x;
         }
+    }
+    /* The rows that are left, if any */
+    while (y < b)
+    {
+        y++;
+        rects[y].left = left + min(x, ellipse_width / 2);
+        rects[y].right = right - min(x, ellipse_width / 2);
     }
     for (i = 0; i < ellipse_height / 2; i++)
     {

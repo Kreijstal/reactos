@@ -1933,6 +1933,10 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
 
     for (i = 0; i < numStrokes; i++)
     {
+        /* Every call makes a path larger, this one can take minutes */
+        if (PsIsThreadTerminating(PsGetCurrentThread()))
+            goto Exit;
+
         /* A stroke with one point has no segment and so no angle */
         if (pStrokes[i]->numEntriesUsed < 2)
             continue;
@@ -1950,6 +1954,9 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
 
         for (j = 0; j < pStrokes[i]->numEntriesUsed; j++)
         {
+            if (((j & 0xFFF) == 0xFFF) && PsIsThreadTerminating(PsGetCurrentThread()))
+                goto Exit;
+
             /* Beginning or end of the path if not closed */
             if ((!(pStrokes[i]->pFlags[pStrokes[i]->numEntriesUsed - 1] & PT_CLOSEFIGURE)) && (j == 0 || j == pStrokes[i]->numEntriesUsed - 1))
             {

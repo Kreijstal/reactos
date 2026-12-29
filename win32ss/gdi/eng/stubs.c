@@ -766,7 +766,8 @@ NtGdiClearBitmapAttributes(
 {
     if ( dwFlags & SC_BB_STOCKOBJ )
     {
-        if (GDIOBJ_ConvertFromStockObj((HGDIOBJ*)&hbm))
+        if ((GDI_HANDLE_GET_TYPE(hbm) == GDILoObjType_LO_BITMAP_TYPE) &&
+            GreMakeNonStockObject((HGDIOBJ*)&hbm))
         {
             return hbm;
         }
@@ -1358,9 +1359,24 @@ NtGdiSetBitmapAttributes(
     IN HBITMAP hbm,
     IN DWORD dwFlags)
 {
+    PSURFACE psurf;
+    BOOL bSection;
+
     if ( dwFlags & SC_BB_STOCKOBJ )
     {
-        if (GDIOBJ_ConvertToStockObj((HGDIOBJ*)&hbm))
+        if (GDI_HANDLE_GET_TYPE(hbm) != GDILoObjType_LO_BITMAP_TYPE)
+            return NULL;
+
+        /* The bits of a DIB section go away with the process */
+        psurf = SURFACE_ShareLockSurface(hbm);
+        if (psurf == NULL)
+            return NULL;
+        bSection = (psurf->hDIBSection || psurf->hSecure || psurf->hSecureBits);
+        SURFACE_ShareUnlockSurface(psurf);
+        if (bSection)
+            return NULL;
+
+        if (GreMakeStockObject((HGDIOBJ*)&hbm))
         {
             return hbm;
         }

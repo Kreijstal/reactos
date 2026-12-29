@@ -82,6 +82,7 @@ BRUSH::vReleaseAttribute(VOID)
     if (this->pBrushAttr != &this->BrushAttr)
     {
         this->BrushAttr = *this->pBrushAttr;
+        vSetObjectAttr(NULL);
         GdiPoolFree(GetBrushAttrPool(), this->pBrushAttr);
         this->pBrushAttr = &this->BrushAttr;
     }
@@ -557,18 +558,25 @@ NtGdiSetBrushAttributes(
     PBRUSH pbr;
     if ( dwFlags & SC_BB_STOCKOBJ )
     {
-        if (GDIOBJ_ConvertToStockObj((HGDIOBJ*)&hbr))
+        if ((GDI_HANDLE_GET_TYPE(hbr) != GDILoObjType_LO_BRUSH_TYPE) ||
+            GDI_HANDLE_IS_STOCKOBJ(hbr) ||
+            (GreGetObjectOwner(hbr) != GDI_OBJ_HMGR_POWNED))
         {
-            pbr = BRUSH::LockAny(hbr);
-            if (pbr == NULL)
-            {
-                ERR("Failed to lock brush %p\n", hbr);
-                return NULL;
-            }
-            pbr->vReleaseAttribute();
-            pbr->vUnlock();
-            return hbr;
+            return NULL;
         }
+
+        /* The attribute is memory of this process */
+        pbr = BRUSH::LockAny(hbr);
+        if (pbr == NULL)
+        {
+            ERR("Failed to lock brush %p\n", hbr);
+            return NULL;
+        }
+        pbr->vReleaseAttribute();
+        pbr->vUnlock();
+
+        if (GreMakeStockObject((HGDIOBJ*)&hbr))
+            return hbr;
     }
     return NULL;
 }
@@ -583,7 +591,8 @@ NtGdiClearBrushAttributes(
     PBRUSH pbr;
     if ( dwFlags & SC_BB_STOCKOBJ )
     {
-        if (GDIOBJ_ConvertFromStockObj((HGDIOBJ*)&hbr))
+        if ((GDI_HANDLE_GET_TYPE(hbr) == GDILoObjType_LO_BRUSH_TYPE) &&
+            GreMakeNonStockObject((HGDIOBJ*)&hbr))
         {
             pbr = BRUSH::LockAny(hbr);
             if (pbr == NULL)

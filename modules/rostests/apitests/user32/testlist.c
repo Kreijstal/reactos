@@ -3,6 +3,7 @@
 #include <apitest.h>
 
 extern void func_AttachThreadInput(void);
+extern void func_BadArguments(void);
 extern void func_CallbackUnwind(void);
 extern void func_CharFuncs(void);
 extern void func_ClipboardBitmap(void);
@@ -96,6 +97,7 @@ extern void func_wsprintfApi(void);
 const struct test winetest_testlist[] =
 {
     { "AttachThreadInput", func_AttachThreadInput },
+    { "BadArguments", func_BadArguments },
     { "CallbackUnwind", func_CallbackUnwind },
     { "CharFuncs", func_CharFuncs },
     { "ClipboardBitmap", func_ClipboardBitmap },

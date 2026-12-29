@@ -1500,6 +1500,7 @@ GDIOBJ_ConvertToStockObj(HGDIOBJ *phObj)
 {
     PENTRY pentry;
     POBJ pobj;
+    ULONG ulOldOwner;
 
     /* Reference the handle entry */
     pentry = ENTRY_ReferenceEntryByHandle(*phObj, 0);
@@ -1508,6 +1509,11 @@ GDIOBJ_ConvertToStockObj(HGDIOBJ *phObj)
         DPRINT1("GDIOBJ: Requested handle 0x%p is not valid.\n", *phObj);
         return FALSE;
     }
+
+    /* The object no longer counts for the process that owned it */
+    ulOldOwner = pentry->ObjectOwner.ulObj;
+    if ((ulOldOwner != GDI_OBJ_HMGR_PUBLIC) && (ulOldOwner != GDI_OBJ_HMGR_NONE))
+        DecrementGdiHandleCount(ulOldOwner);
 
     /* Update the entry */
     pentry->FullUnique |= GDI_ENTRY_STOCK_MASK;
@@ -1543,6 +1549,13 @@ GDIOBJ_ConvertFromStockObj(HGDIOBJ *phObj)
         return FALSE;
     }
 
+    /* The object counts for the current process from now on */
+    if (!IncrementCurrentProcessGdiHandleCount())
+    {
+        GDIOBJ_vDereferenceObject(pentry->einfo.pobj);
+        return FALSE;
+    }
+
     /* Update the entry */
     pentry->FullUnique &= ~GDI_ENTRY_STOCK_MASK;
     pentry->ObjectOwner.ulObj = PtrToUlong(PsGetCurrentProcessId());
@@ -1560,6 +1573,33 @@ GDIOBJ_ConvertFromStockObj(HGDIOBJ *phObj)
     GDIOBJ_vDereferenceObject(pobj);
 
     return TRUE;
+}
+
+/* Let a process make a stock object of an object that it owns */
+BOOL
+NTAPI
+GreMakeStockObject(
+    _Inout_ HGDIOBJ *phObj)
+{
+    if (GDI_HANDLE_IS_STOCKOBJ(*phObj) ||
+        (GreGetObjectOwner(*phObj) != GDI_OBJ_HMGR_POWNED))
+    {
+        return FALSE;
+    }
+
+    return GDIOBJ_ConvertToStockObj(phObj);
+}
+
+/* The opposite, not possible for the stock objects of the system */
+BOOL
+NTAPI
+GreMakeNonStockObject(
+    _Inout_ HGDIOBJ *phObj)
+{
+    if (!GDI_HANDLE_IS_STOCKOBJ(*phObj) || IntIsSystemStockObject(*phObj))
+        return FALSE;
+
+    return GDIOBJ_ConvertFromStockObj(phObj);
 }
 
 POBJ NTAPI

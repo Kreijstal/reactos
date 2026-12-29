@@ -182,14 +182,21 @@ NtUserGetCPD(
    ULONG_PTR Result = 0;
 
    UserEnterExclusive();
+
+   /* The object is a window, so it can not be taken for a class */
+   if ((Flags & ~(UserGetCPDU2A | UserGetCPDA2U | UserGetCPDWindow | UserGetCPDDialog | UserGetCPDWndtoCls)) ||
+       !(Flags & (UserGetCPDWindow | UserGetCPDDialog | UserGetCPDWndtoCls)))
+   {
+      EngSetLastError(ERROR_INVALID_PARAMETER);
+      goto Cleanup;
+   }
+
    if (!(Wnd = UserGetWindowObject(hWnd)))
    {
       goto Cleanup;
    }
 
-   // Processing Window only from User space.
-   if ((Flags & ~(UserGetCPDU2A|UserGetCPDA2U)) != UserGetCPDClass)
-      Result = UserGetCPD(Wnd, Flags, ProcIn);
+   Result = UserGetCPD(Wnd, Flags, ProcIn);
 
 Cleanup:
    UserLeave();

@@ -302,6 +302,29 @@ CreateStockObjects(void)
     DPRINT("Completed creation of stock objects\n");
 }
 
+/* Tell the stock objects of the system from those that a process made */
+BOOL
+NTAPI
+IntIsSystemStockObject(
+    _In_ HGDIOBJ hObj)
+{
+    UINT i;
+
+    for (i = 0; i < NB_STOCK_OBJECTS; i++)
+    {
+        if (StockObjects[i] == hObj)
+            return TRUE;
+    }
+
+    for (i = 0; i < NUM_SYSCOLORS; i++)
+    {
+        if (gpsi->ahbrSystem[i] == hObj)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
 /*!
  * Return stock object.
  * \param	Object - stock object id.

@@ -2302,7 +2302,12 @@ NtUserDragDetect(
                 co_HOOK_CallHooks( WH_CBT, HCBT_QS, 0, 0 );
             }
         }
-        co_IntWaitMessage(NULL, 0, 0);
+        /* The wait fails when the thread has to end */
+        if (!co_IntWaitMessage(NULL, 0, 0) && PsIsThreadTerminating(PsGetCurrentThread()))
+        {
+            co_UserSetCapture(NULL);
+            goto Exit;
+        }
     }
 
 Exit:

@@ -165,8 +165,9 @@ ProbeAndCaptureUnicodeStringOrAtom(
 
         ustrCopy = *pustrUnsafe;
 
-        /* Validate the string */
-        if ((ustrCopy.Length & 1) || (ustrCopy.Buffer == NULL))
+        /* Validate the string, there has to be room for the termination */
+        if ((ustrCopy.Length & 1) || (ustrCopy.Buffer == NULL) ||
+            (ustrCopy.Length > UNICODE_STRING_MAX_BYTES - sizeof(WCHAR)))
         {
             /* This is not legal */
             _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
@@ -207,8 +208,9 @@ ProbeAndCaptureUnicodeStringOrAtom(
         {
             /* Free the buffer */
             ExFreePoolWithTag(pustrOut->Buffer, TAG_STRING);
-            Status = _SEH2_GetExceptionCode();
+            pustrOut->Buffer = NULL;
         }
+        Status = _SEH2_GetExceptionCode();
     }
     _SEH2_END;
 

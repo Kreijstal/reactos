@@ -45,7 +45,9 @@ list(APPEND SOURCE
     GdiGetLocalDC.c
     GdiReleaseLocalDC.c
     GdiSetAttrs.c
+    HugeShapes.c
     GetCharWidth.c
+    StockAttributes.c
     GetClipBox.c
     GetClipRgn.c
     GetCurrentObject.c
