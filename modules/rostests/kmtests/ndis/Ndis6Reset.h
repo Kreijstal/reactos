@@ -11,7 +11,8 @@
  * ndis6reset_drv is an NDIS 6 miniport for a root-enumerated device that can
  * only be reset, and an NDIS 5 protocol that opens it and resets it. It also
  * has NDIS 6 protocols that go away while the adapter still uses them, and
- * others that register before the adapter has started.
+ * others that register before the adapter has started. And it receives many
+ * packets at once.
  * Ndis6Reset_user.c installs the device and runs the tests.
  */
 #define NDIS6RESET_DOS_NAME     L"\\\\.\\KmtNdis6Reset"
@@ -92,3 +93,18 @@ typedef struct _NDIS6BIND_RESULTS
     LONG LateBinds;
     LONG GoneInHandler;                 /* NdisDeregisterProtocolDriver returned while it did */
 } NDIS6BIND_RESULTS, *PNDIS6BIND_RESULTS;
+
+/* Out: NDIS6BURST_RESULTS */
+#define IOCTL_NDIS6RESET_BURST \
+    CTL_CODE(FILE_DEVICE_UNKNOWN, 0x903, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+
+/* The miniport indicates these at once */
+#define NDIS6BURST_PACKETS      512
+
+typedef struct _NDIS6BURST_RESULTS
+{
+    LONG Status;                /* Of the preparations */
+    LONG Received;              /* By an NDIS 5 protocol, which keeps them */
+    LONG Early;                 /* Back at the miniport before the protocol returned one */
+    LONG Returned;              /* Back at the miniport in the end */
+} NDIS6BURST_RESULTS, *PNDIS6BURST_RESULTS;

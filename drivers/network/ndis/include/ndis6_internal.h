@@ -214,6 +214,10 @@ typedef struct _NDIS6_ADAPTER_EXT
      * wrap incoming NET_BUFFERs when indicating receives up to a legacy
      * NDIS 5 protocol (tcpip.sys). One legacy packet per NB; per-NBL
      * outstanding refcount lives in NBL->Scratch. */
+    /* TCP/IP takes received packets up in a thread of its own. Until then each
+     * of them needs one of these: have enough for the receive rings of fast
+     * adapters, what does not get one is lost. */
+#define NDIS6_RX_LEGACY_PACKETS     2048
     NDIS_HANDLE                     RxLegacyPacketPool;
     NDIS_HANDLE                     RxLegacyBufferPool;
 
