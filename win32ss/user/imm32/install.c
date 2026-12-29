@@ -233,7 +233,7 @@ Imm32GetImeLayoutList(
         }
 
         Imm32StrToUInt(szImeKey, &Value, 16);
-        hKL = UlongToHandle(Value);
+        hKL = LongToHandle(Value);
         if (!IS_IME_HKL(hKL)) /* Not an IMM IME */
         {
             WARN("Not IMM IME HKL: %p\n", hKL);

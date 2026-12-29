@@ -155,7 +155,7 @@ void InitSkipRedrawHKLArray(void)
     if (g_bEnableDeskBand && (g_dwOSInfo & CIC_OSINFO_XPPLUS))
     {
         // Japanese IME will be skipped
-        g_prghklSkipRedrawing->Add((HKL)UlongToHandle(0xE0010411));
+        g_prghklSkipRedrawing->Add((HKL)LongToHandle(0xE0010411));
     }
 
     CicRegKey regKey;
@@ -174,7 +174,7 @@ void InitSkipRedrawHKLArray(void)
         if (szValueName[0] == TEXT('0') &&
             (szValueName[1] == TEXT('x') || szValueName[1] == TEXT('X')))
         {
-            HKL hKL = (HKL)UlongToHandle(_tcstoul(szValueName, NULL, 16));
+            HKL hKL = (HKL)LongToHandle(_tcstoul(szValueName, NULL, 16));
             g_prghklSkipRedrawing->Add(hKL); // This hKL will be skipped
         }
     }

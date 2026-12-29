@@ -1293,7 +1293,7 @@ IntLoadKeyboardLayout(
     if (hNewKL)
     {
         /* Initialize the IME hot keys */
-        CliImmInitializeHotKeys(SETIMEHOTKEY_ADD, UlongToHandle(dwNewKL));
+        CliImmInitializeHotKeys(SETIMEHOTKEY_ADD, LongToHandle(dwNewKL));
     }
 
     return hNewKL;

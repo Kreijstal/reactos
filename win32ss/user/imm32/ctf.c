@@ -1179,7 +1179,7 @@ CtfImmTIMActivate(_In_ HKL hKL)
     }
 
     if (IS_IME_HKL(hKL))
-        hKL = UlongToHandle(MAKELONG(LOWORD(hKL), LOWORD(hKL)));
+        hKL = LongToHandle(MAKELONG(LOWORD(hKL), LOWORD(hKL)));
 
     if (!ImmLoadIME(hKL))
         Imm32TF_InvalidAssemblyListCacheIfExist();

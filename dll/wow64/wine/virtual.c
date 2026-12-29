@@ -118,7 +118,7 @@ static NTSTATUS mem_extended_parameters_32to64( MEM_EXTENDED_PARAMETER **ret_par
             break;
         case MemExtendedParameterPartitionHandle:
         case MemExtendedParameterUserPhysicalHandle:
-            params[i].Handle = ULongToHandle( params32[i].Handle );
+            params[i].Handle = LongToHandle( params32[i].Handle );
             break;
         }
     }

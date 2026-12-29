@@ -2217,7 +2217,7 @@ NtUserLoadKeyboardLayoutEx(
     /* Load it now */
     pWinSta = IntGetProcessWindowStation(NULL);
     hRetKL = co_IntLoadKeyboardLayoutEx(pWinSta, hKernelFile, hOldKL, offTable, &uszSafeKLID,
-                                        UlongToHandle(dwNewKL), Flags);
+                                        LongToHandle(dwNewKL), Flags);
 Quit:
     /* Close our kernel handles. Never use the (unvalidated) user-supplied nTables here. */
     if (hKernelFile)

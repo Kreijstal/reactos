@@ -1574,7 +1574,7 @@ wow64_NtSetInformationProcess(UINT* pArgs)
             Status = Wow64CheckBuffer(Information, Length, sizeof(ULONG), sizeof(ULONG));
             if (!NT_SUCCESS(Status))
                 return Status;
-            Value = UlongToHandle(*(PULONG)Information);
+            Value = LongToHandle(*(PULONG)Information);
             return NtSetInformationProcess(Handle, Class, &Value, sizeof(Value));
         }
 
@@ -1585,8 +1585,8 @@ wow64_NtSetInformationProcess(UINT* pArgs)
             Status = Wow64CheckBuffer(Information, Length, 2 * sizeof(ULONG), sizeof(ULONG));
             if (!NT_SUCCESS(Status))
                 return Status;
-            Token.Token = UlongToHandle(((PULONG)Information)[0]);
-            Token.Thread = UlongToHandle(((PULONG)Information)[1]);
+            Token.Token = LongToHandle(((PULONG)Information)[0]);
+            Token.Thread = LongToHandle(((PULONG)Information)[1]);
             return NtSetInformationProcess(Handle, Class, &Token, sizeof(Token));
         }
 
@@ -1669,7 +1669,7 @@ wow64_NtApphelpCacheControl(UINT* pArgs)
     APPHELPCACHESERVICECLASS Service = get_ulong(&pArgs);
     PAPPHELP_CACHE_SERVICE_LOOKUP32 ServiceData32 = get_ptr(&pArgs);
     
-    ServiceData.ImageHandle = UlongToHandle(ServiceData32->ImageHandle);
+    ServiceData.ImageHandle = LongToHandle(ServiceData32->ImageHandle);
     unicode_str_32to64(&ServiceData.ImageName, &ServiceData32->ImageName);
     
     return NtApphelpCacheControl(Service, &ServiceData);

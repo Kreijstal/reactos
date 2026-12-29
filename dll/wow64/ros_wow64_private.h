@@ -46,7 +46,8 @@
 #define FIXME(...) do { DPRINT1("WOW64 FIXME: "); DPRINT1(__VA_ARGS__); } while(0);
 
 static inline ULONG get_ulong( UINT **args ) { return *(*args)++; }
-static inline HANDLE get_handle( UINT **args ) { return UlongToHandle( *(*args)++ ); }
+/* 32-bit handles are sign extended: -1 and the like are pseudo handles */
+static inline HANDLE get_handle( UINT **args ) { return LongToHandle( *(*args)++ ); }
 static inline void *get_ptr( UINT **args ) { return ULongToPtr( *(*args)++ ); }
 
 extern ULONG_PTR highest_user_address;
@@ -801,7 +802,7 @@ PortView32To64(PPORT_VIEW portView64,
                PPORT_VIEW32 portView32)
 {
     portView64->Length = sizeof(*portView64);
-    portView64->SectionHandle = UlongToHandle(portView32->SectionHandle);
+    portView64->SectionHandle = LongToHandle(portView32->SectionHandle);
     portView64->SectionOffset = portView32->SectionOffset;
     portView64->ViewSize = portView32->ViewSize;
     portView64->ViewBase = UlongToPtr(portView32->ViewBase);

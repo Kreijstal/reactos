@@ -102,7 +102,7 @@ KspThunkCreateRequest(
     Connect.Interface = Connect32.Interface;
     Connect.Medium = Connect32.Medium;
     Connect.PinId = Connect32.PinId;
-    Connect.PinToHandle = ULongToHandle(Connect32.PinToHandle);
+    Connect.PinToHandle = LongToHandle(Connect32.PinToHandle);
     Connect.Priority = Connect32.Priority;
 
     FormatLength = Name->Length - Offset - sizeof(Connect32);

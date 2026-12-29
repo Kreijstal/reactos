@@ -554,8 +554,8 @@ HKL WINAPI LoadKeyboardLayoutW( const WCHAR *name, UINT flags )
     FIXME_(keyboard)( "name %s, flags %x, semi-stub!\n", debugstr_w( name ), flags );
 
     tmp = wcstoul( name, NULL, 16 );
-    if (HIWORD( tmp )) layout = UlongToHandle( tmp );
-    else layout = UlongToHandle( MAKELONG( LOWORD( tmp ), LOWORD( tmp ) ) );
+    if (HIWORD( tmp )) layout = LongToHandle( tmp );
+    else layout = LongToHandle( MAKELONG( LOWORD( tmp ), LOWORD( tmp ) ) );
 
     if (!((UINT_PTR)layout >> 28)) id = LOWORD( tmp );
     else id = HIWORD( layout ); /* IME or aliased layout */
@@ -572,7 +572,7 @@ HKL WINAPI LoadKeyboardLayoutW( const WCHAR *name, UINT flags )
         RegCloseKey( hkey );
     }
 
-    layout = UlongToHandle( MAKELONG( locale, id ) );
+    layout = LongToHandle( MAKELONG( locale, id ) );
     if ((flags & KLF_ACTIVATE) && NtUserActivateKeyboardLayout( layout, 0 )) return layout;
 
     /* FIXME: semi-stub: returning default layout */
