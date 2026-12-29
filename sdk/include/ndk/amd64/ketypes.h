@@ -373,8 +373,9 @@ typedef enum
 #define NMI_STACK_SIZE 0x2000
 #define ISR_STACK_SIZE 0x6000
 
-/* Number of bytes reserved for syscall parameters */
-#define MAX_SYSCALL_PARAM_SIZE (16 * 8)
+/* Number of bytes reserved for syscall parameters. The longest list has 17,
+ * and the stack must stay aligned to 16 bytes. */
+#define MAX_SYSCALL_PARAM_SIZE (18 * 8)
 
 //
 // Synchronization-level IRQL
