@@ -103,6 +103,8 @@ KiDispatchExceptionToUser(
     EXCEPTION_RECORD LocalExceptRecord;
     ULONG64 UserRsp;
     PKUSER_EXCEPTION_STACK UserStack;
+    PXSAVE_AREA_HEADER UserXState = NULL;
+    ULONG XStateLength, FrameSize;
 
     /* Make sure we have a valid SS */
     if (TrapFrame->SegSs != (KGDT64_R3_DATA | RPL_MASK))
@@ -115,7 +117,17 @@ KiDispatchExceptionToUser(
     }
 
     /* Get new stack pointer and align it to 16 bytes */
-    UserRsp = (Context->Rsp - sizeof(KUSER_EXCEPTION_STACK)) & ~15;
+    FrameSize = sizeof(KUSER_EXCEPTION_STACK);
+    UserRsp = (Context->Rsp - FrameSize) & ~15;
+
+    /* The extended state follows the frame, aligned to 64 bytes for XRSTOR */
+    XStateLength = PspGetUserXStateLength();
+    if (XStateLength != 0)
+    {
+        FrameSize = ALIGN_UP_BY(sizeof(KUSER_EXCEPTION_STACK), 64) + XStateLength;
+        UserRsp = (Context->Rsp - FrameSize) & ~63;
+        UserXState = (PXSAVE_AREA_HEADER)(UserRsp + FrameSize - XStateLength);
+    }
 
     /* Get pointer to the usermode context, exception record and machine frame */
     UserStack = (PKUSER_EXCEPTION_STACK)UserRsp;
@@ -124,8 +136,8 @@ KiDispatchExceptionToUser(
     _SEH2_TRY
     {
         /* Probe the user stack frame and zero it out */
-        ProbeForWrite(UserStack, sizeof(*UserStack), TYPE_ALIGNMENT(KUSER_EXCEPTION_STACK));
-        RtlZeroMemory(UserStack, sizeof(*UserStack));
+        ProbeForWrite(UserStack, FrameSize, TYPE_ALIGNMENT(KUSER_EXCEPTION_STACK));
+        RtlZeroMemory(UserStack, FrameSize);
 
         /* Copy Context and ExceptionFrame */
         UserStack->Context = *Context;
@@ -135,6 +147,18 @@ KiDispatchExceptionToUser(
         UserStack->ContextEx.Legacy.Offset = -(LONG)sizeof(CONTEXT);
         UserStack->ContextEx.Legacy.Length = sizeof(CONTEXT);
         UserStack->ExceptionRecord = *ExceptionRecord;
+
+        /* The handlers may use all registers, NtContinue restores them */
+        if ((UserXState != NULL) &&
+            NT_SUCCESS(PspStoreUserXState(UserXState, XStateLength)))
+        {
+            UserStack->Context.ContextFlags |= CONTEXT_XSTATE;
+            UserStack->ContextEx.XState.Offset =
+                (LONG)((ULONG_PTR)UserXState - (ULONG_PTR)&UserStack->ContextEx);
+            UserStack->ContextEx.XState.Length = XStateLength;
+            UserStack->ContextEx.All.Length =
+                sizeof(CONTEXT) + UserStack->ContextEx.XState.Offset + XStateLength;
+        }
 
         /* Setup the machine frame */
         UserStack->MachineFrame.Rip = Context->Rip;

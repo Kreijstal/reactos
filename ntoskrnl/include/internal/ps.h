@@ -685,6 +685,22 @@ VOID
 NTAPI
 PspFreeXStateContext(
     _Inout_ PGET_SET_CTX_CONTEXT GetSetContext);
+
+NTSTATUS
+NTAPI
+PspContinueXStateContext(
+    _In_ PCONTEXT UserContext,
+    _In_ ULONG ContextFlags);
+
+ULONG
+NTAPI
+PspGetUserXStateLength(VOID);
+
+NTSTATUS
+NTAPI
+PspStoreUserXState(
+    _Out_writes_bytes_(Length) PXSAVE_AREA_HEADER UserXState,
+    _In_ ULONG Length);
 #endif
 
 BOOLEAN

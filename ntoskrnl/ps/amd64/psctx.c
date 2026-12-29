@@ -328,6 +328,104 @@ PspSetThreadXStateContext(
     }
 }
 
+/* Load the extended state of a user context that the current thread continues
+   with. Raises nothing, and leaves the thread alone if the context is bad. */
+NTSTATUS
+NTAPI
+PspContinueXStateContext(
+    _In_ PCONTEXT UserContext,
+    _In_ ULONG ContextFlags)
+{
+    GET_SET_CTX_CONTEXT GetSetContext;
+    NTSTATUS Status;
+
+    GetSetContext.Context.ContextFlags = ContextFlags;
+    Status = PspCaptureXStateContext(&GetSetContext, UserContext, UserMode, TRUE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    PspSetThreadXStateContext(&GetSetContext);
+    PspFreeXStateContext(&GetSetContext);
+    return STATUS_SUCCESS;
+}
+
+/* The components that the context of an exception carries */
+static
+ULONG64
+PspGetUserXStateFeatures(VOID)
+{
+    return (SharedUserData->XState.EnabledFeatures |
+            SharedUserData->XState.EnabledUserVisibleSupervisorFeatures) &
+           ~XSTATE_MASK_LEGACY;
+}
+
+/* Length of the XState chunk for the context of an exception, 0 without one */
+ULONG
+NTAPI
+PspGetUserXStateLength(VOID)
+{
+    ULONG64 Features = PspGetUserXStateFeatures();
+    ULONG Length, Feature;
+
+    if (Features == 0)
+        return 0;
+
+    if (!SharedUserData->XState.CompactionEnabled)
+        return SharedUserData->XState.Size - sizeof(XSAVE_FORMAT);
+
+    Length = sizeof(XSAVE_AREA);
+    for (Feature = XSTATE_AVX; Feature < MAXIMUM_XSTATE_FEATURES; Feature++)
+    {
+        if (!(Features & (1ULL << Feature)))
+            continue;
+        if (SharedUserData->XState.AlignedFeatures & (1ULL << Feature))
+            Length = ALIGN_UP_BY(Length, 64);
+        Length += SharedUserData->XState.AllFeatures[Feature];
+    }
+    return Length - sizeof(XSAVE_FORMAT);
+}
+
+/* Store the extended state of the current thread in the XState chunk of a user
+   context. The caller has probed it, and handles the exceptions. */
+NTSTATUS
+NTAPI
+PspStoreUserXState(
+    _Out_writes_bytes_(Length) PXSAVE_AREA_HEADER UserXState,
+    _In_ ULONG Length)
+{
+    GET_SET_CTX_CONTEXT GetSetContext;
+    NTSTATUS Status;
+
+    /* Page-sized pool blocks are page aligned, as XSAVE needs 64 bytes */
+    GetSetContext.XStateAreaLength = SharedUserData->XState.AllFeatureSize;
+    GetSetContext.XStateArea = ExAllocatePoolWithTag(NonPagedPool,
+                                                     ROUND_TO_PAGES(GetSetContext.XStateAreaLength),
+                                                     TAG_PS_XSTATE);
+    if (GetSetContext.XStateArea == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    RtlZeroMemory(GetSetContext.XStateArea, GetSetContext.XStateAreaLength);
+
+    PspGetThreadXStateContext(&GetSetContext);
+
+    _SEH2_TRY
+    {
+        /* The chunk is laid out for what its compaction mask says */
+        UserXState->CompactionMask = PspGetUserXStateFeatures();
+        Status = RtlpCopyXStateChunk(UserXState,
+                                     Length,
+                                     &GetSetContext.XStateArea->Header,
+                                     GetSetContext.XStateAreaLength - sizeof(XSAVE_FORMAT));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    PspFreeXStateContext(&GetSetContext);
+    return Status;
+}
+
 _IRQL_requires_(APC_LEVEL)
 VOID
 NTAPI

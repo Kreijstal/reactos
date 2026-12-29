@@ -180,6 +180,7 @@ list(APPEND SOURCE
     SListPopFault.c
     SystemInfo.c
     WaitOnAddressShutdown.c
+    UserExceptionXState.c
     UserModeException.c
     UserStackGuardPage.c
     Timer.c

@@ -783,8 +783,9 @@ RtlpUnwindInternal(
         StackHigh = (ULONG64)TargetFrame + 1;
     }
 
-    /* Copy the context */
+    /* Copy the context. The extended state isn't in the copy. */
     UnwindContext = *ContextRecord;
+    UnwindContext.ContextFlags &= ~(CONTEXT_XSTATE & ~CONTEXT_AMD64);
 
     /* Set up the constant fields of the dispatcher context */
     DispatcherContext.ContextRecord = &UnwindContext;

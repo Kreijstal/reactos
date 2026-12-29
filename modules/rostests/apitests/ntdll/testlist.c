@@ -171,6 +171,7 @@ extern void func_TimerResolution(void);
 extern void func_SharedRelocation(void);
 extern void func_IdleProcessor(void);
 extern void func_TlbShootdown(void);
+extern void func_UserExceptionXState(void);
 extern void func_UserModeException(void);
 extern void func_UserStackGuardPage(void);
 
@@ -343,6 +344,7 @@ const struct test winetest_testlist[] =
     { "SharedRelocation",               func_SharedRelocation },
     { "IdleProcessor",                  func_IdleProcessor },
     { "TlbShootdown",                   func_TlbShootdown },
+    { "UserExceptionXState",            func_UserExceptionXState },
     { "UserModeException",              func_UserModeException },
     { "UserStackGuardPage",             func_UserStackGuardPage },
 #ifdef _M_IX86

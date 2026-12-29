@@ -23,10 +23,24 @@ KiContinuePreviousModeUser(
     _Out_ PKTRAP_FRAME TrapFrame)
 {
     CONTEXT LocalContext;
+#ifdef _M_AMD64
+    NTSTATUS Status;
+#endif
 
     /* We'll have to make a copy and probe it */
     ProbeForRead(Context, sizeof(CONTEXT), sizeof(ULONG));
     RtlCopyMemory(&LocalContext, Context, sizeof(CONTEXT));
+
+#ifdef _M_AMD64
+    /* The extended state goes to the registers at once: the kernel doesn't use
+       them, so that they are still the same when the thread continues */
+    if ((LocalContext.ContextFlags & CONTEXT_XSTATE) == CONTEXT_XSTATE)
+    {
+        Status = PspContinueXStateContext(Context, LocalContext.ContextFlags);
+        if (!NT_SUCCESS(Status))
+            ExRaiseStatus(Status);
+    }
+#endif
     Context = &LocalContext;
 
     /* Convert the context into Exception/Trap Frames */
