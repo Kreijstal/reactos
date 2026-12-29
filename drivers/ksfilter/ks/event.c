@@ -456,6 +456,19 @@ KsEnableEventWithAllocator(
     return KspEnableEvent(Irp, EventSetsCount, EventSet, EventsList, EventsFlags, EventsLock, Allocator, EventItemSize);
 }
 
+/* A driver that has a handler for this takes the entry out of the list itself,
+ * and undoes what its add handler did. The list is locked. */
+static
+VOID
+KspRemoveEvent(
+    IN PKSEVENT_ENTRY EventEntry)
+{
+    if (EventEntry->EventItem && EventEntry->EventItem->RemoveHandler)
+        EventEntry->EventItem->RemoveHandler(EventEntry->FileObject, EventEntry);
+    else
+        RemoveEntryList(&EventEntry->ListEntry);
+}
+
 BOOLEAN
 NTAPI
 KspDisableEvent(
@@ -489,7 +502,7 @@ KspDisableEvent(
         if (EventEntry->EventData == EventData && EventEntry->FileObject == Ctx->FileObject)
         {
             /* found the entry */
-            RemoveEntryList(&EventEntry->ListEntry);
+            KspRemoveEvent(EventEntry);
             Ctx->EventEntry = EventEntry;
             return TRUE;
         }
@@ -603,7 +616,7 @@ KspFreeEventList(
 
         if (EventEntry->FileObject == Ctx->FileObject)
         {
-            RemoveEntryList(&EventEntry->ListEntry);
+            KspRemoveEvent(EventEntry);
             Ctx->EventEntry = EventEntry;
             return TRUE;
         }
@@ -689,7 +702,7 @@ KsGenerateEvent(
 }
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 NTSTATUS
@@ -699,12 +712,41 @@ KsGenerateDataEvent(
     IN  ULONG DataSize,
     IN  PVOID Data)
 {
-    UNIMPLEMENTED;
-    return STATUS_UNSUCCESSFUL;
+    /* FIXME: no event has buffers for the data (KSEVENT_TYPE_ENABLEBUFFERED) */
+    return KsGenerateEvent(EventEntry);
+}
+
+static
+BOOLEAN
+KspMatchEvent(
+    IN PKSEVENT_ENTRY EventEntry,
+    IN const GUID *Set OPTIONAL,
+    IN ULONG EventId)
+{
+    return EventEntry->EventItem->EventId == EventId &&
+           (!Set || IsEqualGUIDAligned(Set, EventEntry->EventSet->Set));
+}
+
+BOOLEAN
+NTAPI
+KspGenerateEventList(
+    IN PKSEVENT_CTX Ctx)
+{
+    PLIST_ENTRY Entry, Next;
+    PKSEVENT_ENTRY EventEntry;
+
+    for (Entry = Ctx->List->Flink; Entry != Ctx->List; Entry = Next)
+    {
+        Next = Entry->Flink;
+        EventEntry = CONTAINING_RECORD(Entry, KSEVENT_ENTRY, ListEntry);
+        if (KspMatchEvent(EventEntry, Ctx->Set, Ctx->EventId))
+            KsGenerateEvent(EventEntry);
+    }
+    return TRUE;
 }
 
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 VOID
@@ -716,7 +758,13 @@ KsGenerateEventList(
     IN KSEVENTS_LOCKTYPE EventsFlags,
     IN PVOID EventsLock)
 {
-    UNIMPLEMENTED;
+    KSEVENT_CTX Ctx;
+
+    RtlZeroMemory(&Ctx, sizeof(Ctx));
+    Ctx.List = EventsList;
+    Ctx.Set = Set;
+    Ctx.EventId = EventId;
+    (void)KspSynchronizedEventRoutine(EventsFlags, EventsLock, KspGenerateEventList, &Ctx);
 }
 
 /*
@@ -767,10 +815,8 @@ KsDefaultAddEventHandler(
     return STATUS_SUCCESS;
 }
 
-
-
 /*
-    @unimplemented
+    @implemented
 */
 KSDDKAPI
 void
@@ -784,5 +830,25 @@ KsGenerateEvents(
     IN PFNKSGENERATEEVENTCALLBACK CallBack OPTIONAL,
     IN PVOID CallBackContext OPTIONAL)
 {
-    UNIMPLEMENTED;
+    PKSBASIC_HEADER Header = (PKSBASIC_HEADER)((ULONG_PTR)Object - sizeof(KSBASIC_HEADER));
+    PLIST_ENTRY Entry, Next;
+    PKSEVENT_ENTRY EventEntry;
+    KIRQL OldLevel;
+
+    KeAcquireSpinLock(&Header->EventListLock, &OldLevel);
+    for (Entry = Header->EventList.Flink; Entry != &Header->EventList; Entry = Next)
+    {
+        Next = Entry->Flink;
+        EventEntry = CONTAINING_RECORD(Entry, KSEVENT_ENTRY, ListEntry);
+        if (!KspMatchEvent(EventEntry, EventSet, EventId))
+            continue;
+        if (CallBack && !CallBack(CallBackContext, EventEntry))
+            continue;
+
+        if (DataSize)
+            KsGenerateDataEvent(EventEntry, DataSize, Data);
+        else
+            KsGenerateEvent(EventEntry);
+    }
+    KeReleaseSpinLock(&Header->EventListLock, OldLevel);
 }

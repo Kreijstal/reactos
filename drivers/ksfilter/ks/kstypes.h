@@ -141,6 +141,8 @@ typedef struct
     PFILE_OBJECT FileObject;
     PKSEVENT_ENTRY EventEntry;
     PIRP Irp;
+    const GUID *Set;
+    ULONG EventId;
 }KSEVENT_CTX, *PKSEVENT_CTX;
 
 typedef BOOLEAN (NTAPI *PKSEVENT_SYNCHRONIZED_ROUTINE)(PKSEVENT_CTX Context);

@@ -255,7 +255,14 @@ IKsPin_PinMasterClock(
                     Property.Id = KSPROPERTY_CLOCK_FUNCTIONTABLE;
                     Property.Flags = KSPROPERTY_TYPE_GET;
 
+                    RtlZeroMemory(&ClockTable, sizeof(ClockTable));
+                    BytesReturned = 0;
                     Status = KsSynchronousIoControlDevice(FileObject, KernelMode, IOCTL_KS_PROPERTY, &Property, sizeof(KSPROPERTY), &ClockTable, sizeof(KSCLOCK_FUNCTIONTABLE), &BytesReturned);
+                    if (NT_SUCCESS(Status) && BytesReturned != sizeof(KSCLOCK_FUNCTIONTABLE))
+                    {
+                        /* this is not a clock */
+                        Status = STATUS_INVALID_PARAMETER;
+                    }
 
                     DPRINT("IKsPin_PinMasterClock KSPROPERTY_CLOCK_FUNCTIONTABLE %lx\n", Status);
 

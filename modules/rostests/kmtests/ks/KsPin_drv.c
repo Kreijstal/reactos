@@ -23,6 +23,7 @@ KMT_MESSAGE_HANDLER TestFilterDevice;
 KMT_MESSAGE_HANDLER TestPinObjects;
 KMT_MESSAGE_HANDLER TestPropertySize;
 KMT_MESSAGE_HANDLER TestStreamPointers;
+KMT_MESSAGE_HANDLER TestRequestDevice;
 
 static const GUID FilterGuid =
     { 0x5e0c5a3d, 0x1c62, 0x4b0f, { 0x9e, 0x57, 0x8a, 0x3f, 0x7d, 0x2b, 0x6c, 0x11 } };
@@ -1177,6 +1178,107 @@ TestPinClock(
     ZwClose(Clock);
 }
 
+/* A pin takes its time from another clock, if it is one */
+static
+VOID
+TestMasterClock(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ HANDLE Pin)
+{
+    static const GUID StreamSet = { STATIC_KSPROPSETID_Stream };
+    UNICODE_STRING Name = RTL_CONSTANT_STRING(KSTEST_REQUEST_DEVICE);
+    KSCLOCK_CREATE ClockCreate = { 0 };
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatus;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = KsCreateClock(Pin, &ClockCreate, &Handle);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Status = SendProperty(Pin, &StreamSet, KSPROPERTY_STREAM_MASTERCLOCK, KSPROPERTY_TYPE_SET, &Handle, sizeof(Handle));
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ZwClose(Handle);
+        Handle = NULL;
+        Status = SendProperty(Pin, &StreamSet, KSPROPERTY_STREAM_MASTERCLOCK, KSPROPERTY_TYPE_SET, &Handle, sizeof(Handle));
+        ok_eq_hex(Status, STATUS_SUCCESS);
+    }
+
+    /* This device has no functions of a clock, though it does not say so */
+    Status = TestRequestDevice(DeviceObject, IOCTL_TEST_REQUEST_DEVICE, NULL, 0, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = ZwOpenFile(&Handle, GENERIC_READ | SYNCHRONIZE, &ObjectAttributes, &IoStatus, FILE_SHARE_READ | FILE_SHARE_WRITE, 0);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Status = SendProperty(Pin, &StreamSet, KSPROPERTY_STREAM_MASTERCLOCK, KSPROPERTY_TYPE_SET, &Handle, sizeof(Handle));
+        ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+        ZwClose(Handle);
+        Handle = NULL;
+        SendProperty(Pin, &StreamSet, KSPROPERTY_STREAM_MASTERCLOCK, KSPROPERTY_TYPE_SET, &Handle, sizeof(Handle));
+    }
+    TestRequestDevice(DeviceObject, IOCTL_TEST_REQUEST_DEVICE, NULL, 0, NULL);
+}
+
+static
+BOOLEAN
+NTAPI
+GenerateCallback(
+    _In_ PVOID Context,
+    _In_ PKSEVENT_ENTRY EventEntry)
+{
+    return Context != EventEntry;
+}
+
+/* The events of a pin, which its driver signals */
+static
+VOID
+TestGenerateEvents(VOID)
+{
+    static const KSEVENT_ITEM Items[] = { { 5, sizeof(KSEVENTDATA) }, { 6, sizeof(KSEVENTDATA) } };
+    static const KSEVENT_SET Set = { &FilterGuid, RTL_NUMBER_OF(Items), Items };
+    KSEVENT_ENTRY Entries[2];
+    KEVENT Events[2];
+    ULONG i, Pass;
+
+    RtlZeroMemory(Entries, sizeof(Entries));
+    for (i = 0; i < 2; i++)
+    {
+        KeInitializeEvent(&Events[i], SynchronizationEvent, FALSE);
+        Entries[i].NotificationType = KSEVENTF_EVENT_OBJECT;
+        Entries[i].Object = &Events[i];
+        Entries[i].EventSet = &Set;
+        Entries[i].EventItem = &Items[i];
+        KsAddEvent(StreamPin, &Entries[i]);
+    }
+
+    for (Pass = 0; Pass < 5; Pass++)
+    {
+        static const ULONG Expected[] = { 1, 2, 0, 0, 1 };
+
+        switch (Pass)
+        {
+            case 0: KsGenerateEvents(StreamPin, &FilterGuid, 5, 0, NULL, NULL, NULL); break;
+            case 1: KsGenerateEvents(StreamPin, NULL, 6, 0, NULL, NULL, NULL); break;
+            case 2: KsGenerateEvents(StreamPin, &ClockSet, 5, 0, NULL, NULL, NULL); break;
+            case 3: KsGenerateEvents(StreamPin, NULL, 5, 0, NULL, GenerateCallback, &Entries[0]); break;
+            case 4: KsGenerateEvents(StreamPin, NULL, 5, 0, NULL, GenerateCallback, &Entries[1]); break;
+        }
+        for (i = 0; i < 2; i++)
+        {
+            LONG State = KeResetEvent(&Events[i]);
+
+            ok((State != 0) == ((Expected[Pass] & (1 << i)) != 0), "Pass %lu: event %lu is %ld\n", Pass, i, State);
+        }
+    }
+    for (i = 0; i < 2; i++)
+        RemoveEntryList(&Entries[i].ListEntry);
+}
+
 /* A pin that stops gives the requests of its client back */
 static
 VOID
@@ -1266,6 +1368,8 @@ TestStreamPointers(
                 TestWritePointers(Pin, Requests);
                 TestStopPin(Pin, Requests + 11);
                 TestPinClock(Pin);
+                TestMasterClock(DeviceObject, Pin);
+                TestGenerateEvents();
                 ZwClose(Pin);
             }
             KeClearEvent(&Processed);

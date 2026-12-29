@@ -326,6 +326,86 @@ START_TEST(KsMethodRequest)
     CloseDevice(Handle, IOCTL_TEST_REQUEST_DEVICE);
 }
 
+static
+VOID
+TestGenerate(
+    _In_ HANDLE Handle,
+    _In_ ULONG Id,
+    _In_ ULONG TestSetOnly,
+    _In_reads_(3) KSEVENTDATA *Events,
+    _In_ ULONG Expected)
+{
+    KSTEST_GENERATE Generate;
+    ULONG i;
+
+    Generate.Id = Id;
+    Generate.TestSetOnly = TestSetOnly;
+    ok_status(Send(Handle, IOCTL_KSTEST_GENERATE, &Generate, sizeof(Generate), NULL, 0), STATUS_SUCCESS);
+    for (i = 0; i < 3; i++)
+    {
+        DWORD Result = WaitForSingleObject(Events[i].EventHandle.Event, 0);
+
+        ok(Result == ((Expected & (1 << i)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT),
+           "Id %lu, set %lu: event %lu gives %lu\n", Id, TestSetOnly, i, Result);
+    }
+}
+
+/* Events a driver signals, and whether it learns that they go away */
+static
+VOID
+TestEventList(
+    _In_ HANDLE Handle)
+{
+    KSEVENTDATA Events[3];
+    ULONGLONG Value = 0;
+    HANDLE Second;
+    ULONG i;
+
+    RtlZeroMemory(Events, sizeof(Events));
+    for (i = 0; i < RTL_NUMBER_OF(Events); i++)
+    {
+        Events[i].NotificationType = KSEVENTF_EVENT_HANDLE;
+        Events[i].EventHandle.Event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    }
+
+#define VALUE_REQUEST(Flags) SendId(Handle, IOCTL_KS_PROPERTY, &TestSet, KSTEST_PROPERTY_VALUE, Flags, &Value, sizeof(Value))
+    ok_status(VALUE_REQUEST(KSPROPERTY_TYPE_SET), STATUS_SUCCESS);
+    ok_status(SendId(Handle, IOCTL_KS_ENABLE_EVENT, &TestSet, 0, KSEVENT_TYPE_ENABLE, &Events[0], sizeof(Events[0])), STATUS_SUCCESS);
+    ok_status(SendId(Handle, IOCTL_KS_ENABLE_EVENT, &OtherSet, 0, KSEVENT_TYPE_ENABLE, &Events[1], sizeof(Events[1])), STATUS_SUCCESS);
+    ok_status(SendId(Handle, IOCTL_KS_ENABLE_EVENT, &TestSet, KSTEST_EVENT_REMOVE, KSEVENT_TYPE_ENABLE, &Events[2], sizeof(Events[2])), STATUS_SUCCESS);
+
+    TestGenerate(Handle, 0, TRUE, Events, 1);
+    TestGenerate(Handle, 0, FALSE, Events, 3);
+    TestGenerate(Handle, KSTEST_EVENT_REMOVE, TRUE, Events, 4);
+    TestGenerate(Handle, 2, FALSE, Events, 0);
+
+    /* An event without a remove handler, then the one with it */
+    ok_status(Send(Handle, IOCTL_KS_DISABLE_EVENT, &Events[0], sizeof(Events[0]), NULL, 0), STATUS_SUCCESS);
+    ok_status(VALUE_REQUEST(KSPROPERTY_TYPE_GET), STATUS_SUCCESS);
+    ok(Value == 0, "The handler was called %I64u times\n", Value);
+    ok_status(Send(Handle, IOCTL_KS_DISABLE_EVENT, &Events[2], sizeof(Events[2]), NULL, 0), STATUS_SUCCESS);
+    ok_status(VALUE_REQUEST(KSPROPERTY_TYPE_GET), STATUS_SUCCESS);
+    ok(Value == 1, "The handler was called %I64u times\n", Value);
+    ok_status(Send(Handle, IOCTL_KS_DISABLE_EVENT, &Events[2], sizeof(Events[2]), NULL, 0), STATUS_UNSUCCESSFUL);
+    TestGenerate(Handle, 0, FALSE, Events, 2);
+    TestGenerate(Handle, KSTEST_EVENT_REMOVE, FALSE, Events, 0);
+
+    /* The handle goes away, and its event with it */
+    Second = Open(NULL, (PVOID)KSTEST_REQUEST_DEVICE, sizeof(KSTEST_REQUEST_DEVICE) - sizeof(UNICODE_NULL), STATUS_SUCCESS);
+    if (Second)
+    {
+        ok_status(SendId(Second, IOCTL_KS_ENABLE_EVENT, &TestSet, KSTEST_EVENT_REMOVE, KSEVENT_TYPE_ENABLE, &Events[2], sizeof(Events[2])), STATUS_SUCCESS);
+        NtClose(Second);
+        ok_status(VALUE_REQUEST(KSPROPERTY_TYPE_GET), STATUS_SUCCESS);
+        ok(Value == 2, "The handler was called %I64u times\n", Value);
+    }
+#undef VALUE_REQUEST
+
+    ok_status(Send(Handle, IOCTL_KS_DISABLE_EVENT, &Events[1], sizeof(Events[1]), NULL, 0), STATUS_SUCCESS);
+    for (i = 0; i < RTL_NUMBER_OF(Events); i++)
+        CloseHandle(Events[i].EventHandle.Event);
+}
+
 START_TEST(KsEventRequest)
 {
     HANDLE Handle = OpenDevice(IOCTL_TEST_REQUEST_DEVICE, KSTEST_REQUEST_DEVICE);
@@ -350,6 +430,7 @@ START_TEST(KsEventRequest)
 
     TestBadRequest(Handle, IOCTL_KS_ENABLE_EVENT);
     TestSetSupport(Handle, IOCTL_KS_ENABLE_EVENT, &OtherSet);
+    TestEventList(Handle);
     CloseHandle(Data.EventHandle.Event);
     CloseDevice(Handle, IOCTL_TEST_REQUEST_DEVICE);
 }
