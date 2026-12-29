@@ -94,6 +94,72 @@ static void TestRecord(UINT Device)
     CloseHandle(Event);
 }
 
+/* A program that is late with its next buffer doesn't lose the sound of that time */
+static void TestLateBuffers(UINT Device)
+{
+    static SHORT Data[1920 * 2];
+    WAVEFORMATEX Format = { WAVE_FORMAT_PCM, 2, SAMPLE_RATE, SAMPLE_RATE * 4, 4, 16, 0 };
+    WAVEHDR Header;
+    MMRESULT Result;
+    HWAVEIN WaveIn;
+    HANDLE Event;
+    DWORD Start = 0, Elapsed;
+    UINT i;
+
+    Event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    ok(Event != NULL, "CreateEventW failed, error %lu\n", GetLastError());
+
+    Result = waveInOpen(&WaveIn, Device, &Format, (DWORD_PTR)Event, 0, CALLBACK_EVENT);
+    if (Result != MMSYSERR_NOERROR)
+    {
+        skip("Device %u can't record now, result %u\n", Device, Result);
+        CloseHandle(Event);
+        return;
+    }
+
+    ZeroMemory(&Header, sizeof(Header));
+    Header.lpData = (LPSTR)Data;
+    Header.dwBufferLength = sizeof(Data);
+    Result = waveInPrepareHeader(WaveIn, &Header, sizeof(Header));
+    ok(Result == MMSYSERR_NOERROR, "waveInPrepareHeader returned %u\n", Result);
+
+    /* The first buffer of 40 ms contains the start of the device */
+    for (i = 0; i < 51; i++)
+    {
+        Header.dwFlags &= ~WHDR_DONE;
+        Result = waveInAddBuffer(WaveIn, &Header, sizeof(Header));
+        ok(Result == MMSYSERR_NOERROR, "waveInAddBuffer returned %u\n", Result);
+        if (i == 0)
+        {
+            Result = waveInStart(WaveIn);
+            ok(Result == MMSYSERR_NOERROR, "waveInStart returned %u\n", Result);
+        }
+
+        while (!(((volatile WAVEHDR *)&Header)->dwFlags & WHDR_DONE))
+        {
+            if (WaitForSingleObject(Event, 3000) != WAIT_OBJECT_0)
+                break;
+        }
+        if (!(Header.dwFlags & WHDR_DONE))
+        {
+            ok(FALSE, "Buffer %u is not done\n", i);
+            break;
+        }
+        if (i == 0)
+            Start = GetTickCount();
+        Sleep(10);
+    }
+
+    Elapsed = GetTickCount() - Start;
+    trace("Device %u: 2000 ms of sound took %lu ms\n", Device, Elapsed);
+    ok(Elapsed >= 1800 && Elapsed < 2400, "2000 ms of sound took %lu ms\n", Elapsed);
+
+    waveInReset(WaveIn);
+    waveInUnprepareHeader(WaveIn, &Header, sizeof(Header));
+    waveInClose(WaveIn);
+    CloseHandle(Event);
+}
+
 START_TEST(waveInRecord)
 {
     UINT i, Count = waveInGetNumDevs();
@@ -109,5 +175,6 @@ START_TEST(waveInRecord)
         /* The device has to be free again after closing it */
         TestRecord(i);
         TestRecord(i);
+        TestLateBuffers(i);
     }
 }

@@ -493,6 +493,10 @@ PinWaveCyclicState(
                 Pin->m_IrpQueue->CancelBuffers();
                 Pin->m_Position.PlayOffset = 0;
                 Pin->m_Position.WriteOffset = 0;
+
+                // a new recording has nothing of the last one
+                if (Pin->m_Capture)
+                    Pin->m_Stream->GetPosition(&Pin->m_CommonBufferOffset);
             }
             // store result
             Irp->IoStatus.Information = sizeof(KSSTATE);
@@ -721,6 +725,14 @@ CPortPinWaveCyclic::UpdateCommonBuffer(
         Status = m_IrpQueue->GetMapping(&Buffer, &BufferSize);
         if (!NT_SUCCESS(Status))
         {
+            /*
+             * The client has no buffer for what was recorded. It stays in the
+             * common buffer until the client has one, or until the device
+             * writes over it.
+             */
+            if (m_Capture)
+                break;
+
             /*
              * Starved: the device has already played this part of the
              * buffer. Silence it instead of letting the device replay the
