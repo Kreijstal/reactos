@@ -24,6 +24,7 @@ typedef struct _REQUEST_EXTENSION
 static const GUID TestSet = { STATIC_KSTEST_SET };
 static const GUID OtherSet = { STATIC_KSTEST_OTHER_SET };
 static const GUID PinSet = { STATIC_KSPROPSETID_Pin };
+static const GUID ClockSet = { STATIC_KSPROPSETID_Clock };
 static const WCHAR AllocatorClass[] = KSSTRING_Allocator;
 static const WCHAR ClockClass[] = KSSTRING_Clock;
 
@@ -203,9 +204,26 @@ static const KSMETHOD_SET MethodSets[] =
     { &OtherSet, RTL_NUMBER_OF(MethodItems), MethodItems, 0, NULL }
 };
 
+/* It has to take the event out of the list, which is locked */
+static
+VOID
+NTAPI
+RemoveEventHandler(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PKSEVENT_ENTRY EventEntry)
+{
+    PREQUEST_EXTENSION Extension = RequestDevice->DeviceExtension;
+
+    ok_eq_pointer(EventEntry->FileObject, FileObject);
+    ok_irql(DISPATCH_LEVEL);
+    RemoveEntryList(&EventEntry->ListEntry);
+    Extension->Value++;
+}
+
 static const KSEVENT_ITEM EventItems[] =
 {
-    { 0, sizeof(KSEVENTDATA), 0, NULL, NULL, NULL }
+    { 0, sizeof(KSEVENTDATA), 0, NULL, NULL, NULL },
+    { KSTEST_EVENT_REMOVE, sizeof(KSEVENTDATA), 0, NULL, RemoveEventHandler, NULL }
 };
 
 static KSEVENT_SET EventSets[] =
@@ -306,6 +324,13 @@ RequestDispatch(
         switch (IoStack->Parameters.DeviceIoControl.IoControlCode)
         {
             case IOCTL_KS_PROPERTY:
+                /* a driver that takes everything, but does not give anything back (TestMasterClock) */
+                if (Irp->RequestorMode == KernelMode &&
+                    IoStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(KSPROPERTY) &&
+                    IsEqualGUID(&((PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer)->Set, &ClockSet))
+                {
+                    break;
+                }
                 Status = KsPropertyHandler(Irp, RTL_NUMBER_OF(PropertySets), PropertySets);
                 break;
             case IOCTL_KS_METHOD:
@@ -341,6 +366,20 @@ RequestDispatch(
                 }
                 KsSetDefaultClockState(Extension->Clock, Clock->State);
                 ok_eq_int(KsGetDefaultClockState(Extension->Clock), Clock->State);
+                Status = STATUS_SUCCESS;
+                break;
+            }
+            case IOCTL_KSTEST_GENERATE:
+            {
+                KSTEST_GENERATE *Generate = Irp->AssociatedIrp.SystemBuffer;
+
+                if (IoStack->Parameters.DeviceIoControl.InputBufferLength != sizeof(*Generate))
+                {
+                    Status = STATUS_INVALID_BUFFER_SIZE;
+                    break;
+                }
+                KsGenerateEventList(Generate->TestSetOnly ? (GUID *)&TestSet : NULL, Generate->Id, &Extension->Events,
+                                    KSEVENTS_SPINLOCK, &Extension->EventLock);
                 Status = STATUS_SUCCESS;
                 break;
             }

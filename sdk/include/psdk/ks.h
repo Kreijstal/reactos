@@ -3667,6 +3667,16 @@ KsGenerateDataEvent(
   _In_ ULONG DataSize,
   _In_reads_bytes_(DataSize) PVOID Data);
 
+KSDDKAPI
+VOID
+NTAPI
+KsGenerateEventList(
+  _In_opt_ GUID *Set,
+  _In_ ULONG EventId,
+  _In_ PLIST_ENTRY EventsList,
+  _In_ KSEVENTS_LOCKTYPE EventsFlags,
+  _In_ PVOID EventsLock);
+
 _IRQL_requires_max_(PASSIVE_LEVEL)
 KSDDKAPI
 NTSTATUS
