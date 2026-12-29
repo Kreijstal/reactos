@@ -2619,10 +2619,32 @@ PiQueryRemoveDevice(
     _In_ BOOLEAN Disable)
 {
     PDEVICE_OBJECT DeviceObject = DeviceNode->PhysicalDeviceObject;
+    BOOLEAN DisabledRootDevice;
     NTSTATUS Status;
 
+    /*
+     * The root bus keeps the PDO of a disabled device. It has to go when the
+     * device is removed: a device that is present can't be uninstalled.
+     */
+    DisabledRootDevice = !Disable &&
+                         DeviceNode->Parent == IopRootDeviceNode &&
+                         (DeviceNode->Flags & DNF_HAS_PROBLEM) &&
+                         DeviceNode->Problem == CM_PROB_DISABLED;
+
     if (DeviceNode->State == DeviceNodeRemoved)
+    {
+        if (DisabledRootDevice)
+        {
+            /* Its drivers are gone already, only the PDO is left. The device
+             * tree references it again, see IopSendRemoveDevice */
+            PiClearDevNodeProblem(DeviceNode);
+            ObReferenceObject(DeviceObject);
+            PiClearDeviceStackRemoved(DeviceObject);
+            PiSetDevNodeState(DeviceNode, DeviceNodeAwaitingQueuedRemoval);
+            IopSendRemoveDevice(DeviceObject);
+        }
         return STATUS_SUCCESS;
+    }
 
     /*
      * A device that a user-mode installer made on the root bus, but that
@@ -2641,6 +2663,8 @@ PiQueryRemoveDevice(
         if (PiDeviceStackHasOpenHandles(DeviceObject))
             return STATUS_FILES_OPEN;
 
+        if (DisabledRootDevice)
+            PiClearDevNodeProblem(DeviceNode);
         PiSetDevNodeState(DeviceNode, DeviceNodeAwaitingQueuedRemoval);
         IopSendRemoveDevice(DeviceObject);
         return STATUS_SUCCESS;

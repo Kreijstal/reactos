@@ -183,6 +183,7 @@ TestRemove(
     ULONG Status = 0, Problem = 0, i;
     WCHAR KeyName[MAX_PATH];
     BOOLEAN Surprise;
+    ULONG QueryRemoves;
     LONG Error;
     HKEY Key;
 
@@ -272,10 +273,17 @@ TestRemove(
                 Method == RemoveReportFailed ||
                 Method == RemoveSetFailed);
 
+    /* Open handles are only looked at once the drivers agreed, so the vetoed
+     * removal has asked the driver too */
+    if (Surprise)
+        QueryRemoves = 0;
+    else
+        QueryRemoves = (Method == RemoveQueryAndRemove) ? 2 : 1;
+
     ok_eq_ulong(GetCounter(KMDFREMOVE_VALUE_DEVICE_ADDS), 1UL);
     ok_eq_ulong(GetCounter(KMDFREMOVE_VALUE_D0_ENTRIES), 1UL);
     ok_eq_ulong(GetCounter(KMDFREMOVE_VALUE_D0_EXITS), 1UL);
-    ok_eq_ulong(GetCounter(KMDFREMOVE_VALUE_QUERY_REMOVES), Surprise ? 0UL : 1UL);
+    ok_eq_ulong(GetCounter(KMDFREMOVE_VALUE_QUERY_REMOVES), QueryRemoves);
     ok_eq_ulong(GetCounter(KMDFREMOVE_VALUE_SURPRISE_REMOVALS), Surprise ? 1UL : 0UL);
     ok_eq_ulong(GetCounter(KMDFREMOVE_VALUE_RELEASE_HARDWARES), 1UL);
     if (Method < RemoveQueryAndRemove)
@@ -288,6 +296,17 @@ TestRemove(
     Cr = CM_Get_DevNode_Status(&Status, &Problem, DevInst, 0);
     trace("Device %S after removal: cr %lu, status 0x%lx, problem %lu\n", InstanceId, Cr, Status, Problem);
     ok(Cr != CR_SUCCESS || !(Status & DN_STARTED), "Device still started\n");
+
+    if (Method == RemoveDisable)
+    {
+        /* A disabled device is still present, and only a device that is not
+         * can be uninstalled */
+        ok_eq_ulong(Problem, (ULONG)CM_PROB_DISABLED);
+        ok_eq_ulong(CM_Uninstall_DevNode(DevInst, 0), CR_INVALID_DEVNODE);
+        Cr = CM_Query_And_Remove_SubTreeW(DevInst, &VetoType, VetoName, RTL_NUMBER_OF(VetoName),
+                                          CM_REMOVE_NO_RESTART);
+        ok_eq_ulong(Cr, CR_SUCCESS);
+    }
 
     /* Uninstall the device node for good */
     Cr = CM_Locate_DevNodeW(&DevInst, InstanceId, CM_LOCATE_DEVNODE_PHANTOM);
