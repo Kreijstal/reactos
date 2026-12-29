@@ -48,6 +48,7 @@ list(APPEND SOURCE
     locale.c
     NtAcceptConnectPort.c
     NtAccessCheck.c
+    NtAccessCheckAndAuditAlarm.c
     NtAccessCheckByType.c
     NtAccessCheckByTypeResultList.c
     NtAdjustGroupsToken.c

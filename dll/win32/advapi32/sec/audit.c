@@ -60,22 +60,18 @@ AccessCheckAndAuditAlarmA(LPCSTR SubsystemName,
     RtlFreeUnicodeString(&ObjectTypeNameU);
     RtlFreeUnicodeString(&ObjectNameU);
 
-    *pfGenerateOnClose = (BOOL)GenerateOnClose;
-
     if (!NT_SUCCESS(Status))
     {
         SetLastError(RtlNtStatusToDosError(Status));
         return FALSE;
     }
 
-    if (!NT_SUCCESS (LocalAccessStatus))
-    {
-        *AccessStatus = FALSE;
-        SetLastError(RtlNtStatusToDosError(Status));
-        return FALSE;
-    }
+    *pfGenerateOnClose = (BOOL)GenerateOnClose;
 
-    *AccessStatus = TRUE;
+    /* The check itself has worked, also if the access is denied */
+    *AccessStatus = NT_SUCCESS(LocalAccessStatus);
+    if (!*AccessStatus)
+        SetLastError(RtlNtStatusToDosError(LocalAccessStatus));
 
     return TRUE;
 }
@@ -123,22 +119,18 @@ AccessCheckAndAuditAlarmW(LPCWSTR SubsystemName,
                                         &LocalAccessStatus,
                                         &GenerateOnClose);
 
-    *pfGenerateOnClose = (BOOL)GenerateOnClose;
-
     if (!NT_SUCCESS(Status))
     {
         SetLastError(RtlNtStatusToDosError(Status));
         return FALSE;
     }
 
-    if (!NT_SUCCESS(LocalAccessStatus))
-    {
-        *AccessStatus = FALSE;
-        SetLastError(RtlNtStatusToDosError(Status));
-        return FALSE;
-    }
+    *pfGenerateOnClose = (BOOL)GenerateOnClose;
 
-    *AccessStatus = TRUE;
+    /* The check itself has worked, also if the access is denied */
+    *AccessStatus = NT_SUCCESS(LocalAccessStatus);
+    if (!*AccessStatus)
+        SetLastError(RtlNtStatusToDosError(LocalAccessStatus));
 
     return TRUE;
 }

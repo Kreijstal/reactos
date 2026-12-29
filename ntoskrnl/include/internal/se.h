@@ -417,6 +417,22 @@ SepCreateToken(
     _In_ PTOKEN_SOURCE TokenSource,
     _In_ BOOLEAN SystemToken);
 
+VOID
+SepAccessCheckClient(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ PTOKEN ClientToken,
+    _In_ PACCESS_TOKEN PrimaryToken,
+    _In_opt_ PSID PrincipalSelfSid,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ ACCESS_MASK PreviouslyGrantedAccess,
+    _In_opt_ POBJECT_TYPE_LIST_INTERNAL ObjectTypeList,
+    _In_ ULONG ObjectTypeListLength,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _In_ BOOLEAN UseResultList,
+    _Out_ PACCESS_MASK GrantedAccessList,
+    _Out_ PNTSTATUS AccessStatusList);
+
 BOOLEAN
 NTAPI
 SepTokenIsOwner(

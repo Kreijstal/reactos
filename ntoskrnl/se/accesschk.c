@@ -514,55 +514,18 @@ SepAnalyzeAcesFromDacl(
                  */
                 if (!(CurrentAce->Header.AceFlags & INHERIT_ONLY_ACE))
                 {
-                    if (CurrentAce->Header.AceType == ACCESS_DENIED_ACE_TYPE)
-                    {
-                        /* Get the SID from this ACE */
-                        Sid = SepGetSidFromAce(CurrentAce);
-                        ASSERT(Sid);
-
-                        if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, TRUE, IsTokenRestricted))
-                        {
-                            /* Get this access right from the ACE */
-                            Access = CurrentAce->AccessMask;
-
-                            /* Map this access right if it has a generic mask right */
-                            if ((Access & GENERIC_ACCESS) && GenericMapping)
-                            {
-                                RtlMapGenericMask(&Access, GenericMapping);
-                            }
-
-                            /* Deny access rights that have not been granted yet */
-                            AccessCheckRights->DeniedAccessRights |= (Access & ~AccessCheckRights->GrantedAccessRights);
-                            DPRINT("DeniedAccessRights 0x%08lx\n", AccessCheckRights->DeniedAccessRights);
-                        }
-                    }
-                    else if (CurrentAce->Header.AceType == ACCESS_ALLOWED_ACE_TYPE)
-                    {
-                        /* Get the SID from this ACE */
-                        Sid = SepGetSidFromAce(CurrentAce);
-                        ASSERT(Sid);
-
-                        if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, FALSE, IsTokenRestricted))
-                        {
-                            /* Get this access right from the ACE */
-                            Access = CurrentAce->AccessMask;
-
-                            /* Map this access right if it has a generic mask right */
-                            if ((Access & GENERIC_ACCESS) && GenericMapping)
-                            {
-                                RtlMapGenericMask(&Access, GenericMapping);
-                            }
-
-                            /* Grant access rights that have not been denied yet */
-                            AccessCheckRights->GrantedAccessRights |= (Access & ~AccessCheckRights->DeniedAccessRights);
-                            DPRINT("GrantedAccessRights 0x%08lx\n", AccessCheckRights->GrantedAccessRights);
-                        }
-                    }
-                    else if (CurrentAce->Header.AceType == ACCESS_DENIED_OBJECT_ACE_TYPE)
+                    /*
+                     * An ACE that is not meant for an object type applies
+                     * to all objects in the list, if we have one.
+                     */
+                    if (CurrentAce->Header.AceType == ACCESS_DENIED_ACE_TYPE ||
+                        CurrentAce->Header.AceType == ACCESS_DENIED_OBJECT_ACE_TYPE)
                     {
                         /* Get the SID and object type from this ACE */
                         Sid = SepGetSidFromAce(CurrentAce);
-                        ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, TRUE);
+                        ObjectTypeGuid = NULL;
+                        if (CurrentAce->Header.AceType == ACCESS_DENIED_OBJECT_ACE_TYPE)
+                            ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, TRUE);
                         ASSERT(Sid);
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, TRUE, IsTokenRestricted))
@@ -576,7 +539,7 @@ SepAnalyzeAcesFromDacl(
                                 RtlMapGenericMask(&Access, GenericMapping);
                             }
 
-                            /* If no list was passed treat this is as ACCESS_DENIED_ACE_TYPE */
+                            /* No list was passed, check access only for the object itself */
                             if (!ObjectTypeList && !ObjectTypeListLength)
                             {
                                 AccessCheckRights->DeniedAccessRights |= (Access & ~AccessCheckRights->GrantedAccessRights);
@@ -607,11 +570,14 @@ SepAnalyzeAcesFromDacl(
                             }
                         }
                     }
-                    else if (CurrentAce->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE)
+                    else if (CurrentAce->Header.AceType == ACCESS_ALLOWED_ACE_TYPE ||
+                             CurrentAce->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE)
                     {
                         /* Get the SID and object type from this ACE */
                         Sid = SepGetSidFromAce(CurrentAce);
-                        ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, FALSE);
+                        ObjectTypeGuid = NULL;
+                        if (CurrentAce->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE)
+                            ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, FALSE);
                         ASSERT(Sid);
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, FALSE, IsTokenRestricted))
@@ -625,7 +591,7 @@ SepAnalyzeAcesFromDacl(
                                 RtlMapGenericMask(&Access, GenericMapping);
                             }
 
-                            /* If no list was passed treat this is as ACCESS_ALLOWED_ACE_TYPE */
+                            /* No list was passed, check access only for the object itself */
                             if (!ObjectTypeList && !ObjectTypeListLength)
                             {
                                 AccessCheckRights->GrantedAccessRights |= (Access & ~AccessCheckRights->DeniedAccessRights);
@@ -702,67 +668,18 @@ SepAnalyzeAcesFromDacl(
                  */
                 if (!(CurrentAce->Header.AceFlags & INHERIT_ONLY_ACE))
                 {
-                    if (CurrentAce->Header.AceType == ACCESS_DENIED_ACE_TYPE)
-                    {
-                        /* Get the SID from this ACE */
-                        Sid = SepGetSidFromAce(CurrentAce);
-                        ASSERT(Sid);
-
-                        if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, TRUE, IsTokenRestricted))
-                        {
-                            /* Get this access right from the ACE */
-                            Access = CurrentAce->AccessMask;
-
-                            /* Map this access right if it has a generic mask right */
-                            if ((Access & GENERIC_ACCESS) && GenericMapping)
-                            {
-                                RtlMapGenericMask(&Access, GenericMapping);
-                            }
-
-                            /*
-                             * The caller requests a right that cannot be
-                             * granted. Access is implicitly denied for
-                             * the calling thread. Track this access right.
-                             */
-                            if (AccessCheckRights->RemainingAccessRights & Access)
-                            {
-                                DPRINT("Refuted access 0x%08lx\n", Access);
-                                AccessCheckRights->DeniedAccessRights |= Access;
-                                break;
-                            }
-                        }
-                    }
-                    else if (CurrentAce->Header.AceType == ACCESS_ALLOWED_ACE_TYPE)
-                    {
-                        /* Get the SID from this ACE */
-                        Sid = SepGetSidFromAce(CurrentAce);
-                        ASSERT(Sid);
-
-                        if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, FALSE, IsTokenRestricted))
-                        {
-                            /* Get this access right from the ACE */
-                            Access = CurrentAce->AccessMask;
-
-                            /* Map this access right if it has a generic mask right */
-                            if ((Access & GENERIC_ACCESS) && GenericMapping)
-                            {
-                                RtlMapGenericMask(&Access, GenericMapping);
-                            }
-
-                            /* Remove the remaining rights */
-                            DPRINT("RemainingAccessRights 0x%08lx  Access 0x%08lx\n", AccessCheckRights->RemainingAccessRights, Access);
-                            AccessCheckRights->RemainingAccessRights &= ~Access;
-                            DPRINT("RemainingAccessRights 0x%08lx\n", AccessCheckRights->RemainingAccessRights);
-
-                            /* Track the granted access right */
-                            AccessCheckRights->GrantedAccessRights |= Access;
-                        }
-                    }
-                    else if (CurrentAce->Header.AceType == ACCESS_DENIED_OBJECT_ACE_TYPE)
+                    /*
+                     * An ACE that is not meant for an object type applies
+                     * to all objects in the list, if we have one.
+                     */
+                    if (CurrentAce->Header.AceType == ACCESS_DENIED_ACE_TYPE ||
+                        CurrentAce->Header.AceType == ACCESS_DENIED_OBJECT_ACE_TYPE)
                     {
                         /* Get the SID and object type from this ACE */
                         Sid = SepGetSidFromAce(CurrentAce);
-                        ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, TRUE);
+                        ObjectTypeGuid = NULL;
+                        if (CurrentAce->Header.AceType == ACCESS_DENIED_OBJECT_ACE_TYPE)
+                            ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, TRUE);
                         ASSERT(Sid);
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, TRUE, IsTokenRestricted))
@@ -776,7 +693,7 @@ SepAnalyzeAcesFromDacl(
                                 RtlMapGenericMask(&Access, GenericMapping);
                             }
 
-                            /* If no list was passed treat this is as ACCESS_DENIED_ACE_TYPE */
+                            /* No list was passed, check access only for the object itself */
                             if (!ObjectTypeList && !ObjectTypeListLength)
                             {
                                 if (AccessCheckRights->RemainingAccessRights & Access)
@@ -808,11 +725,14 @@ SepAnalyzeAcesFromDacl(
                             }
                         }
                     }
-                    else if (CurrentAce->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE)
+                    else if (CurrentAce->Header.AceType == ACCESS_ALLOWED_ACE_TYPE ||
+                             CurrentAce->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE)
                     {
                         /* Get the SID and object type from this ACE */
                         Sid = SepGetSidFromAce(CurrentAce);
-                        ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, FALSE);
+                        ObjectTypeGuid = NULL;
+                        if (CurrentAce->Header.AceType == ACCESS_ALLOWED_OBJECT_ACE_TYPE)
+                            ObjectTypeGuid = SepGetObjectTypeGuidFromAce(CurrentAce, FALSE);
                         ASSERT(Sid);
 
                         if (SepSidInTokenEx(AccessToken, PrincipalSelfSid, Sid, FALSE, IsTokenRestricted))
@@ -826,7 +746,7 @@ SepAnalyzeAcesFromDacl(
                                 RtlMapGenericMask(&Access, GenericMapping);
                             }
 
-                            /* If no list was passed treat this is as ACCESS_ALLOWED_ACE_TYPE */
+                            /* No list was passed, check access only for the object itself */
                             if (!ObjectTypeList && !ObjectTypeListLength)
                             {
                                 /* Remove the remaining rights */
@@ -1494,6 +1414,124 @@ SepGetPrivilegeSetLength(
 
 /**
  * @brief
+ * Checks the access of a client to an object, after its privileges have
+ * been looked at. The owner of the object always gets to read and change
+ * its security.
+ *
+ * @param[in] SecurityDescriptor
+ * A captured security descriptor.
+ *
+ * @param[in] ClientToken
+ * The token of the client. It must not be locked.
+ *
+ * @param[in] PrimaryToken
+ * The primary token of the calling process.
+ *
+ * @param[in] PrincipalSelfSid
+ * A captured principal self SID.
+ *
+ * @param[in] DesiredAccess
+ * The access rights that remain to be checked.
+ *
+ * @param[in] PreviouslyGrantedAccess
+ * The access rights that the privileges of the client have granted.
+ *
+ * @param[in] ObjectTypeList
+ * A captured object type list.
+ *
+ * @param[in] ObjectTypeListLength
+ * The number of elements in the object type list.
+ *
+ * @param[in] GenericMapping
+ * The generic mapping of access rights of the object type.
+ *
+ * @param[in] AccessMode
+ * Processor access level mode.
+ *
+ * @param[in] UseResultList
+ * TRUE to return a result for each element of the object type list, FALSE
+ * to return a single one.
+ *
+ * @param[out] GrantedAccessList
+ * The granted access rights.
+ *
+ * @param[out] AccessStatusList
+ * Whether access is granted or denied.
+ */
+VOID
+SepAccessCheckClient(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ PTOKEN ClientToken,
+    _In_ PACCESS_TOKEN PrimaryToken,
+    _In_opt_ PSID PrincipalSelfSid,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ ACCESS_MASK PreviouslyGrantedAccess,
+    _In_opt_ POBJECT_TYPE_LIST_INTERNAL ObjectTypeList,
+    _In_ ULONG ObjectTypeListLength,
+    _In_ PGENERIC_MAPPING GenericMapping,
+    _In_ KPROCESSOR_MODE AccessMode,
+    _In_ BOOLEAN UseResultList,
+    _Out_ PACCESS_MASK GrantedAccessList,
+    _Out_ PNTSTATUS AccessStatusList)
+{
+    ULONG ResultListIndex;
+
+    PAGED_CODE();
+
+    /* Lock the token */
+    SepAcquireTokenLockShared(ClientToken);
+
+    /* Check if the token is the owner and grant WRITE_DAC and READ_CONTROL rights */
+    if (DesiredAccess & (WRITE_DAC | READ_CONTROL | MAXIMUM_ALLOWED))
+    {
+        if (SepTokenIsOwner(ClientToken, SecurityDescriptor, FALSE))
+        {
+            if (DesiredAccess & MAXIMUM_ALLOWED)
+                PreviouslyGrantedAccess |= (WRITE_DAC | READ_CONTROL);
+            else
+                PreviouslyGrantedAccess |= (DesiredAccess & (WRITE_DAC | READ_CONTROL));
+
+            DesiredAccess &= ~(WRITE_DAC | READ_CONTROL);
+        }
+    }
+
+    if (DesiredAccess == 0)
+    {
+        /*
+         * Propagate the access and status for the whole hierarchy
+         * of the list or just to single target object.
+         */
+        for (ResultListIndex = 0;
+             ResultListIndex < (UseResultList ? ObjectTypeListLength : 1);
+             ResultListIndex++)
+        {
+            GrantedAccessList[ResultListIndex] = PreviouslyGrantedAccess;
+            AccessStatusList[ResultListIndex] = STATUS_SUCCESS;
+        }
+    }
+    else
+    {
+        SepAccessCheckWorker(SecurityDescriptor,
+                             ClientToken,
+                             PrimaryToken,
+                             PrincipalSelfSid,
+                             DesiredAccess,
+                             ObjectTypeList,
+                             ObjectTypeListLength,
+                             PreviouslyGrantedAccess,
+                             GenericMapping,
+                             AccessMode,
+                             UseResultList,
+                             NULL,
+                             GrantedAccessList,
+                             AccessStatusList);
+    }
+
+    SepReleaseTokenLock(ClientToken);
+}
+
+/**
+ * @brief
  * Internal function that performs a security check against the
  * client who requests access on a resource object. This function
  * is used by access check NT system calls.
@@ -1864,65 +1902,23 @@ SepAccessCheck(
     /* Set up the subject context, and lock it */
     SeCaptureSubjectContext(&SubjectSecurityContext);
 
-    /* Lock the token */
-    SepAcquireTokenLockShared(Token);
+    /* Now perform the access check */
+    SepAccessCheckClient(CapturedSecurityDescriptor,
+                         Token,
+                         SubjectSecurityContext.PrimaryToken,
+                         CapturedPrincipalSelfSid,
+                         DesiredAccess,
+                         PreviouslyGrantedAccess,
+                         CapturedObjectTypeList,
+                         ObjectTypeListLength,
+                         GenericMapping,
+                         PreviousMode,
+                         UseResultList,
+                         GrantedAccess,
+                         AccessStatus);
 
-    /* Check if the token is the owner and grant WRITE_DAC and READ_CONTROL rights */
-    if (DesiredAccess & (WRITE_DAC | READ_CONTROL | MAXIMUM_ALLOWED))
-    {
-        if (SepTokenIsOwner(Token, CapturedSecurityDescriptor, FALSE))
-        {
-            if (DesiredAccess & MAXIMUM_ALLOWED)
-                PreviouslyGrantedAccess |= (WRITE_DAC | READ_CONTROL);
-            else
-                PreviouslyGrantedAccess |= (DesiredAccess & (WRITE_DAC | READ_CONTROL));
-
-            DesiredAccess &= ~(WRITE_DAC | READ_CONTROL);
-        }
-    }
-
-    if (DesiredAccess == 0)
-    {
-        /*
-         * Propagate the access and status for the whole hierarchy
-         * of the list or just to single target object.
-         */
-        if (UseResultList)
-        {
-            for (ResultListIndex = 0; ResultListIndex < ObjectTypeListLength; ResultListIndex++)
-            {
-                AccessStatus[ResultListIndex] = STATUS_SUCCESS;
-                GrantedAccess[ResultListIndex] = PreviouslyGrantedAccess;
-            }
-        }
-        else
-        {
-            *GrantedAccess = PreviouslyGrantedAccess;
-            *AccessStatus = STATUS_SUCCESS;
-        }
-    }
-    else
-    {
-        /* Now perform the access check */
-        SepAccessCheckWorker(CapturedSecurityDescriptor,
-                             Token,
-                             &SubjectSecurityContext.PrimaryToken,
-                             CapturedPrincipalSelfSid,
-                             DesiredAccess,
-                             CapturedObjectTypeList,
-                             ObjectTypeListLength,
-                             PreviouslyGrantedAccess,
-                             GenericMapping,
-                             PreviousMode,
-                             UseResultList,
-                             NULL,
-                             GrantedAccess,
-                             AccessStatus);
-    }
-
-    /* Release subject context and unlock the token */
+    /* Release subject context */
     SeReleaseSubjectContext(&SubjectSecurityContext);
-    SepReleaseTokenLock(Token);
 
     /* Release the caputed principal self SID */
     SepReleaseSid(CapturedPrincipalSelfSid,

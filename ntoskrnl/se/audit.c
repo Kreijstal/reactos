@@ -505,21 +505,45 @@ SepAccessCheckAndAuditAlarmWorker(
     _Out_ PBOOLEAN GenerateOnClose,
     _In_ BOOLEAN UseResultList)
 {
+    PTOKEN ClientToken = SubjectContext->ClientToken;
+    ACCESS_MASK PreviouslyGrantedAccess = 0;
     ULONG ResultListLength, i;
+    NTSTATUS Status;
 
-    /* Get the length of the result list */
-    ResultListLength = UseResultList ? ObjectTypeListLength : 1;
-
-    /// FIXME: we should do some real work here...
-    UNIMPLEMENTED;
-
-    /// HACK: we just pretend all access is granted!
-    for (i = 0; i < ResultListLength; i++)
+    /* The client may lack a privilege that the desired access requires */
+    Status = SePrivilegePolicyCheck(&DesiredAccess,
+                                    &PreviouslyGrantedAccess,
+                                    NULL,
+                                    ClientToken,
+                                    NULL,
+                                    UserMode);
+    if (NT_SUCCESS(Status))
     {
-        GrantedAccessList[i] = DesiredAccess;
-        AccessStatusList[i] = STATUS_SUCCESS;
+        SepAccessCheckClient(SecurityDescriptor,
+                             ClientToken,
+                             SubjectContext->PrimaryToken,
+                             PrincipalSelfSid,
+                             DesiredAccess,
+                             PreviouslyGrantedAccess,
+                             ObjectTypeList,
+                             ObjectTypeListLength,
+                             GenericMapping,
+                             UserMode,
+                             UseResultList,
+                             GrantedAccessList,
+                             AccessStatusList);
+    }
+    else
+    {
+        ResultListLength = UseResultList ? ObjectTypeListLength : 1;
+        for (i = 0; i < ResultListLength; i++)
+        {
+            GrantedAccessList[i] = 0;
+            AccessStatusList[i] = Status;
+        }
     }
 
+    /* FIXME: Write the audit events that the SACL asks for */
     *GenerateOnClose = FALSE;
 
     return STATUS_SUCCESS;
@@ -767,6 +791,22 @@ SepAccessCheckAndAuditAlarm(
 
         SubjectContextToken = SubjectContext.ClientToken;
         SubjectContext.ClientToken = ClientToken;
+
+        /* It must be fit for an access check, just like the one of the thread */
+        if (ClientToken->TokenType != TokenImpersonation)
+        {
+            Status = STATUS_NO_IMPERSONATION_TOKEN;
+            DPRINT1("Not an impersonation token\n");
+            goto Cleanup;
+        }
+
+        if (ClientToken->ImpersonationLevel < SecurityIdentification)
+        {
+            Status = STATUS_BAD_IMPERSONATION_LEVEL;
+            DPRINT1("Invalid impersonation level 0x%lx\n",
+                    ClientToken->ImpersonationLevel);
+            goto Cleanup;
+        }
     }
 
     /* Check for audit privilege */
@@ -799,7 +839,8 @@ SepAccessCheckAndAuditAlarm(
     }
 
     /* Validate the Security descriptor */
-    if ((SepGetOwnerFromDescriptor(CapturedSecurityDescriptor) == NULL) ||
+    if ((CapturedSecurityDescriptor == NULL) ||
+        (SepGetOwnerFromDescriptor(CapturedSecurityDescriptor) == NULL) ||
         (SepGetGroupFromDescriptor(CapturedSecurityDescriptor) == NULL))
     {
         Status = STATUS_INVALID_SECURITY_DESCR;
