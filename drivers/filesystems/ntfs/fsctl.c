@@ -851,6 +851,7 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     NtfsInitializeSecurity(Vcb);
     NtfsLoadUsnJournal(Vcb);
     NtfsLoadQuota(Vcb);
+    NtfsEmptyDeletedDirectory(Vcb);
 
     /* Get serial number */
     NewDeviceObject->Vpb->SerialNumber = Vcb->NtfsInfo.SerialNumber;
