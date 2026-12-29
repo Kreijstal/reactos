@@ -217,3 +217,30 @@ START_TEST(GetDeviceDriverBaseName)
         skip("Couldn't find info about psapi.dll\n");
     }
 }
+
+START_TEST(EnumDeviceDrivers)
+{
+    static LPVOID Drivers[2048];
+    WCHAR Name[MAX_PATH];
+    LPVOID First;
+    DWORD Needed = 0, NeededAgain = 0;
+
+    /* Used to try forever on 64-bit systems */
+    SetLastError(0xdeadbeef);
+    ok(EnumDeviceDrivers(Drivers, sizeof(Drivers), &Needed),
+       "EnumDeviceDrivers failed with %lu\n", GetLastError());
+    ok(Needed > 2 * sizeof(LPVOID), "Got %lu bytes\n", Needed);
+    ok(Needed % sizeof(LPVOID) == 0, "Got %lu bytes\n", Needed);
+
+    /* The kernel is the first one */
+    ok(Drivers[0] != NULL, "No address for the kernel\n");
+    ok(GetDeviceDriverBaseNameW(Drivers[0], Name, _countof(Name)) != 0,
+       "GetDeviceDriverBaseNameW failed with %lu\n", GetLastError());
+
+    /* A buffer that is too small gets what fits, and the full size */
+    First = NULL;
+    ok(EnumDeviceDrivers(&First, sizeof(First), &NeededAgain),
+       "EnumDeviceDrivers failed with %lu\n", GetLastError());
+    ok(First == Drivers[0], "Got %p, expected %p\n", First, Drivers[0]);
+    ok(NeededAgain >= Needed, "Got %lu bytes, expected %lu\n", NeededAgain, Needed);
+}
