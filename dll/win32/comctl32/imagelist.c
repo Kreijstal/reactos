@@ -25,7 +25,6 @@
  *  TODO:
  *    - Add support for ILD_SCALE, ILD_DPISCALE
  *    - Add support for ILS_GLOW, ILS_SHADOW
- *    - Thread-safe locking
  */
 
 #include <stdarg.h>
@@ -51,11 +50,15 @@ WINE_DEFAULT_DEBUG_CHANNEL(imagelist);
 #define MAX_OVERLAYIMAGE 15
 
 #ifdef __REACTOS__
-/* Like Windows, every image list operation runs under one lock: the system
+/* Like Windows, every image list operation runs under a lock: the system
  * image list is shared by all threads of a process, and shell32 adds icons to
- * it from background tasks while windows draw from it. The IImageList methods
- * take it (the exported functions call them), and so do the exported
- * functions that do not go through IImageList. */
+ * it from background tasks while windows draw from it.
+ *
+ * Versions 5 and 6 of this DLL can be loaded side by side and hand each other
+ * their image lists, so a list knows the lock of the DLL that created it.
+ *
+ * The functions of this file call each other without the lock (_nolock), the
+ * exported ones and the IImageList methods at its end take it. */
 static CRITICAL_SECTION ImlLock;
 static CRITICAL_SECTION_DEBUG ImlLockDebug =
 {
@@ -64,6 +67,68 @@ static CRITICAL_SECTION_DEBUG ImlLockDebug =
       0, 0, { (DWORD_PTR)(__FILE__ ": ImlLock") }
 };
 static CRITICAL_SECTION ImlLock = { &ImlLockDebug, -1, 0, 0, 0, 0 };
+
+#undef ImageList_AddIcon
+#define ImageList_Add ImageList_Add_nolock
+#define ImageList_AddIcon ImageList_AddIcon_nolock
+#define ImageList_AddMasked ImageList_AddMasked_nolock
+#define ImageList_BeginDrag ImageList_BeginDrag_nolock
+#define ImageList_Copy ImageList_Copy_nolock
+#define ImageList_Draw ImageList_Draw_nolock
+#define ImageList_DrawEx ImageList_DrawEx_nolock
+#define ImageList_DrawIndirect ImageList_DrawIndirect_nolock
+#define ImageList_Duplicate ImageList_Duplicate_nolock
+#define ImageList_GetBkColor ImageList_GetBkColor_nolock
+#define ImageList_GetDragImage ImageList_GetDragImage_nolock
+#define ImageList_GetFlags ImageList_GetFlags_nolock
+#define ImageList_GetIcon ImageList_GetIcon_nolock
+#define ImageList_GetIconSize ImageList_GetIconSize_nolock
+#define ImageList_GetImageCount ImageList_GetImageCount_nolock
+#define ImageList_GetImageInfo ImageList_GetImageInfo_nolock
+#define ImageList_GetImageRect ImageList_GetImageRect_nolock
+#define ImageList_Merge ImageList_Merge_nolock
+#define ImageList_Remove ImageList_Remove_nolock
+#define ImageList_Replace ImageList_Replace_nolock
+#define ImageList_ReplaceIcon ImageList_ReplaceIcon_nolock
+#define ImageList_SetBkColor ImageList_SetBkColor_nolock
+#define ImageList_SetColorTable ImageList_SetColorTable_nolock
+#define ImageList_SetDragCursorImage ImageList_SetDragCursorImage_nolock
+#define ImageList_SetFlags ImageList_SetFlags_nolock
+#define ImageList_SetIconSize ImageList_SetIconSize_nolock
+#define ImageList_SetImageCount ImageList_SetImageCount_nolock
+#define ImageList_SetOverlayImage ImageList_SetOverlayImage_nolock
+
+static INT WINAPI ImageList_Add(HIMAGELIST himl, HBITMAP hbmImage, HBITMAP hbmMask);
+static INT WINAPI ImageList_AddIcon(HIMAGELIST himl, HICON hIcon);
+static INT WINAPI ImageList_AddMasked(HIMAGELIST himl, HBITMAP hBitmap, COLORREF clrMask);
+static BOOL WINAPI ImageList_BeginDrag(HIMAGELIST himl, INT iTrack, INT dxHotspot, INT dyHotspot);
+static BOOL WINAPI ImageList_Copy(HIMAGELIST himlDst, INT iDst, HIMAGELIST himlSrc, INT iSrc, UINT uFlags);
+static BOOL WINAPI ImageList_Draw(HIMAGELIST himl, INT i, HDC hdc, INT x, INT y, UINT fStyle);
+static BOOL WINAPI ImageList_DrawEx(HIMAGELIST himl, INT i, HDC hdc, INT x, INT y, INT dx, INT dy, COLORREF rgbBk, COLORREF rgbFg, UINT fStyle);
+static BOOL WINAPI ImageList_DrawIndirect(IMAGELISTDRAWPARAMS *pimldp);
+static HIMAGELIST WINAPI ImageList_Duplicate(HIMAGELIST himl);
+static COLORREF WINAPI ImageList_GetBkColor(HIMAGELIST himl);
+static HIMAGELIST WINAPI ImageList_GetDragImage(POINT *ppt, POINT *pptHotspot);
+static DWORD WINAPI ImageList_GetFlags(HIMAGELIST himl);
+static HICON WINAPI ImageList_GetIcon(HIMAGELIST himl, INT i, UINT fStyle);
+static BOOL WINAPI ImageList_GetIconSize(HIMAGELIST himl, INT *cx, INT *cy);
+static INT WINAPI ImageList_GetImageCount(HIMAGELIST himl);
+static BOOL WINAPI ImageList_GetImageInfo(HIMAGELIST himl, INT i, IMAGEINFO *pImageInfo);
+static BOOL WINAPI ImageList_GetImageRect(HIMAGELIST himl, INT i, LPRECT lpRect);
+static HIMAGELIST WINAPI ImageList_Merge(HIMAGELIST himl1, INT i1, HIMAGELIST himl2, INT i2, INT dx, INT dy);
+static BOOL WINAPI ImageList_Remove(HIMAGELIST himl, INT i);
+static BOOL WINAPI ImageList_Replace(HIMAGELIST himl, INT i, HBITMAP hbmImage, HBITMAP hbmMask);
+static INT WINAPI ImageList_ReplaceIcon(HIMAGELIST himl, INT i, HICON hIcon);
+static COLORREF WINAPI ImageList_SetBkColor(HIMAGELIST himl, COLORREF clrBk);
+static UINT WINAPI ImageList_SetColorTable(HIMAGELIST himl, UINT uStartIndex, UINT cEntries, const RGBQUAD *prgb);
+static BOOL WINAPI ImageList_SetDragCursorImage(HIMAGELIST himlDrag, INT iDrag, INT dxHotspot, INT dyHotspot);
+static BOOL WINAPI ImageList_SetFlags(HIMAGELIST himl, DWORD flags);
+static BOOL WINAPI ImageList_SetIconSize(HIMAGELIST himl, INT cx, INT cy);
+static BOOL WINAPI ImageList_SetImageCount(HIMAGELIST himl, UINT iImageCount);
+static BOOL WINAPI ImageList_SetOverlayImage(HIMAGELIST himl, INT iImage, INT iOverlay);
+#define IMLAPI static
+#else
+#define IMLAPI
 #endif
 
 struct _IMAGELIST
@@ -96,6 +161,9 @@ struct _IMAGELIST
     BOOL    color_table_set;
 
     LONG        ref;                       /* reference count */
+#ifdef __REACTOS__
+    CRITICAL_SECTION *lock;                /* lock of the DLL that made it */
+#endif
 };
 
 #define IMAGELIST_MAGIC 0x53414D58
@@ -333,7 +401,7 @@ done:
     return ret;
 }
 
-UINT WINAPI
+IMLAPI UINT WINAPI
 ImageList_SetColorTable(HIMAGELIST himl, UINT uStartIndex, UINT cEntries, const RGBQUAD *prgb);
 
 /*************************************************************************
@@ -429,7 +497,7 @@ IMAGELIST_InternalExpandBitmaps(HIMAGELIST himl, INT nImageCount)
  *     Failure: -1
  */
 
-INT WINAPI
+IMLAPI INT WINAPI
 ImageList_Add (HIMAGELIST himl,	HBITMAP hbmImage, HBITMAP hbmMask)
 {
     HDC     hdcBitmap, hdcTemp = 0;
@@ -521,8 +589,10 @@ done:
  *     Success: index of the new image
  *     Failure: -1
  */
+#ifndef __REACTOS__
 #undef ImageList_AddIcon
-INT WINAPI ImageList_AddIcon (HIMAGELIST himl, HICON hIcon)
+#endif
+IMLAPI INT WINAPI ImageList_AddIcon (HIMAGELIST himl, HICON hIcon)
 {
     return ImageList_ReplaceIcon (himl, -1, hIcon);
 }
@@ -544,7 +614,7 @@ INT WINAPI ImageList_AddIcon (HIMAGELIST himl, HICON hIcon)
  *     Failure: -1
  */
 
-INT WINAPI
+IMLAPI INT WINAPI
 ImageList_AddMasked (HIMAGELIST himl, HBITMAP hBitmap, COLORREF clrMask)
 {
     HDC    hdcMask, hdcBitmap;
@@ -620,7 +690,7 @@ ImageList_AddMasked (HIMAGELIST himl, HBITMAP hBitmap, COLORREF clrMask)
  *     Failure: FALSE
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_BeginDrag (HIMAGELIST himlTrack, INT iTrack,
 	             INT dxHotspot, INT dyHotspot)
 {
@@ -688,7 +758,7 @@ ImageList_BeginDrag (HIMAGELIST himlTrack, INT iTrack,
  *     Could this feature become a bug??? ;-)
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_Copy (HIMAGELIST himlDst, INT iDst,	HIMAGELIST himlSrc,
 		INT iSrc, UINT uFlags)
 {
@@ -1125,7 +1195,7 @@ ImageList_DragShowNolock (BOOL bShow)
  *     ImageList_DrawEx.
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_Draw (HIMAGELIST himl, INT i, HDC hdc, INT x, INT y, UINT fStyle)
 {
     return ImageList_DrawEx (himl, i, hdc, x, y, 0, 0, 
@@ -1161,7 +1231,7 @@ ImageList_Draw (HIMAGELIST himl, INT i, HDC hdc, INT x, INT y, UINT fStyle)
  *     ImageList_DrawIndirect.
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_DrawEx (HIMAGELIST himl, INT i, HDC hdc, INT x, INT y,
 		  INT dx, INT dy, COLORREF rgbBk, COLORREF rgbFg,
 		  UINT fStyle)
@@ -1181,17 +1251,7 @@ ImageList_DrawEx (HIMAGELIST himl, INT i, HDC hdc, INT x, INT y,
     imldp.rgbFg   = rgbFg;
     imldp.fStyle  = fStyle;
 
-#ifdef __REACTOS__
-    {
-        BOOL ret;
-        EnterCriticalSection(&ImlLock);
-        ret = ImageList_DrawIndirect (&imldp);
-        LeaveCriticalSection(&ImlLock);
-        return ret;
-    }
-#else
     return ImageList_DrawIndirect (&imldp);
-#endif
 }
 
 
@@ -1342,7 +1402,7 @@ done:
  *     Failure: FALSE
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_DrawIndirect (IMAGELISTDRAWPARAMS *pimldp)
 {
     INT cx, cy, nOvlIdx;
@@ -1571,7 +1631,7 @@ cleanup:
  *     Failure: NULL
  */
 
-HIMAGELIST WINAPI
+IMLAPI HIMAGELIST WINAPI
 ImageList_Duplicate (HIMAGELIST himlSrc)
 {
     HIMAGELIST himlDst;
@@ -1648,7 +1708,7 @@ ImageList_EndDrag (void)
  *     Failure: CLR_NONE
  */
 
-COLORREF WINAPI
+IMLAPI COLORREF WINAPI
 ImageList_GetBkColor (HIMAGELIST himl)
 {
     return himl ? himl->clrBk : CLR_NONE;
@@ -1669,7 +1729,7 @@ ImageList_GetBkColor (HIMAGELIST himl)
  *     Failure: NULL.
  */
 
-HIMAGELIST WINAPI
+IMLAPI HIMAGELIST WINAPI
 ImageList_GetDragImage (POINT *ppt, POINT *pptHotspot)
 {
     if (is_valid(InternalDrag.himl)) {
@@ -1703,7 +1763,7 @@ ImageList_GetDragImage (POINT *ppt, POINT *pptHotspot)
  *    Stub.
  */
 
-DWORD WINAPI
+IMLAPI DWORD WINAPI
 ImageList_GetFlags(HIMAGELIST himl)
 {
     TRACE("%p\n", himl);
@@ -1726,7 +1786,7 @@ ImageList_GetFlags(HIMAGELIST himl)
  *     Failure: NULL
  */
 
-HICON WINAPI
+IMLAPI HICON WINAPI
 ImageList_GetIcon (HIMAGELIST himl, INT i, UINT fStyle)
 {
     ICONINFO ii;
@@ -1800,7 +1860,7 @@ ImageList_GetIcon (HIMAGELIST himl, INT i, UINT fStyle)
  *     All images in an image list have the same size.
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_GetIconSize (HIMAGELIST himl, INT *cx, INT *cy)
 {
     if (!is_valid(himl) || !cx || !cy)
@@ -1826,7 +1886,7 @@ ImageList_GetIconSize (HIMAGELIST himl, INT *cx, INT *cy)
  *     Failure: 0
  */
 
-INT WINAPI
+IMLAPI INT WINAPI
 ImageList_GetImageCount (HIMAGELIST himl)
 {
     if (!is_valid(himl))
@@ -1851,7 +1911,7 @@ ImageList_GetImageCount (HIMAGELIST himl)
  *     Failure: FALSE
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_GetImageInfo (HIMAGELIST himl, INT i, IMAGEINFO *pImageInfo)
 {
     POINT pt;
@@ -1892,7 +1952,7 @@ ImageList_GetImageInfo (HIMAGELIST himl, INT i, IMAGEINFO *pImageInfo)
  *    This is an UNDOCUMENTED function!!!
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_GetImageRect (HIMAGELIST himl, INT i, LPRECT lpRect)
 {
     POINT pt;
@@ -2069,7 +2129,7 @@ ImageList_LoadImageW (HINSTANCE hi, LPCWSTR lpbmp, INT cx, INT cGrow,
  *   - If either i1 or i2 is not a valid image index, they will be treated
  *     as blank images.
  */
-HIMAGELIST WINAPI
+IMLAPI HIMAGELIST WINAPI
 ImageList_Merge (HIMAGELIST himl1, INT i1, HIMAGELIST himl2, INT i2,
 		 INT dx, INT dy)
 {
@@ -2361,7 +2421,7 @@ HIMAGELIST WINAPI ImageList_Read(IStream *pstm)
  * FIXME: as the image list storage test shows, native comctl32 simply shifts
  * images without creating a new bitmap.
  */
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_Remove (HIMAGELIST himl, INT i)
 {
     HBITMAP hbmNewImage, hbmNewMask;
@@ -2493,7 +2553,7 @@ ImageList_Remove (HIMAGELIST himl, INT i)
  *     Failure: FALSE
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_Replace (HIMAGELIST himl, INT i, HBITMAP hbmImage,
 		   HBITMAP hbmMask)
 {
@@ -2569,7 +2629,7 @@ done:
  *     Failure: -1
  */
 
-INT WINAPI
+IMLAPI INT WINAPI
 ImageList_ReplaceIcon (HIMAGELIST himl, INT nIndex, HICON hIcon)
 {
     HICON   hBestFitIcon;
@@ -2679,7 +2739,7 @@ done:
  *     Failure: CLR_NONE
  */
 
-COLORREF WINAPI
+IMLAPI COLORREF WINAPI
 ImageList_SetBkColor (HIMAGELIST himl, COLORREF clrBk)
 {
     COLORREF clrOldBk;
@@ -2718,7 +2778,7 @@ ImageList_SetBkColor (HIMAGELIST himl, COLORREF clrBk)
  *     possible to fix the flickering using code like in ImageList_DragMove.
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_SetDragCursorImage (HIMAGELIST himlDrag, INT iDrag,
 			      INT dxHotspot, INT dyHotspot)
 {
@@ -2819,7 +2879,7 @@ ChangeColorDepth(HIMAGELIST himl)
     return ((IImageList*)himl)->lpVtbl->SetImageCount((IImageList*)himl, 0) == S_OK;
 }
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_SetFlags(HIMAGELIST himl, DWORD flags)
 {
     if (!is_valid(himl))
@@ -2862,7 +2922,7 @@ ImageList_SetFlags(HIMAGELIST himl, DWORD flags)
  *     Failure: FALSE
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_SetIconSize (HIMAGELIST himl, INT cx, INT cy)
 {
     INT nCount;
@@ -2913,7 +2973,7 @@ ImageList_SetIconSize (HIMAGELIST himl, INT cx, INT cy)
  *     Failure: FALSE
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_SetImageCount (HIMAGELIST himl, UINT iImageCount)
 {
     HDC     hdcBitmap;
@@ -2996,7 +3056,7 @@ ImageList_SetImageCount (HIMAGELIST himl, UINT iImageCount)
  *     Failure: FALSE
  */
 
-BOOL WINAPI
+IMLAPI BOOL WINAPI
 ImageList_SetOverlayImage (HIMAGELIST himl, INT iImage, INT iOverlay)
 {
     if (!is_valid(himl))
@@ -3229,7 +3289,7 @@ static HBITMAP ImageList_CreateImage(HDC hdc, HIMAGELIST himl, UINT count)
  *     ImageList_Create(), SetDIBColorTable()
  */
 
-UINT WINAPI
+IMLAPI UINT WINAPI
 ImageList_SetColorTable(HIMAGELIST himl, UINT uStartIndex, UINT cEntries, const RGBQUAD *prgb)
 {
     TRACE("(%p, %d, %d, %p)\n", himl, uStartIndex, cEntries, prgb);
@@ -3864,211 +3924,275 @@ static HRESULT WINAPI ImageListImpl_ReplaceFromImageList(IImageList2 *iface, INT
 }
 
 #ifdef __REACTOS__
-/* The IImageList methods that touch the image list, run under ImlLock */
+typedef struct
+{
+    CRITICAL_SECTION *lock[3];
+} IMAGELIST_LOCKS;
+
+/* Takes the lock of this DLL and those of up to two image lists, in the order
+ * of their addresses. The functions take no further ones once they run. */
+static void imagelist_lock(IMAGELIST_LOCKS *locks, HIMAGELIST himl1, HIMAGELIST himl2)
+{
+    CRITICAL_SECTION *swap;
+    int i, j;
+
+    locks->lock[0] = &ImlLock;
+    locks->lock[1] = is_valid(himl1) ? himl1->lock : &ImlLock;
+    locks->lock[2] = is_valid(himl2) ? himl2->lock : &ImlLock;
+
+    for (i = 0; i < 2; i++)
+    {
+        for (j = i + 1; j < 3; j++)
+        {
+            if ((ULONG_PTR)locks->lock[j] < (ULONG_PTR)locks->lock[i])
+            {
+                swap = locks->lock[i];
+                locks->lock[i] = locks->lock[j];
+                locks->lock[j] = swap;
+            }
+        }
+    }
+
+    for (i = 0; i < 3; i++)
+        EnterCriticalSection(locks->lock[i]);
+}
+
+static void imagelist_unlock(IMAGELIST_LOCKS *locks)
+{
+    int i;
+
+    for (i = 2; i >= 0; i--)
+        LeaveCriticalSection(locks->lock[i]);
+}
+
+/* The IImageList methods that touch the image list */
 static HRESULT WINAPI ImageListLocked_Add(IImageList2 *iface, HBITMAP hbmImage, HBITMAP hbmMask, int *pi)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_Add(iface, hbmImage, hbmMask, pi);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_ReplaceIcon(IImageList2 *iface, int i, HICON hicon, int *pi)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_ReplaceIcon(iface, i, hicon, pi);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_SetOverlayImage(IImageList2 *iface, int iImage, int iOverlay)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_SetOverlayImage(iface, iImage, iOverlay);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_Replace(IImageList2 *iface, int i, HBITMAP hbmImage, HBITMAP hbmMask)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_Replace(iface, i, hbmImage, hbmMask);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_AddMasked(IImageList2 *iface, HBITMAP hbmImage, COLORREF crMask, int *pi)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_AddMasked(iface, hbmImage, crMask, pi);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_Draw(IImageList2 *iface, IMAGELISTDRAWPARAMS *pimldp)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_Draw(iface, pimldp);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_Remove(IImageList2 *iface, int i)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_Remove(iface, i);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_GetIcon(IImageList2 *iface, int i, UINT flags, HICON *picon)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_GetIcon(iface, i, flags, picon);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_GetImageInfo(IImageList2 *iface, int i, IMAGEINFO *pImageInfo)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_GetImageInfo(iface, i, pImageInfo);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_Copy(IImageList2 *iface, int dst_index, IUnknown *unk_src, int src_index, UINT flags)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), (HIMAGELIST)unk_src);
     hr = ImageListImpl_Copy(iface, dst_index, unk_src, src_index, flags);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_Merge(IImageList2 *iface, int i1, IUnknown *punk2, int i2, int dx, int dy, REFIID riid, void **ppv)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), (HIMAGELIST)punk2);
     hr = ImageListImpl_Merge(iface, i1, punk2, i2, dx, dy, riid, ppv);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_Clone(IImageList2 *iface, REFIID riid, void **ppv)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_Clone(iface, riid, ppv);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_GetImageRect(IImageList2 *iface, int i, RECT *prc)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_GetImageRect(iface, i, prc);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_GetIconSize(IImageList2 *iface, int *cx, int *cy)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_GetIconSize(iface, cx, cy);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_SetIconSize(IImageList2 *iface, int cx, int cy)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_SetIconSize(iface, cx, cy);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_GetImageCount(IImageList2 *iface, int *pi)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_GetImageCount(iface, pi);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_SetImageCount(IImageList2 *iface, UINT count)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_SetImageCount(iface, count);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_SetBkColor(IImageList2 *iface, COLORREF clrBk, COLORREF *pclr)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_SetBkColor(iface, clrBk, pclr);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_GetBkColor(IImageList2 *iface, COLORREF *pclr)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_GetBkColor(iface, pclr);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_BeginDrag(IImageList2 *iface, int iTrack, int dxHotspot, int dyHotspot)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_BeginDrag(iface, iTrack, dxHotspot, dyHotspot);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_SetDragCursorImage(IImageList2 *iface, IUnknown *punk, int iDrag, int dxHotspot, int dyHotspot)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), (HIMAGELIST)punk);
     hr = ImageListImpl_SetDragCursorImage(iface, punk, iDrag, dxHotspot, dyHotspot);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_GetDragImage(IImageList2 *iface, POINT *ppt, POINT *pptHotspot, REFIID riid, PVOID *ppv)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_GetDragImage(iface, ppt, pptHotspot, riid, ppv);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
 static HRESULT WINAPI ImageListLocked_GetOverlayImage(IImageList2 *iface, int iOverlay, int *piIndex)
 {
+    IMAGELIST_LOCKS locks;
     HRESULT hr;
-    EnterCriticalSection(&ImlLock);
+    imagelist_lock(&locks, impl_from_IImageList2(iface), NULL);
     hr = ImageListImpl_GetOverlayImage(iface, iOverlay, piIndex);
-    LeaveCriticalSection(&ImlLock);
+    imagelist_unlock(&locks);
     return hr;
 }
 
@@ -4267,9 +4391,141 @@ static HRESULT ImageListImpl_CreateInstance(const IUnknown *pUnkOuter, REFIID ii
     This->IImageList2_iface.lpVtbl = &ImageListImpl_Vtbl;
     This->magic = IMAGELIST_MAGIC;
     This->ref = 1;
+#ifdef __REACTOS__
+    This->lock = &ImlLock;
+#endif
 
     ret = IImageList2_QueryInterface(&This->IImageList2_iface, iid, ppv);
     IImageList2_Release(&This->IImageList2_iface);
 
     return ret;
 }
+
+#ifdef __REACTOS__
+/* The exported functions that touch an image list */
+
+#undef ImageList_Add
+#undef ImageList_AddIcon
+#undef ImageList_AddMasked
+#undef ImageList_BeginDrag
+#undef ImageList_Copy
+#undef ImageList_Draw
+#undef ImageList_DrawEx
+#undef ImageList_DrawIndirect
+#undef ImageList_Duplicate
+#undef ImageList_GetBkColor
+#undef ImageList_GetDragImage
+#undef ImageList_GetFlags
+#undef ImageList_GetIcon
+#undef ImageList_GetIconSize
+#undef ImageList_GetImageCount
+#undef ImageList_GetImageInfo
+#undef ImageList_GetImageRect
+#undef ImageList_Merge
+#undef ImageList_Remove
+#undef ImageList_Replace
+#undef ImageList_ReplaceIcon
+#undef ImageList_SetBkColor
+#undef ImageList_SetColorTable
+#undef ImageList_SetDragCursorImage
+#undef ImageList_SetFlags
+#undef ImageList_SetIconSize
+#undef ImageList_SetImageCount
+#undef ImageList_SetOverlayImage
+
+#define LOCKED_EXPORT(ret_type, name, params, args, himl1, himl2) \
+ret_type WINAPI name params \
+{ \
+    IMAGELIST_LOCKS locks; \
+    ret_type ret; \
+    imagelist_lock(&locks, himl1, himl2); \
+    ret = name##_nolock args; \
+    imagelist_unlock(&locks); \
+    return ret; \
+}
+
+LOCKED_EXPORT(INT, ImageList_Add,
+              (HIMAGELIST himl, HBITMAP hbmImage, HBITMAP hbmMask),
+              (himl, hbmImage, hbmMask), himl, NULL)
+LOCKED_EXPORT(INT, ImageList_AddIcon,
+              (HIMAGELIST himl, HICON hIcon),
+              (himl, hIcon), himl, NULL)
+LOCKED_EXPORT(INT, ImageList_AddMasked,
+              (HIMAGELIST himl, HBITMAP hBitmap, COLORREF clrMask),
+              (himl, hBitmap, clrMask), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_BeginDrag,
+              (HIMAGELIST himl, INT iTrack, INT dxHotspot, INT dyHotspot),
+              (himl, iTrack, dxHotspot, dyHotspot), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_Copy,
+              (HIMAGELIST himlDst, INT iDst, HIMAGELIST himlSrc, INT iSrc, UINT uFlags),
+              (himlDst, iDst, himlSrc, iSrc, uFlags), himlDst, himlSrc)
+LOCKED_EXPORT(BOOL, ImageList_Draw,
+              (HIMAGELIST himl, INT i, HDC hdc, INT x, INT y, UINT fStyle),
+              (himl, i, hdc, x, y, fStyle), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_DrawEx,
+              (HIMAGELIST himl, INT i, HDC hdc, INT x, INT y, INT dx, INT dy, COLORREF rgbBk, COLORREF rgbFg, UINT fStyle),
+              (himl, i, hdc, x, y, dx, dy, rgbBk, rgbFg, fStyle), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_DrawIndirect,
+              (IMAGELISTDRAWPARAMS *pimldp),
+              (pimldp), pimldp ? pimldp->himl : NULL, NULL)
+LOCKED_EXPORT(HIMAGELIST, ImageList_Duplicate,
+              (HIMAGELIST himl),
+              (himl), himl, NULL)
+LOCKED_EXPORT(COLORREF, ImageList_GetBkColor,
+              (HIMAGELIST himl),
+              (himl), himl, NULL)
+LOCKED_EXPORT(HIMAGELIST, ImageList_GetDragImage,
+              (POINT *ppt, POINT *pptHotspot),
+              (ppt, pptHotspot), NULL, NULL)
+LOCKED_EXPORT(DWORD, ImageList_GetFlags,
+              (HIMAGELIST himl),
+              (himl), himl, NULL)
+LOCKED_EXPORT(HICON, ImageList_GetIcon,
+              (HIMAGELIST himl, INT i, UINT fStyle),
+              (himl, i, fStyle), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_GetIconSize,
+              (HIMAGELIST himl, INT *cx, INT *cy),
+              (himl, cx, cy), himl, NULL)
+LOCKED_EXPORT(INT, ImageList_GetImageCount,
+              (HIMAGELIST himl),
+              (himl), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_GetImageInfo,
+              (HIMAGELIST himl, INT i, IMAGEINFO *pImageInfo),
+              (himl, i, pImageInfo), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_GetImageRect,
+              (HIMAGELIST himl, INT i, LPRECT lpRect),
+              (himl, i, lpRect), himl, NULL)
+LOCKED_EXPORT(HIMAGELIST, ImageList_Merge,
+              (HIMAGELIST himl1, INT i1, HIMAGELIST himl2, INT i2, INT dx, INT dy),
+              (himl1, i1, himl2, i2, dx, dy), himl1, himl2)
+LOCKED_EXPORT(BOOL, ImageList_Remove,
+              (HIMAGELIST himl, INT i),
+              (himl, i), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_Replace,
+              (HIMAGELIST himl, INT i, HBITMAP hbmImage, HBITMAP hbmMask),
+              (himl, i, hbmImage, hbmMask), himl, NULL)
+LOCKED_EXPORT(INT, ImageList_ReplaceIcon,
+              (HIMAGELIST himl, INT i, HICON hIcon),
+              (himl, i, hIcon), himl, NULL)
+LOCKED_EXPORT(COLORREF, ImageList_SetBkColor,
+              (HIMAGELIST himl, COLORREF clrBk),
+              (himl, clrBk), himl, NULL)
+LOCKED_EXPORT(UINT, ImageList_SetColorTable,
+              (HIMAGELIST himl, UINT uStartIndex, UINT cEntries, const RGBQUAD *prgb),
+              (himl, uStartIndex, cEntries, prgb), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_SetDragCursorImage,
+              (HIMAGELIST himlDrag, INT iDrag, INT dxHotspot, INT dyHotspot),
+              (himlDrag, iDrag, dxHotspot, dyHotspot), himlDrag, NULL)
+LOCKED_EXPORT(BOOL, ImageList_SetFlags,
+              (HIMAGELIST himl, DWORD flags),
+              (himl, flags), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_SetIconSize,
+              (HIMAGELIST himl, INT cx, INT cy),
+              (himl, cx, cy), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_SetImageCount,
+              (HIMAGELIST himl, UINT iImageCount),
+              (himl, iImageCount), himl, NULL)
+LOCKED_EXPORT(BOOL, ImageList_SetOverlayImage,
+              (HIMAGELIST himl, INT iImage, INT iOverlay),
+              (himl, iImage, iOverlay), himl, NULL)
+#endif /* __REACTOS__ */

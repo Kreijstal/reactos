@@ -6,7 +6,8 @@
  * The system image list is shared by all threads of a process: shell32 adds
  * icons to it from background tasks (through IImageList and the exported
  * functions alike) while windows draw from it. Every image list operation
- * must therefore be atomic, whichever entry point is used.
+ * must therefore be atomic, whichever entry point is used. Versions 5 and 6 of
+ * comctl32 can be loaded side by side and share their image lists.
  */
 
 #define COBJMACROS
@@ -21,6 +22,16 @@
 #define REPLACES 3000
 
 static HRESULT (WINAPI *pHIMAGELIST_QueryInterface)(HIMAGELIST, REFIID, void **);
+static int (WINAPI *pOtherReplaceIcon)(HIMAGELIST, int, HICON);
+
+typedef enum
+{
+    USE_EXPORTS,
+    USE_COM,
+    USE_OTHER_VERSION
+} REPLACE_MODE;
+
+static const char *ModeNames[] = { "exported", "IImageList", "other version" };
 
 static HRESULT GetImageListInterface(HIMAGELIST himl, IImageList **ppiml)
 {
@@ -152,7 +163,7 @@ typedef struct
     HIMAGELIST himl;
     IImageList *piml;
     HICON hIcons[2];
-    BOOL bUseCom;
+    REPLACE_MODE mode;
     volatile LONG done;
 } REPLACE_CONTEXT;
 
@@ -163,8 +174,10 @@ static DWORD WINAPI ReplaceThread(LPVOID param)
 
     for (i = 0; i < REPLACES; i++)
     {
-        if (ctx->bUseCom)
+        if (ctx->mode == USE_COM)
             IImageList_ReplaceIcon(ctx->piml, 0, ctx->hIcons[i & 1], &index);
+        else if (ctx->mode == USE_OTHER_VERSION)
+            pOtherReplaceIcon(ctx->himl, 0, ctx->hIcons[i & 1]);
         else
             ImageList_ReplaceIcon(ctx->himl, 0, ctx->hIcons[i & 1]);
     }
@@ -172,7 +185,7 @@ static DWORD WINAPI ReplaceThread(LPVOID param)
     return 0;
 }
 
-static void TestDrawWhileReplacing(BOOL bUseCom)
+static void TestDrawWhileReplacing(REPLACE_MODE mode)
 {
     BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), IMG, -IMG, 1, 32, BI_RGB } };
     REPLACE_CONTEXT ctx;
@@ -183,7 +196,7 @@ static void TestDrawWhileReplacing(BOOL bUseCom)
     int draws = 0, torn = 0, index;
 
     ZeroMemory(&ctx, sizeof(ctx));
-    ctx.bUseCom = bUseCom;
+    ctx.mode = mode;
     /* No alpha channel: the image and the mask are written separately */
     ctx.himl = ImageList_Create(IMG, IMG, ILC_COLOR24 | ILC_MASK, 1, 1);
     ok(ctx.himl != NULL, "ImageList_Create failed\n");
@@ -207,7 +220,7 @@ static void TestDrawWhileReplacing(BOOL bUseCom)
         DWORD left, right;
 
         PatBlt(hdc, 0, 0, IMG, IMG, WHITENESS);
-        if (bUseCom)
+        if (mode == USE_COM)
         {
             IMAGELISTDRAWPARAMS ildp = { sizeof(ildp) };
             ildp.himl = ctx.himl;
@@ -235,10 +248,10 @@ static void TestDrawWhileReplacing(BOOL bUseCom)
     WaitForSingleObject(hThread, INFINITE);
     CloseHandle(hThread);
 
-    trace("%s: %d drawings during %d replacements\n", bUseCom ? "IImageList" : "exported", draws, REPLACES);
+    trace("%s: %d drawings during %d replacements\n", ModeNames[mode], draws, REPLACES);
     ok(draws > 0, "no drawing done\n");
     ok(torn == 0, "%s: %d of %d drawings showed a half-replaced image\n",
-       bUseCom ? "IImageList" : "exported", torn, draws);
+       ModeNames[mode], torn, draws);
 
     SelectObject(hdc, hbmOld);
     DeleteObject(hbm);
@@ -252,8 +265,35 @@ static void TestDrawWhileReplacing(BOOL bUseCom)
 
 START_TEST(ImageListThreads)
 {
+    WCHAR path[MAX_PATH];
+    ACTCTXW act = { sizeof(act) };
+    HANDLE hActCtx;
+    ULONG_PTR cookie;
+    HMODULE hOther;
+
     pHIMAGELIST_QueryInterface = (void *)GetProcAddress(GetModuleHandleA("comctl32.dll"), "HIMAGELIST_QueryInterface");
     TestConcurrentAdd();
-    TestDrawWhileReplacing(FALSE);
-    TestDrawWhileReplacing(TRUE);
+    TestDrawWhileReplacing(USE_EXPORTS);
+    TestDrawWhileReplacing(USE_COM);
+
+    /* The manifest of this program gives it version 6, ask for version 5 too */
+    GetModuleFileNameW(NULL, path, _countof(path));
+    *wcsrchr(path, L'\\') = UNICODE_NULL;
+    lstrcatW(path, L"\\comctl32v5.manifest");
+    act.lpSource = path;
+    hActCtx = CreateActCtxW(&act);
+    ok(hActCtx != INVALID_HANDLE_VALUE, "CreateActCtxW failed: %lu\n", GetLastError());
+    if (hActCtx == INVALID_HANDLE_VALUE)
+        return;
+    ActivateActCtx(hActCtx, &cookie);
+    hOther = LoadLibraryW(L"comctl32.dll");
+    DeactivateActCtx(0, cookie);
+    ReleaseActCtx(hActCtx);
+    ok(hOther != NULL, "LoadLibraryW failed: %lu\n", GetLastError());
+    ok(hOther != GetModuleHandleA("comctl32.dll"), "Both versions are the same module\n");
+    if (hOther == NULL || hOther == GetModuleHandleA("comctl32.dll"))
+        return;
+    pOtherReplaceIcon = (void *)GetProcAddress(hOther, "ImageList_ReplaceIcon");
+    TestDrawWhileReplacing(USE_OTHER_VERSION);
+    FreeLibrary(hOther);
 }
