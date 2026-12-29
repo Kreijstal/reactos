@@ -219,9 +219,17 @@ AfdGetSockName( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 ULONG Needed = TaLengthOfTransportAddress(FCB->LocalAddress);
                 if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength >= Needed)
                 {
-                    RtlCopyMemory(Irp->UserBuffer, FCB->LocalAddress, Needed);
-                    Status = STATUS_SUCCESS;
-                    Irp->IoStatus.Information = Needed;
+                    /* The pages are not locked any more, the caller may have freed them */
+                    _SEH2_TRY
+                    {
+                        RtlCopyMemory(Irp->UserBuffer, FCB->LocalAddress, Needed);
+                        Status = STATUS_SUCCESS;
+                    }
+                    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                    {
+                        Status = _SEH2_GetExceptionCode();
+                    }
+                    _SEH2_END;
                 }
                 else
                 {
