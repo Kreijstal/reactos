@@ -327,7 +327,7 @@ RequestDispatch(
                 /* a driver that takes everything, but does not give anything back (TestMasterClock) */
                 if (Irp->RequestorMode == KernelMode &&
                     IoStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(KSPROPERTY) &&
-                    IsEqualGUID(&((PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer)->Set, &ClockSet))
+                    IsEqualGUIDAligned(&((PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer)->Set, &ClockSet))
                 {
                     break;
                 }
