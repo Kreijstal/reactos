@@ -387,8 +387,7 @@ Ndis6CreateLogicalAdapter(
     }
 
     /* Phase 3 RX legacy packet/buffer pools — used to wrap incoming NBs
-     * as legacy NDIS_PACKETs for tcpip's ProtocolReceivePacketHandler.
-     * Sized to e1000e's typical RX batch (64 NBs per DPC budget). */
+     * as legacy NDIS_PACKETs for tcpip's ProtocolReceivePacketHandler. */
     {
         NDIS_STATUS PoolStatus;
         NdisAllocateBufferPool(&PoolStatus, &Ext->RxLegacyBufferPool, 64);
@@ -397,7 +396,7 @@ Ndis6CreateLogicalAdapter(
         if (PoolStatus != NDIS_STATUS_SUCCESS)
             Ext->RxLegacyBufferPool = NULL;
 
-        NdisAllocatePacketPool(&PoolStatus, &Ext->RxLegacyPacketPool, 64,
+        NdisAllocatePacketPool(&PoolStatus, &Ext->RxLegacyPacketPool, NDIS6_RX_LEGACY_PACKETS,
                                sizeof(PVOID) * 4);
         DbgPrint("NDIS6-INIT: NdisAllocatePacketPool -> 0x%08lx, handle=%p\n",
                  (ULONG)PoolStatus, Ext->RxLegacyPacketPool);
@@ -1119,7 +1118,7 @@ Ndis6AllocateAdapterExt(
         NdisAllocateBufferPool(&PoolStatus, &Ext->RxLegacyBufferPool, 64);
         if (PoolStatus != NDIS_STATUS_SUCCESS)
             Ext->RxLegacyBufferPool = NULL;
-        NdisAllocatePacketPool(&PoolStatus, &Ext->RxLegacyPacketPool, 64,
+        NdisAllocatePacketPool(&PoolStatus, &Ext->RxLegacyPacketPool, NDIS6_RX_LEGACY_PACKETS,
                                sizeof(PVOID) * 4);
         if (PoolStatus != NDIS_STATUS_SUCCESS)
             Ext->RxLegacyPacketPool = NULL;

@@ -140,6 +140,29 @@ TestBind(
     ok_eq_long(Results.GoneInHandler, 0L);
 }
 
+static
+VOID
+TestBurst(
+    _In_ HANDLE Device)
+{
+    NDIS6BURST_RESULTS Results;
+    DWORD Returned = 0;
+    BOOL Ok;
+
+    RtlZeroMemory(&Results, sizeof(Results));
+    Ok = DeviceIoControl(Device, IOCTL_NDIS6RESET_BURST, NULL, 0, &Results, sizeof(Results), &Returned, NULL);
+    ok(Ok, "IOCTL failed with %lu\n", GetLastError());
+    ok_eq_ulong(Returned, (ULONG)sizeof(Results));
+    if (!Ok || Returned != sizeof(Results))
+        return;
+
+    ok_eq_hex(Results.Status, NDIS_STATUS_SUCCESS);
+    /* None is lost, and the miniport gets them back when the protocol is done */
+    ok_eq_long(Results.Received, (LONG)NDIS6BURST_PACKETS);
+    ok_eq_long(Results.Early, 0L);
+    ok_eq_long(Results.Returned, (LONG)NDIS6BURST_PACKETS);
+}
+
 START_TEST(Ndis6Reset)
 {
     WCHAR InstanceId[MAX_DEVICE_ID_LEN];
@@ -171,6 +194,7 @@ START_TEST(Ndis6Reset)
         TestReset(Device, NDIS6RESET_AT_ONCE);
         for (Mode = 0; Mode < NDIS6CLOSE_MODES; Mode++)
             TestClose(Device, Mode);
+        TestBurst(Device);
         CloseHandle(Device);
     }
 

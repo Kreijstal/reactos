@@ -64,6 +64,8 @@ static PNET_BUFFER_LIST HeldNbl;
 static VOID RegisterEarlyProtocols(VOID);
 static volatile BOOLEAN Initializing;
 
+static volatile LONG BurstReturned;
+
 /* ------------------------------- Miniport ------------------------------- */
 
 static
@@ -119,6 +121,10 @@ ResetReturn(
     _In_ PNET_BUFFER_LIST NetBufferLists,
     _In_ ULONG ReturnFlags)
 {
+    PNET_BUFFER_LIST Nbl;
+
+    for (Nbl = NetBufferLists; Nbl != NULL; Nbl = NET_BUFFER_LIST_NEXT_NBL(Nbl))
+        InterlockedIncrement(&BurstReturned);
 }
 
 static
@@ -1018,6 +1024,162 @@ TestBind(VOID)
     }
 }
 
+/* --------------------------------- Burst -------------------------------- */
+
+static NDIS6BURST_RESULTS BurstResults;
+static PNDIS_PACKET BurstPackets[NDIS6BURST_PACKETS];
+static KEVENT BurstRequestEvent;
+
+static
+VOID
+NTAPI
+BurstRequestComplete(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNDIS_REQUEST NdisRequest,
+    _In_ NDIS_STATUS Status)
+{
+    KeSetEvent(&BurstRequestEvent, IO_NO_INCREMENT, FALSE);
+}
+
+/* Keeps the packets, as TCP/IP does until its thread gets to them */
+static
+INT
+NTAPI
+BurstReceivePacket(
+    _In_ NDIS_HANDLE ProtocolBindingContext,
+    _In_ PNDIS_PACKET Packet)
+{
+    LONG Index = InterlockedIncrement(&BurstResults.Received) - 1;
+
+    if (Index >= NDIS6BURST_PACKETS)
+        return 0;
+    BurstPackets[Index] = Packet;
+    return 1;
+}
+
+static
+VOID
+TestBurst(VOID)
+{
+    static PNET_BUFFER_LIST Nbls[NDIS6BURST_PACKETS];
+    static NDIS_REQUEST Request;
+    static ULONG Filter;
+    NDIS_PROTOCOL_CHARACTERISTICS Characteristics;
+    NET_BUFFER_LIST_POOL_PARAMETERS PoolParameters;
+    NDIS_STRING Name = RTL_CONSTANT_STRING(L"KmtNdis6Burst");
+    NDIS_MEDIUM Medium = NdisMedium802_3;
+    NDIS_STATUS Status, OpenError;
+    NDIS_HANDLE Pool, Binding = NULL, Protocol = NULL;
+    LARGE_INTEGER Timeout;
+    PMDL Mdl;
+    KIRQL OldIrql;
+    UINT Selected;
+    LONG i, Count = 0;
+
+    RtlZeroMemory(&BurstResults, sizeof(BurstResults));
+    KeInitializeEvent(&CloseEvent, NotificationEvent, FALSE);
+    KeInitializeEvent(&BurstRequestEvent, NotificationEvent, FALSE);
+
+    /* A broadcast of a protocol nobody knows */
+    RtlFillMemory(ClosePacket, 6, 0xFF);
+    RtlCopyMemory(&ClosePacket[6], AdapterAddress, sizeof(AdapterAddress));
+    ClosePacket[12] = 0x88;
+    ClosePacket[13] = 0xB5;
+
+    RtlZeroMemory(&PoolParameters, sizeof(PoolParameters));
+    PoolParameters.Header.Type = NDIS_OBJECT_TYPE_DEFAULT;
+    PoolParameters.Header.Revision = NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+    PoolParameters.Header.Size = NDIS_SIZEOF_NET_BUFFER_LIST_POOL_PARAMETERS_REVISION_1;
+    PoolParameters.fAllocateNetBuffer = TRUE;
+    PoolParameters.PoolTag = 'BtmK';
+    Pool = NdisAllocateNetBufferListPool(MiniportHandle, &PoolParameters);
+    Mdl = IoAllocateMdl(ClosePacket, sizeof(ClosePacket), FALSE, FALSE, NULL);
+    if (Mdl)
+        MmBuildMdlForNonPagedPool(Mdl);
+    for (; Pool && Mdl && Count < NDIS6BURST_PACKETS; Count++)
+    {
+        Nbls[Count] = NdisAllocateNetBufferAndNetBufferList(Pool, 0, 0, Mdl, 0, sizeof(ClosePacket));
+        if (!Nbls[Count])
+            break;
+        Nbls[Count]->SourceHandle = MiniportHandle;
+        if (Count)
+            NET_BUFFER_LIST_NEXT_NBL(Nbls[Count - 1]) = Nbls[Count];
+    }
+    if (Count < NDIS6BURST_PACKETS)
+    {
+        BurstResults.Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+
+    RtlZeroMemory(&Characteristics, sizeof(Characteristics));
+    Characteristics.MajorNdisVersion = 4;
+    Characteristics.Name = Name;
+    Characteristics.OpenAdapterCompleteHandler = ProtoOpenAdapterComplete;
+    Characteristics.CloseAdapterCompleteHandler = ProtoCloseAdapterComplete;
+    Characteristics.SendCompleteHandler = ProtoSendComplete;
+    Characteristics.TransferDataCompleteHandler = ProtoTransferDataComplete;
+    Characteristics.ResetCompleteHandler = ProtoResetComplete;
+    Characteristics.RequestCompleteHandler = BurstRequestComplete;
+    Characteristics.ReceiveHandler = ProtoReceive;
+    Characteristics.ReceiveCompleteHandler = ProtoBindingOnly;
+    Characteristics.StatusHandler = ProtoStatus;
+    Characteristics.StatusCompleteHandler = ProtoBindingOnly;
+    Characteristics.ReceivePacketHandler = BurstReceivePacket;
+    Characteristics.BindAdapterHandler = ProtoBindAdapter;
+    Characteristics.UnbindAdapterHandler = ProtoUnbindAdapter;
+    NdisRegisterProtocol(&Status, &Protocol, &Characteristics, sizeof(Characteristics));
+    BurstResults.Status = Status;
+    if (Status != NDIS_STATUS_SUCCESS)
+        goto Cleanup;
+    NdisOpenAdapter(&Status, &OpenError, &Binding, &Selected, &Medium, 1,
+                    Protocol, &BurstResults, &AdapterName, 0, NULL);
+    BurstResults.Status = Status;
+    if (Status != NDIS_STATUS_SUCCESS)
+        goto Deregister;
+
+    Filter = NDIS_PACKET_TYPE_BROADCAST;
+    RtlZeroMemory(&Request, sizeof(Request));
+    Request.RequestType = NdisRequestSetInformation;
+    Request.DATA.SET_INFORMATION.Oid = OID_GEN_CURRENT_PACKET_FILTER;
+    Request.DATA.SET_INFORMATION.InformationBuffer = &Filter;
+    Request.DATA.SET_INFORMATION.InformationBufferLength = sizeof(Filter);
+    NdisRequest(&Status, Binding, &Request);
+    if (Status == NDIS_STATUS_PENDING)
+        KeWaitForSingleObject(&BurstRequestEvent, Executive, KernelMode, FALSE, NULL);
+
+    BurstReturned = 0;
+    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
+    NdisMIndicateReceiveNetBufferLists(MiniportHandle, Nbls[0], NDIS_DEFAULT_PORT_NUMBER, Count,
+                                       NDIS_RECEIVE_FLAGS_DISPATCH_LEVEL);
+    KeLowerIrql(OldIrql);
+
+    BurstResults.Early = BurstReturned;
+    for (i = 0; i < min(BurstResults.Received, NDIS6BURST_PACKETS); i++)
+        NdisReturnPackets(&BurstPackets[i], 1);
+
+    /* TCP/IP has them as well */
+    Timeout.QuadPart = -100 * 10000;
+    for (i = 0; i < 100 && BurstReturned < Count; i++)
+        KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
+    BurstResults.Returned = BurstReturned;
+
+    NdisCloseAdapter(&Status, Binding);
+    if (Status == NDIS_STATUS_PENDING)
+        KeWaitForSingleObject(&CloseEvent, Executive, KernelMode, FALSE, NULL);
+Deregister:
+    NdisDeregisterProtocol(&Status, Protocol);
+Cleanup:
+    /* Somebody still uses them */
+    if (Binding && BurstResults.Returned < Count)
+        return;
+    for (i = 0; i < Count; i++)
+        NdisFreeNetBufferList(Nbls[i]);
+    if (Mdl)
+        IoFreeMdl(Mdl);
+    if (Pool)
+        NdisFreeNetBufferListPool(Pool);
+}
+
 /* -------------------------------- Driver -------------------------------- */
 
 static
@@ -1071,6 +1233,19 @@ ControlDeviceControl(
             TestBind();
             RtlCopyMemory(Buffer, &BindResults, sizeof(BindResults));
             Irp->IoStatus.Information = sizeof(BindResults);
+        }
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_NDIS6RESET_BURST)
+    {
+        if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(BurstResults))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+        }
+        else
+        {
+            TestBurst();
+            RtlCopyMemory(Buffer, &BurstResults, sizeof(BurstResults));
+            Irp->IoStatus.Information = sizeof(BurstResults);
         }
     }
     else if (IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_NDIS6RESET_RESET)
