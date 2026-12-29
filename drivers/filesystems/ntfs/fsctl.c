@@ -1358,6 +1358,56 @@ GetVolumeBitmap(PDEVICE_EXTENSION DeviceExt,
 }
 
 
+/* Tells whether a file of the volume is mapped into memory. A running program
+ * or a mapped view needs its file for as long as it exists, but holds no handle
+ * to it. What is only left in memory of an image is discarded. */
+static
+BOOLEAN
+NtfsVolumeHasMappedFiles(PDEVICE_EXTENSION DeviceExt)
+{
+    PLIST_ENTRY Entry;
+    PNTFS_FCB Fcb, NextFcb;
+    BOOLEAN Mapped = FALSE;
+
+    ASSERT(ExIsResourceAcquiredExclusiveLite(&DeviceExt->DirResource));
+
+    /* The directory resource keeps others from changing the list. Discarding
+     * an image closes its file object, though, and that can free the FCB:
+     * keep the current and the next one. */
+    Entry = DeviceExt->FcbListHead.Flink;
+    Fcb = NULL;
+    if (Entry != &DeviceExt->FcbListHead)
+    {
+        Fcb = CONTAINING_RECORD(Entry, NTFS_FCB, FcbListEntry);
+        NtfsGrabFCB(DeviceExt, Fcb);
+    }
+
+    while (Fcb != NULL)
+    {
+        if (!Mapped && !(Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM)) && !NtfsFCBIsDirectory(Fcb) &&
+            (Fcb->SectionObjectPointers.DataSectionObject != NULL ||
+             Fcb->SectionObjectPointers.ImageSectionObject != NULL))
+        {
+            ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+            Mapped = !MmCanFileBeTruncated(&Fcb->SectionObjectPointers, NULL);
+            ExReleaseResourceLite(&Fcb->MainResource);
+        }
+
+        Entry = Fcb->FcbListEntry.Flink;
+        NextFcb = NULL;
+        if (!Mapped && Entry != &DeviceExt->FcbListHead)
+        {
+            NextFcb = CONTAINING_RECORD(Entry, NTFS_FCB, FcbListEntry);
+            NtfsGrabFCB(DeviceExt, NextFcb);
+        }
+
+        NtfsReleaseFCB(DeviceExt, Fcb);
+        Fcb = NextFcb;
+    }
+
+    return Mapped;
+}
+
 static
 NTSTATUS
 LockOrUnlockVolume(PDEVICE_EXTENSION DeviceExt,
@@ -1392,16 +1442,21 @@ LockOrUnlockVolume(PDEVICE_EXTENSION DeviceExt,
         return STATUS_NOT_LOCKED;
     }
 
-    /* Deny locking if we're not alone */
-    if (Lock && DeviceExt->OpenHandleCount != 1)
-    {
-        return STATUS_ACCESS_DENIED;
-    }
-
     /* Finally, proceed */
     if (Lock)
     {
+        /* Opens check the lock with the directory resource held */
+        ExAcquireResourceExclusiveLite(&DeviceExt->DirResource, TRUE);
+
+        /* Deny locking if we're not alone */
+        if (DeviceExt->OpenHandleCount != 1 || NtfsVolumeHasMappedFiles(DeviceExt))
+        {
+            ExReleaseResourceLite(&DeviceExt->DirResource);
+            return STATUS_ACCESS_DENIED;
+        }
+
         DeviceExt->Flags |= VCB_VOLUME_LOCKED;
+        ExReleaseResourceLite(&DeviceExt->DirResource);
     }
     else
     {
