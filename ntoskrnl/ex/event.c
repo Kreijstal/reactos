@@ -541,8 +541,11 @@ NtSetEventBoostPriority(IN HANDLE EventHandle)
                                        NULL);
     if (NT_SUCCESS(Status))
     {
-        /* Set the Event */
-        KeSetEventBoostPriority(Event, NULL);
+        /* The boost goes to the one thread that a synchronization event wakes */
+        if (Event->Header.Type == EventSynchronizationObject)
+            KeSetEventBoostPriority(Event, NULL);
+        else
+            Status = STATUS_INVALID_PARAMETER;
         ObDereferenceObject(Event);
     }
 

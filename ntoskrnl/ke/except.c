@@ -43,6 +43,12 @@ KiContinuePreviousModeUser(
 #endif
     Context = &LocalContext;
 
+#ifdef _M_AMD64
+    /* Refuse the context of another architecture */
+    if (!(LocalContext.ContextFlags & CONTEXT_AMD64))
+        ExRaiseStatus(STATUS_INVALID_PARAMETER);
+#endif
+
     /* Convert the context into Exception/Trap Frames */
     KeContextToTrapFrame(&LocalContext,
                          ExceptionFrame,
@@ -193,7 +199,7 @@ KiRaiseException(
 
             /* Probe the entire parameters now*/
             Size = (sizeof(EXCEPTION_RECORD) -
-                    ((EXCEPTION_MAXIMUM_PARAMETERS - ParameterCount) * sizeof(ULONG)));
+                    ((EXCEPTION_MAXIMUM_PARAMETERS - ParameterCount) * sizeof(ULONG_PTR)));
             ProbeForRead(ExceptionRecord, Size, sizeof(ULONG));
 
             /* Now make copies in the stack */
@@ -204,6 +210,12 @@ KiRaiseException(
 
             /* Update the parameter count */
             ExceptionRecord->NumberParameters = ParameterCount;
+
+#ifdef _M_AMD64
+            /* Refuse the context of another architecture */
+            if (!(LocalContext.ContextFlags & CONTEXT_AMD64))
+                _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
+#endif
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {

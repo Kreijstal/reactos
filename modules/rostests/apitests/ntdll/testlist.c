@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_BadArguments(void);
 extern void func__snprintf(void);
 extern void func__snwprintf(void);
 extern void func__stricmp(void);
@@ -178,6 +179,7 @@ extern void func_UserStackGuardPage(void);
 
 const struct test winetest_testlist[] =
 {
+    { "BadArguments",                   func_BadArguments },
     // CRT tests from ../crt
     { "_snprintf", func__snprintf },
     { "_snwprintf", func__snwprintf },
