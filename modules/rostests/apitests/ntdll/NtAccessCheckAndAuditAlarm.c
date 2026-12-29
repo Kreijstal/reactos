@@ -135,7 +135,7 @@ TestAccess(
         { WRITE_DAC,                    STATUS_ACCESS_DENIED, 0 },
         { MAXIMUM_ALLOWED,              STATUS_SUCCESS,       RIGHT_ALLOWED },
     };
-    UCHAR Buffer[FIELD_OFFSET(PRIVILEGE_SET, Privilege[8])];
+    UCHAR Buffer[sizeof(PRIVILEGE_SET) + 7 * sizeof(LUID_AND_ATTRIBUTES)];
     ULONG Length, i;
     ACCESS_MASK Granted;
     NTSTATUS Status, AccessStatus;
