@@ -259,6 +259,7 @@ if(ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64")
         hal/HalKdPciData.c
         hal/HalPciExtendedConfig.c
         hal/HalScatterGather.c
+        hal/HalScatterGatherChain.c
         hal/HalScatterGatherLong.c)
 endif()
 

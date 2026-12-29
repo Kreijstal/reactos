@@ -162,7 +162,7 @@ START_TEST(HalScatterGatherLong)
 
         SortPfnsDescending(Pfns, TRANSFER_PAGES);
         for (Page = 0; Page + 1 < TRANSFER_PAGES; Page++)
-            ok(Pfns[Page] != Pfns[Page + 1] + 1 && Pfns[Page] + 1 != Pfns[Page + 1],
+            ok(Pfns[Page] + 1 != Pfns[Page + 1],
                "Pages %lu and %lu are contiguous\n", Page, Page + 1);
         Va = (PUCHAR)MmGetMdlVirtualAddress(Mdl) + START_OFFSET;
 

@@ -68,6 +68,7 @@ KMT_TESTFUNC Test_HalInterruptRouting;
 KMT_TESTFUNC Test_HalKdPciData;
 KMT_TESTFUNC Test_HalPciExtendedConfig;
 KMT_TESTFUNC Test_HalScatterGather;
+KMT_TESTFUNC Test_HalScatterGatherChain;
 KMT_TESTFUNC Test_HalScatterGatherLong;
 #endif
 KMT_TESTFUNC Test_HalSystemInfo;
@@ -312,6 +313,7 @@ const KMT_TEST TestList[] =
     { "HalKdPciData",                       Test_HalKdPciData },
     { "HalPciExtendedConfig",               Test_HalPciExtendedConfig },
     { "HalScatterGather",                   Test_HalScatterGather },
+    { "HalScatterGatherChain",              Test_HalScatterGatherChain },
     { "HalScatterGatherLong",               Test_HalScatterGatherLong },
 #endif
     { "HalSystemInfo",                      Test_HalSystemInfo },

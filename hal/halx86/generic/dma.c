@@ -1155,6 +1155,85 @@ typedef struct _SCATTER_GATHER_CONTEXT {
                 (Count) * sizeof(SCATTER_GATHER_ELEMENT), \
                 MEMORY_ALLOCATION_ALIGNMENT)
 
+/*
+ * The part of a transfer that one MDL describes. The next MDLs of the chain
+ * have the rest. Every piece has its own map registers, one for each page that
+ * it spans.
+ */
+typedef struct _HALP_SG_PIECE
+{
+    PMDL Mdl;
+    PUCHAR CurrentVa;
+    ULONG Length;
+    ULONG RemainingLength;      /* Of the transfer after this piece */
+    ULONG RegisterIndex;
+    ULONG RegisterCount;
+    BOOLEAN Started;
+} HALP_SG_PIECE, *PHALP_SG_PIECE;
+
+static
+VOID
+HalpInitializeSgPiece(
+    _Out_ PHALP_SG_PIECE Piece,
+    _In_opt_ PMDL Mdl,
+    _In_ PVOID CurrentVa,
+    _In_ ULONG Length)
+{
+    RtlZeroMemory(Piece, sizeof(*Piece));
+    Piece->Mdl = Mdl;
+    Piece->CurrentVa = CurrentVa;
+    Piece->RemainingLength = Length;
+}
+
+/* Go to the first or to the next piece. Returns FALSE after the last one. */
+static
+BOOLEAN
+HalpNextSgPiece(
+    _Inout_ PHALP_SG_PIECE Piece)
+{
+    ULONG_PTR Offset;
+
+    Piece->RegisterIndex += Piece->RegisterCount;
+    Piece->RegisterCount = 0;
+    while (Piece->RemainingLength > 0)
+    {
+        if (Piece->Started)
+        {
+            Piece->Mdl = Piece->Mdl->Next;
+            Piece->CurrentVa = MmGetMdlVirtualAddress(Piece->Mdl);
+        }
+        Piece->Started = TRUE;
+
+        /* All the rest belongs to the last MDL */
+        Piece->Length = Piece->RemainingLength;
+        if (Piece->Mdl != NULL && Piece->Mdl->Next != NULL)
+        {
+            Offset = (ULONG_PTR)Piece->CurrentVa - (ULONG_PTR)MmGetMdlVirtualAddress(Piece->Mdl);
+            if (Offset >= MmGetMdlByteCount(Piece->Mdl))
+                continue;
+            Piece->Length = min(Piece->Length, MmGetMdlByteCount(Piece->Mdl) - (ULONG)Offset);
+        }
+
+        Piece->RemainingLength -= Piece->Length;
+        Piece->RegisterCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(Piece->CurrentVa, Piece->Length);
+        return TRUE;
+    }
+    Piece->Length = 0;
+    return FALSE;
+}
+
+/* The map registers of a piece, with the flag that MapRegisterBase has */
+static
+PVOID
+HalpGetSgPieceRegisters(
+    _In_ PHALP_SG_PIECE Piece,
+    _In_opt_ PVOID MapRegisterBase)
+{
+    if (MapRegisterBase == NULL)
+        return NULL;
+    return (PVOID)((ULONG_PTR)MapRegisterBase + Piece->RegisterIndex * sizeof(ROS_MAP_REGISTER_ENTRY));
+}
+
 IO_ALLOCATION_ACTION
 NTAPI
 HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
@@ -1166,8 +1245,9 @@ HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
     PADAPTER_OBJECT AdapterObject = AdapterControlContext->AdapterObject;
     PSCATTER_GATHER_LIST ScatterGatherList = AdapterControlContext->ScatterGatherList;
     PSCATTER_GATHER_ELEMENT Element;
-    ULONG ElementCount = 0, RemainingLength = AdapterControlContext->Length;
-    PUCHAR CurrentVa = AdapterControlContext->CurrentVa;
+    ULONG ElementCount = 0;
+    HALP_SG_PIECE Piece;
+    PVOID PieceRegisters;
 
     /* Store the map register base for later in HalPutScatterGatherList */
     AdapterControlContext->MapRegisterBase = MapRegisterBase;
@@ -1179,31 +1259,43 @@ HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
      * called: HalBuildScatterGatherList already returned success, so going
      * back without it loses the request with no error reported to anyone.
      */
-    while (RemainingLength > 0)
+    HalpInitializeSgPiece(&Piece,
+                          AdapterControlContext->Mdl,
+                          AdapterControlContext->CurrentVa,
+                          AdapterControlContext->Length);
+    while (HalpNextSgPiece(&Piece))
     {
-        /* The list has room for one element per page of the transfer */
-        ASSERT(ElementCount < AdapterControlContext->MapRegisterCount);
-        Element = &ScatterGatherList->Elements[ElementCount];
+        PieceRegisters = HalpGetSgPieceRegisters(&Piece, MapRegisterBase);
+        if (PieceRegisters != NULL)
+            ((PROS_MAP_REGISTER_ENTRY)((ULONG_PTR)PieceRegisters & ~MAP_BASE_SW_SG))->Counter = 0;
 
-        Element->Length = RemainingLength;
-        Element->Reserved = 0;
-        Element->Address = IoMapTransfer(AdapterObject,
-                                         AdapterControlContext->Mdl,
-                                         MapRegisterBase,
-                                         CurrentVa + (AdapterControlContext->Length - RemainingLength),
-                                         &Element->Length,
-                                         AdapterControlContext->WriteToDevice);
+        while (Piece.Length > 0)
+        {
+            /* The list has room for one element per page of the transfer */
+            ASSERT(ElementCount < AdapterControlContext->MapRegisterCount);
+            Element = &ScatterGatherList->Elements[ElementCount];
 
-        /* IoMapTransfer maps at least up to the next page boundary, and the
-         * grant covers every page of the transfer */
-        ASSERT(Element->Length != 0);
-        ASSERT(Element->Length <= RemainingLength);
+            Element->Length = Piece.Length;
+            Element->Reserved = 0;
+            Element->Address = IoMapTransfer(AdapterObject,
+                                             Piece.Mdl,
+                                             PieceRegisters,
+                                             Piece.CurrentVa,
+                                             &Element->Length,
+                                             AdapterControlContext->WriteToDevice);
 
-        DPRINT("Allocated one S/G element: 0x%I64x with length: 0x%x\n",
-               Element->Address.QuadPart, Element->Length);
+            /* IoMapTransfer maps at least up to the next page boundary, and the
+             * grant covers every page of the transfer */
+            ASSERT(Element->Length != 0);
+            ASSERT(Element->Length <= Piece.Length);
 
-        RemainingLength -= Element->Length;
-        ElementCount++;
+            DPRINT("Allocated one S/G element: 0x%I64x with length: 0x%x\n",
+                   Element->Address.QuadPart, Element->Length);
+
+            Piece.CurrentVa += Element->Length;
+            Piece.Length -= Element->Length;
+            ElementCount++;
+        }
     }
 
     ScatterGatherList->NumberOfElements = ElementCount;
@@ -1234,7 +1326,7 @@ HalpScatterGatherAdapterControl(IN PDEVICE_OBJECT DeviceObject,
  * @param DeviceObject
  *        The device target for DMA.
  * @param Mdl
- *        The MDL that describes the buffer to be mapped.
+ *        The MDL that describes the buffer to be mapped, or a chain of them.
  * @param CurrentVa
  *        The current VA in the buffer to be mapped for transfer.
  * @param Length
@@ -1300,13 +1392,26 @@ HalPutScatterGatherList(IN PADAPTER_OBJECT AdapterObject,
                         IN BOOLEAN WriteToDevice)
 {
     PSCATTER_GATHER_CONTEXT AdapterControlContext = (PSCATTER_GATHER_CONTEXT)ScatterGather->Reserved;
-    PVOID MapRegisterBase;
+    PVOID MapRegisterBase, PieceRegisters = NULL;
     BOOLEAN FreeAdapterControlContext;
+    HALP_SG_PIECE Piece;
     ULONG i;
+
+    HalpInitializeSgPiece(&Piece,
+                          AdapterControlContext->Mdl,
+                          AdapterControlContext->CurrentVa,
+                          AdapterControlContext->Length);
 
     for (i = 0; i < ScatterGather->NumberOfElements; i++)
     {
-        MapRegisterBase = AdapterControlContext->MapRegisterBase;
+        /* The elements were made piece by piece */
+        if (Piece.Length == 0)
+        {
+            HalpNextSgPiece(&Piece);
+            PieceRegisters = HalpGetSgPieceRegisters(&Piece, AdapterControlContext->MapRegisterBase);
+        }
+
+        MapRegisterBase = PieceRegisters;
         if ((MapRegisterBase != NULL) &&
             !((ULONG_PTR)MapRegisterBase & MAP_BASE_SW_SG))
         {
@@ -1314,7 +1419,7 @@ HalPutScatterGatherList(IN PADAPTER_OBJECT AdapterObject,
             PHYSICAL_ADDRESS ElementAddress;
             ULONG j;
 
-            MapRegister = MapRegisterBase;
+            MapRegister = AdapterControlContext->MapRegisterBase;
             ElementAddress = ScatterGather->Elements[i].Address;
             ElementAddress.QuadPart -= BYTE_OFFSET(ElementAddress.LowPart);
 
@@ -1329,12 +1434,13 @@ HalPutScatterGatherList(IN PADAPTER_OBJECT AdapterObject,
         }
 
         IoFlushAdapterBuffers(AdapterObject,
-                              AdapterControlContext->Mdl,
+                              Piece.Mdl,
                               MapRegisterBase,
-                              AdapterControlContext->CurrentVa,
+                              Piece.CurrentVa,
                               ScatterGather->Elements[i].Length,
                               AdapterControlContext->WriteToDevice);
-        AdapterControlContext->CurrentVa += ScatterGather->Elements[i].Length;
+        Piece.CurrentVa += ScatterGather->Elements[i].Length;
+        Piece.Length -= ScatterGather->Elements[i].Length;
     }
 
     if ((AdapterControlContext->MapRegisterBase != NULL) &&
@@ -1369,11 +1475,15 @@ HalCalculateScatterGatherListSize(
     OUT PULONG ScatterGatherListSize,
     OUT PULONG pNumberOfMapRegisters)
 {
-    ULONG NumberOfMapRegisters;
+    ULONG NumberOfMapRegisters = 0;
+    HALP_SG_PIECE Piece;
     ULONG SgSize;
 
-    /* One map register and one list element per page the transfer spans */
-    NumberOfMapRegisters = ADDRESS_AND_SIZE_TO_SPAN_PAGES(CurrentVa, Length);
+    /* One map register and one list element per page the transfer spans,
+     * separately for each MDL */
+    HalpInitializeSgPiece(&Piece, Mdl, CurrentVa, Length);
+    while (HalpNextSgPiece(&Piece))
+        NumberOfMapRegisters += Piece.RegisterCount;
     SgSize = HALP_SG_LIST_SIZE(NumberOfMapRegisters) + sizeof(SCATTER_GATHER_CONTEXT);
 
     *ScatterGatherListSize = SgSize;
@@ -1392,7 +1502,7 @@ HalCalculateScatterGatherListSize(
  * @param DeviceObject
  *        The device target for DMA.
  * @param Mdl
- *        The MDL that describes the buffer to be mapped.
+ *        The MDL that describes the buffer to be mapped, or a chain of them.
  * @param CurrentVa
  *        The current VA in the buffer to be mapped for transfer.
  * @param Length
@@ -1449,8 +1559,10 @@ HalBuildScatterGatherList(
      * given BYTES_TO_PAGES(MaximumLength) + 1 pages). Refuse a longer one
      * now, as Windows does: once the request is accepted, the list control
      * routine has to be called with a list that covers the whole transfer.
+     * The pieces of an MDL chain can span more pages than their length needs,
+     * HalAllocateAdapterChannel refuses that if there are map registers.
      */
-    if (NumberOfMapRegisters > AdapterObject->MapRegistersPerChannel)
+    if (ADDRESS_AND_SIZE_TO_SPAN_PAGES(CurrentVa, Length) > AdapterObject->MapRegistersPerChannel)
     {
         DPRINT1("Transfer of 0x%lx bytes spans %lu pages, the adapter allows %lu\n",
                 Length, NumberOfMapRegisters, AdapterObject->MapRegistersPerChannel);
