@@ -728,7 +728,9 @@ NdisDprAllocatePacketNonInterlocked(
         *Packet = Temp;
         *Status = NDIS_STATUS_SUCCESS;
     } else {
-        NDIS_DbgPrint(MIN_TRACE, ("No more free descriptors\n"));
+        /* Happens all the time when more is sent than the adapter can take. The
+         * lock of the pool is held: a message would keep others from freeing. */
+        NDIS_DbgPrint(MAX_TRACE, ("No more free descriptors\n"));
         *Status = NDIS_STATUS_RESOURCES;
     }
 }
