@@ -63,6 +63,7 @@ list(APPEND SOURCE
     NtCreateKey.c
     NtCreateProfile.c
     NtCreateThread.c
+    NtCreateUserProcess.c
     NtDeleteKey.c
     NtDuplicateObject.c
     NtDuplicateToken.c

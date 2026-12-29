@@ -1838,6 +1838,135 @@ NtCreateProcess(OUT PHANDLE ProcessHandle,
 
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
 /*
+ * Takes a copy of the process parameters of the caller, with the pointers in
+ * it turned into offsets for the loader of the new process, and measures the
+ * environment, which stays with the caller.
+ */
+static
+NTSTATUS
+PspCaptureProcessParameters(
+    _In_ PRTL_USER_PROCESS_PARAMETERS ProcessParameters,
+    _In_ KPROCESSOR_MODE PreviousMode,
+    _Outptr_ PRTL_USER_PROCESS_PARAMETERS *CapturedParameters,
+    _Out_ PSIZE_T EnvironmentSize)
+{
+    /* Eight strings of 64 KB each, and what comes before them */
+    const ULONG MaximumSize = 1024 * 1024;
+    PRTL_USER_PROCESS_PARAMETERS Captured = NULL;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG_PTR Limit;
+    PWCHAR Current;
+    ULONG Length;
+
+    PAGED_CODE();
+
+    *CapturedParameters = NULL;
+    *EnvironmentSize = 0;
+
+    _SEH2_TRY
+    {
+        if (PreviousMode != KernelMode)
+        {
+            ProbeForRead(ProcessParameters,
+                         RTL_SIZEOF_THROUGH_FIELD(RTL_USER_PROCESS_PARAMETERS, RuntimeData),
+                         sizeof(ULONG));
+        }
+
+        Length = ProcessParameters->Length;
+        if (Length < RTL_SIZEOF_THROUGH_FIELD(RTL_USER_PROCESS_PARAMETERS, RuntimeData) ||
+            Length > MaximumSize)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            _SEH2_LEAVE;
+        }
+        if (PreviousMode != KernelMode)
+            ProbeForRead(ProcessParameters, Length, sizeof(ULONG));
+
+        Captured = ExAllocatePoolWithTag(PagedPool, Length, 'pPsP');
+        if (Captured == NULL)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            _SEH2_LEAVE;
+        }
+
+        RtlCopyMemory(Captured, ProcessParameters, Length);
+        Captured->Length = Length;
+        if (Captured->MaximumLength < Length || Captured->MaximumLength > MaximumSize)
+            Captured->MaximumLength = Length;
+
+        /* The environment ends with an empty string */
+        if (Captured->Environment)
+        {
+            Limit = (PreviousMode != KernelMode) ? (ULONG_PTR)MmUserProbeAddress : MAXULONG_PTR;
+            Current = Captured->Environment;
+            if ((ULONG_PTR)Current & (sizeof(WCHAR) - 1))
+            {
+                Status = STATUS_DATATYPE_MISALIGNMENT;
+                _SEH2_LEAVE;
+            }
+
+            for (;;)
+            {
+                BOOLEAN Empty = TRUE;
+
+                for (;; Current++)
+                {
+                    if ((ULONG_PTR)Current >= Limit)
+                        ExRaiseStatus(STATUS_ACCESS_VIOLATION);
+                    if (*(volatile WCHAR *)Current == UNICODE_NULL)
+                        break;
+                    Empty = FALSE;
+                }
+
+                Current++;
+                if (Empty)
+                    break;
+            }
+            *EnvironmentSize = (ULONG_PTR)Current - (ULONG_PTR)Captured->Environment;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    if (!NT_SUCCESS(Status))
+    {
+        if (Captured)
+            ExFreePoolWithTag(Captured, 'pPsP');
+        return Status;
+    }
+
+    /*
+     * The strings of normalized parameters are pointers of the caller. The
+     * loader of the new process expects offsets from the start of the
+     * parameters, and makes pointers of them (RtlNormalizeProcessParams).
+     */
+    if (Captured->Flags & RTL_USER_PROCESS_PARAMETERS_NORMALIZED)
+    {
+#define DENORM_FIELD(field) \
+        if (Captured->field) \
+            Captured->field = (PVOID)((ULONG_PTR)Captured->field - (ULONG_PTR)ProcessParameters)
+
+        DENORM_FIELD(CurrentDirectory.DosPath.Buffer);
+        DENORM_FIELD(DllPath.Buffer);
+        DENORM_FIELD(ImagePathName.Buffer);
+        DENORM_FIELD(CommandLine.Buffer);
+        DENORM_FIELD(WindowTitle.Buffer);
+        DENORM_FIELD(DesktopInfo.Buffer);
+        DENORM_FIELD(ShellInfo.Buffer);
+        DENORM_FIELD(RuntimeData.Buffer);
+#undef DENORM_FIELD
+
+        Captured->Flags &= ~RTL_USER_PROCESS_PARAMETERS_NORMALIZED;
+    }
+
+    *CapturedParameters = Captured;
+    return STATUS_SUCCESS;
+}
+
+/*
  * @implemented
  *
  * NtCreateUserProcess - Vista+ combined process-and-thread creation syscall.
@@ -1875,6 +2004,7 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     UNICODE_STRING CapturedImageName;
     PCLIENT_ID ClientIdPtr = NULL;
     PTEB *TebAddressPtr = NULL;
+    PTEB TebAddress = NULL;
     PSECTION_IMAGE_INFORMATION ImageInfoPtr = NULL;
     PS_CREATE_INFO CapturedCreateInfo;
     SIZE_T AttributeCount, i;
@@ -1892,13 +2022,13 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     BOOLEAN HaveHandleList = FALSE;
     PVOID HandleListValue = NULL;
     SIZE_T HandleListSize = 0;
+    PRTL_USER_PROCESS_PARAMETERS CapturedParameters = NULL;
+    SIZE_T EnvironmentSize = 0;
     PAGED_CODE();
     PSTRACE(PS_PROCESS_DEBUG,
             "ProcessFlags: %lx ThreadFlags: %lx\n", ProcessFlags, ThreadFlags);
 
     (void)TokenHandle;
-    (void)TebAddressPtr;
-    (void)Thread;
 
     RtlInitUnicodeString(&ImageName, NULL);
     RtlInitUnicodeString(&CapturedImageName, NULL);
@@ -2119,6 +2249,13 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     }
 
     DPRINT("NtCreateUserProcess: Image='%wZ'\n", &CapturedImageName);
+
+    if (ProcessParameters)
+    {
+        Status = PspCaptureProcessParameters(ProcessParameters, PreviousMode,
+                                             &CapturedParameters, &EnvironmentSize);
+        if (!NT_SUCCESS(Status)) goto Cleanup;
+    }
 
     /*
      * Step 1: Open the image file.
@@ -2368,137 +2505,58 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
      * If the caller provided ProcessParameters, initialize the environment
      * in the child process, similar to RtlpInitEnvironment.
      */
-    if (ProcessParameters && ProcessBasicInfo.PebBaseAddress)
+    if (CapturedParameters && ProcessBasicInfo.PebBaseAddress)
     {
         PVOID BaseAddress = NULL;
-        SIZE_T RegionSize;
         PVOID EnvironmentBase = NULL;
-        SIZE_T EnvSize;
-        PVOID SavedEnvironment;
-        BOOLEAN WasNormalized;
-
-        /* Remember the original environment pointer before we modify anything */
-        SavedEnvironment = ProcessParameters->Environment;
+        SIZE_T RegionSize;
 
         /* First, write the environment block if present */
-        if (ProcessParameters->Environment)
+        if (EnvironmentSize)
         {
-            PWCHAR Env = (PWCHAR)ProcessParameters->Environment;
-            while (*Env) { while (*Env++); }
-            Env++;
-            EnvSize = (SIZE_T)((ULONG_PTR)Env - (ULONG_PTR)ProcessParameters->Environment);
-
-            RegionSize = EnvSize;
+            RegionSize = EnvironmentSize;
             Status = ZwAllocateVirtualMemory(hProcess,
                                              &EnvironmentBase,
                                              0,
                                              &RegionSize,
                                              MEM_RESERVE | MEM_COMMIT,
                                              PAGE_READWRITE);
-            if (NT_SUCCESS(Status))
-            {
-                ZwWriteVirtualMemory(hProcess,
-                                     EnvironmentBase,
-                                     ProcessParameters->Environment,
-                                     EnvSize,
-                                     NULL);
-            }
+            if (!NT_SUCCESS(Status)) goto Cleanup;
+
+            Status = ZwWriteVirtualMemory(hProcess,
+                                          EnvironmentBase,
+                                          CapturedParameters->Environment,
+                                          EnvironmentSize,
+                                          NULL);
+            if (!NT_SUCCESS(Status)) goto Cleanup;
         }
 
-        /* Allocate space for the parameters block in the child */
-        RegionSize = ProcessParameters->MaximumLength;
+        /* It is always an absolute pointer */
+        CapturedParameters->Environment = EnvironmentBase;
+
+        /* Then the parameters, and the pointer to them in the PEB */
+        RegionSize = CapturedParameters->MaximumLength;
         Status = ZwAllocateVirtualMemory(hProcess,
                                          &BaseAddress,
                                          0,
                                          &RegionSize,
                                          MEM_RESERVE | MEM_COMMIT,
                                          PAGE_READWRITE);
-        if (NT_SUCCESS(Status))
-        {
-            /*
-             * The caller (RtlCreateUserProcess) passes normalized parameters
-             * where string Buffer pointers are absolute addresses in the parent
-             * process. We need to denormalize them (convert to offsets relative
-             * to the parameters base) before writing to the child, because the
-             * child's LDR will call RtlNormalizeProcessParams to convert them
-             * to absolute addresses in the child's address space.
-             *
-             * We temporarily denormalize in place, write, then restore.
-             */
-            WasNormalized = (ProcessParameters->Flags & RTL_USER_PROCESS_PARAMETERS_NORMALIZED) != 0;
+        if (!NT_SUCCESS(Status)) goto Cleanup;
 
-            /*
-             * Set Environment to the child's copy. Environment is NOT part of
-             * the normalize/denormalize set; it is always an absolute pointer.
-             */
-            ProcessParameters->Environment = EnvironmentBase;
+        Status = ZwWriteVirtualMemory(hProcess,
+                                      BaseAddress,
+                                      CapturedParameters,
+                                      CapturedParameters->Length,
+                                      NULL);
+        if (!NT_SUCCESS(Status)) goto Cleanup;
 
-            if (WasNormalized)
-            {
-                /* Denormalize: convert absolute parent pointers to relative offsets */
-                #define DENORM_FIELD(field) \
-                    if (ProcessParameters->field) \
-                        ProcessParameters->field = (PVOID)((ULONG_PTR)ProcessParameters->field - (ULONG_PTR)ProcessParameters)
-
-                DENORM_FIELD(CurrentDirectory.DosPath.Buffer);
-                DENORM_FIELD(DllPath.Buffer);
-                DENORM_FIELD(ImagePathName.Buffer);
-                DENORM_FIELD(CommandLine.Buffer);
-                DENORM_FIELD(WindowTitle.Buffer);
-                DENORM_FIELD(DesktopInfo.Buffer);
-                DENORM_FIELD(ShellInfo.Buffer);
-                DENORM_FIELD(RuntimeData.Buffer);
-
-                #undef DENORM_FIELD
-
-                ProcessParameters->Flags &= ~RTL_USER_PROCESS_PARAMETERS_NORMALIZED;
-            }
-
-            /* Write the denormalized parameters to the child */
-            ZwWriteVirtualMemory(hProcess,
-                                 BaseAddress,
-                                 ProcessParameters,
-                                 ProcessParameters->Length,
-                                 NULL);
-
-            /* Restore the parent's parameters to their original state */
-            if (WasNormalized)
-            {
-                #define RENORM_FIELD(field) \
-                    if (ProcessParameters->field) \
-                        ProcessParameters->field = (PVOID)((ULONG_PTR)ProcessParameters->field + (ULONG_PTR)ProcessParameters)
-
-                RENORM_FIELD(CurrentDirectory.DosPath.Buffer);
-                RENORM_FIELD(DllPath.Buffer);
-                RENORM_FIELD(ImagePathName.Buffer);
-                RENORM_FIELD(CommandLine.Buffer);
-                RENORM_FIELD(WindowTitle.Buffer);
-                RENORM_FIELD(DesktopInfo.Buffer);
-                RENORM_FIELD(ShellInfo.Buffer);
-                RENORM_FIELD(RuntimeData.Buffer);
-
-                #undef RENORM_FIELD
-
-                ProcessParameters->Flags |= RTL_USER_PROCESS_PARAMETERS_NORMALIZED;
-            }
-
-            /* Restore the parent's original environment pointer */
-            ProcessParameters->Environment = SavedEnvironment;
-
-            /* Write the pointer to parameters into the PEB */
-            ZwWriteVirtualMemory(hProcess,
-                                 &ProcessBasicInfo.PebBaseAddress->ProcessParameters,
-                                 &BaseAddress,
-                                 sizeof(BaseAddress),
-                                 NULL);
-        }
-        else
-        {
-            DPRINT1("NtCreateUserProcess: Failed to allocate process parameters, Status=0x%lx\n", Status);
-        }
-
-        /* Reset Status since parameter writing is not critical */
-        Status = STATUS_SUCCESS;
+        Status = ZwWriteVirtualMemory(hProcess,
+                                      &ProcessBasicInfo.PebBaseAddress->ProcessParameters,
+                                      &BaseAddress,
+                                      sizeof(BaseAddress),
+                                      NULL);
+        if (!NT_SUCCESS(Status)) goto Cleanup;
     }
 
     /*
@@ -2704,6 +2762,14 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     DPRINT("NtCreateUserProcess: Thread created, handle=%p, TID=%p\n",
            hThread, ClientId.UniqueThread);
 
+    if (TebAddressPtr &&
+        NT_SUCCESS(ObReferenceObjectByHandle(hThread, 0, PsThreadType, KernelMode,
+                                             (PVOID *)&Thread, NULL)))
+    {
+        TebAddress = Thread->Tcb.Teb;
+        ObDereferenceObject(Thread);
+    }
+
     /*
      * Step 8: Fill output structures
      */
@@ -2742,7 +2808,13 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
             *ImageInfoPtr = ImageInformation;
         }
 
-        /* We do not write TEB address here; it was set by PspCreateThread internally */
+        /* Write back the TEB address if requested */
+        if (TebAddressPtr)
+        {
+            if (PreviousMode != KernelMode)
+                ProbeForWrite(TebAddressPtr, sizeof(PTEB), sizeof(ULONG));
+            *TebAddressPtr = TebAddress;
+        }
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -2761,6 +2833,7 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
 
 Cleanup:
     PspFreeCreateAttributes(&CreateAttributes);
+    if (CapturedParameters) ExFreePoolWithTag(CapturedParameters, 'pPsP');
 
     /* Release captured image name */
     if (PreviousMode != KernelMode && CapturedImageName.Buffer != ImageName.Buffer)
