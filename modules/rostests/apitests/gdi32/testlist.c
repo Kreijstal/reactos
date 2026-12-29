@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AttributeMemory(void);
 extern void func_AddFontMemResourceEx(void);
 extern void func_AddFontResource(void);
 extern void func_AddFontResourceEx(void);
@@ -98,6 +99,7 @@ extern void func_TextTransform(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AttributeMemory", func_AttributeMemory },
     { "AddFontMemResourceEx", func_AddFontMemResourceEx },
     { "AddFontResource", func_AddFontResource },
     { "AddFontResourceEx", func_AddFontResourceEx },

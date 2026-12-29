@@ -12,6 +12,8 @@
 #define NDEBUG
 #include <debug.h>
 
+#define GDI_POOL_ALLOCATION_GRANULARITY (64 * 1024)
+
 typedef struct _GDI_POOL_SECTION
 {
     LIST_ENTRY leInUseLink;
@@ -21,6 +23,9 @@ typedef struct _GDI_POOL_SECTION
 
     ULONG ulCommitBitmap;
     ULONG cAllocCount;
+
+    /* The program can not free or protect the pages while we use them */
+    HANDLE ahSecure[GDI_POOL_ALLOCATION_GRANULARITY / PAGE_SIZE];
 
     RTL_BITMAP bitmap;
     ULONG aulBits[1];
@@ -42,8 +47,6 @@ typedef struct _GDI_POOL
     LIST_ENTRY leEmptyList;
     LIST_ENTRY leReadyList;
 } GDI_POOL;
-
-#define GDI_POOL_ALLOCATION_GRANULARITY 64 * 1024
 
 static
 PGDI_POOL_SECTION
@@ -81,6 +84,7 @@ GdiPoolAllocateSection(PGDI_POOL pPool)
     pSection->pvBaseAddress = pvBaseAddress;
     pSection->ulCommitBitmap = 0;
     pSection->cAllocCount = 0;
+    RtlZeroMemory(pSection->ahSecure, sizeof(pSection->ahSecure));
     RtlInitializeBitMap(&pSection->bitmap,
                         pSection->aulBits,
                         pPool->cSlotsPerSection);
@@ -96,6 +100,7 @@ GdiPoolDeleteSection(PGDI_POOL pPool, PGDI_POOL_SECTION pSection)
 {
     NTSTATUS status;
     SIZE_T cjSize = 0;
+    ULONG iPage;
 
     /* Should not have any allocations */
     if (pSection->cAllocCount != 0)
@@ -104,6 +109,12 @@ GdiPoolDeleteSection(PGDI_POOL pPool, PGDI_POOL_SECTION pSection)
                 pSection->cAllocCount, pSection, pPool);
         DBG_DUMP_EVENT_LIST(&pPool->slhLog);
         ASSERT(FALSE);
+    }
+
+    for (iPage = 0; iPage < RTL_NUMBER_OF(pSection->ahSecure); iPage++)
+    {
+        if (pSection->ahSecure[iPage] != NULL)
+            EngUnsecureMem(pSection->ahSecure[iPage]);
     }
 
     /* Release the virtual memory */
@@ -117,17 +128,44 @@ GdiPoolDeleteSection(PGDI_POOL pPool, PGDI_POOL_SECTION pSection)
     EngFreeMem(pSection);
 }
 
+static
+BOOL
+GdiPoolCommitPage(PGDI_POOL_SECTION pSection, ULONG iPage)
+{
+    PVOID pvPage = (PUCHAR)pSection->pvBaseAddress + iPage * PAGE_SIZE;
+    PVOID pvBaseAddress = pvPage;
+    SIZE_T cjSize = PAGE_SIZE;
+    NTSTATUS status;
+
+    if (pSection->ulCommitBitmap & (1 << iPage))
+        return TRUE;
+
+    status = ZwAllocateVirtualMemory(NtCurrentProcess(),
+                                     &pvBaseAddress,
+                                     0,
+                                     &cjSize,
+                                     MEM_COMMIT,
+                                     PAGE_READWRITE);
+    if (!NT_SUCCESS(status))
+        return FALSE;
+
+    pSection->ahSecure[iPage] = EngSecureMem(pvPage, PAGE_SIZE);
+    if (pSection->ahSecure[iPage] == NULL)
+        return FALSE;
+
+    pSection->ulCommitBitmap |= 1 << iPage;
+    return TRUE;
+}
+
 PVOID
 NTAPI
 GdiPoolAllocate(
     PGDI_POOL pPool)
 {
     PGDI_POOL_SECTION pSection;
-    ULONG ulIndex, cjOffset, ulPageBit;
+    ULONG ulIndex, cjOffset;
     PLIST_ENTRY ple;
-    PVOID pvAlloc, pvBaseAddress;
-    SIZE_T cjSize;
-    NTSTATUS status;
+    PVOID pvAlloc;
 
     /* Disable APCs and acquire the pool lock */
     KeEnterCriticalRegion();
@@ -184,27 +222,14 @@ GdiPoolAllocate(
     cjOffset = ulIndex * pPool->cjAllocSize;
     pvAlloc = (PVOID)((ULONG_PTR)pSection->pvBaseAddress + cjOffset);
 
-    /* Check if memory is committed */
-    ulPageBit = 1 << (cjOffset / PAGE_SIZE);
-    ulPageBit |= 1 << ((cjOffset + pPool->cjAllocSize - 1) / PAGE_SIZE);
-    if ((pSection->ulCommitBitmap & ulPageBit) != ulPageBit)
+    /* An allocation can span two pages */
+    if (!GdiPoolCommitPage(pSection, cjOffset / PAGE_SIZE) ||
+        !GdiPoolCommitPage(pSection, (cjOffset + pPool->cjAllocSize - 1) / PAGE_SIZE))
     {
-        /* Commit the pages */
-        pvBaseAddress = PAGE_ALIGN(pvAlloc);
-        cjSize = ADDRESS_AND_SIZE_TO_SPAN_PAGES(pvAlloc, pPool->cjAllocSize) * PAGE_SIZE;
-        status = ZwAllocateVirtualMemory(NtCurrentProcess(),
-                                         &pvBaseAddress,
-                                         0,
-                                         &cjSize,
-                                         MEM_COMMIT,
-                                         PAGE_READWRITE);
-        if (!NT_SUCCESS(status))
-        {
-            pvAlloc = NULL;
-            goto done;
-        }
-
-        pSection->ulCommitBitmap |= ulPageBit;
+        /* The slot is still free. Even an empty section stays ready for use */
+        RtlClearBit(&pSection->bitmap, ulIndex);
+        pvAlloc = NULL;
+        goto done;
     }
 
     /* Increase alloc count */

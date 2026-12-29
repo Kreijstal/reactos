@@ -3936,6 +3936,11 @@ NtGdiExtCreateRegion(
     XFORMOBJ xo;
 
     DPRINT("NtGdiExtCreateRegion\n");
+
+    /* A probe of nothing succeeds for every address */
+    if (Count < sizeof(RGNDATAHEADER))
+        return NULL;
+
     _SEH2_TRY
     {
         ProbeForRead(RgnData, Count, 1);
@@ -3957,8 +3962,7 @@ NtGdiExtCreateRegion(
     }
 
     /* Check parameters, but don't set last error here */
-    if ((Count < sizeof(RGNDATAHEADER)) ||
-        (nCount > (Count - sizeof(RGNDATAHEADER)) / sizeof(RECT)) ||
+    if ((nCount > (Count - sizeof(RGNDATAHEADER)) / sizeof(RECT)) ||
         (iType != RDH_RECTANGLES) ||
         (dwSize != sizeof(RGNDATAHEADER)))
     {
