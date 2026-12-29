@@ -1679,7 +1679,9 @@ NtCreateToken(
     LARGE_INTEGER LocalExpirationTime = {{0, 0}};
     LUID LocalAuthenticationId;
     TOKEN_SOURCE LocalTokenSource;
-    SECURITY_QUALITY_OF_SERVICE LocalSecurityQos;
+    PSECURITY_QUALITY_OF_SERVICE CapturedSecurityQos = NULL;
+    SECURITY_IMPERSONATION_LEVEL ImpersonationLevel = SecurityAnonymous;
+    BOOLEAN QosPresent = FALSE;
     PLUID_AND_ATTRIBUTES CapturedPrivileges = NULL;
     PSID_AND_ATTRIBUTES CapturedUser = NULL;
     PSID_AND_ATTRIBUTES CapturedGroups = NULL;
@@ -1698,14 +1700,6 @@ NtCreateToken(
         _SEH2_TRY
         {
             ProbeForWriteHandle(TokenHandle);
-
-            if (ObjectAttributes != NULL)
-            {
-                ProbeForRead(ObjectAttributes,
-                             sizeof(OBJECT_ATTRIBUTES),
-                             sizeof(ULONG));
-                LocalSecurityQos = *(SECURITY_QUALITY_OF_SERVICE*)ObjectAttributes->SecurityQualityOfService;
-            }
 
             ProbeForRead(AuthenticationId,
                          sizeof(LUID),
@@ -1771,8 +1765,6 @@ NtCreateToken(
     }
     else
     {
-        if (ObjectAttributes != NULL)
-            LocalSecurityQos = *(SECURITY_QUALITY_OF_SERVICE*)ObjectAttributes->SecurityQualityOfService;
         LocalAuthenticationId = *AuthenticationId;
         LocalExpirationTime = *ExpirationTime;
         GroupCount = TokenGroups->GroupCount;
@@ -1794,6 +1786,24 @@ NtCreateToken(
     if (!SeSinglePrivilegeCheck(SeCreateTokenPrivilege, PreviousMode))
     {
         return STATUS_PRIVILEGE_NOT_HELD;
+    }
+
+    /* Capture the security quality of service */
+    Status = SepCaptureSecurityQualityOfService(ObjectAttributes,
+                                                PreviousMode,
+                                                PagedPool,
+                                                FALSE,
+                                                &CapturedSecurityQos,
+                                                &QosPresent);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    if (QosPresent)
+    {
+        ImpersonationLevel = CapturedSecurityQos->ImpersonationLevel;
+        SepReleaseSecurityQualityOfService(CapturedSecurityQos, PreviousMode, FALSE);
     }
 
     /* Capture the user SID and attributes */
@@ -1886,7 +1896,7 @@ NtCreateToken(
                             DesiredAccess,
                             ObjectAttributes,
                             TokenType,
-                            LocalSecurityQos.ImpersonationLevel,
+                            ImpersonationLevel,
                             &LocalAuthenticationId,
                             &LocalExpirationTime,
                             CapturedUser,

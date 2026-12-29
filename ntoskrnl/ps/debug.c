@@ -161,6 +161,11 @@ PspGetContextThreadInternal(IN PETHREAD Thread,
     }
     _SEH2_END;
 
+#ifdef _M_AMD64
+    /* Refuse the context of another architecture */
+    if (!(Flags & CONTEXT_AMD64)) return STATUS_INVALID_PARAMETER;
+#endif
+
     /* Initialize the wait event */
     KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);
 
@@ -314,6 +319,11 @@ PspSetContextThreadInternal(IN PETHREAD Thread,
         _SEH2_YIELD(return _SEH2_GetExceptionCode());
     }
     _SEH2_END;
+
+#ifdef _M_AMD64
+    /* Refuse the context of another architecture */
+    if (!(Flags & CONTEXT_AMD64)) return STATUS_INVALID_PARAMETER;
+#endif
 
     /* Initialize the wait event */
     KeInitializeEvent(&GetSetContext.Event, NotificationEvent, FALSE);

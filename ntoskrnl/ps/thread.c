@@ -1039,6 +1039,7 @@ NtCreateThread(OUT PHANDLE ThreadHandle,
                IN BOOLEAN CreateSuspended)
 {
     INITIAL_TEB SafeInitialTeb;
+    CONTEXT SafeContext;
     PAGED_CODE();
     PSTRACE(PS_THREAD_DEBUG,
             "ProcessHandle: %p Context: %p\n", ProcessHandle, ThreadContext);
@@ -1062,8 +1063,9 @@ NtCreateThread(OUT PHANDLE ThreadHandle,
                 ProbeForWrite(ClientId, sizeof(CLIENT_ID), sizeof(ULONG));
             }
 
-            /* Make sure that the entire context is readable */
+            /* Capture the entire context */
             ProbeForRead(ThreadContext, sizeof(CONTEXT), sizeof(ULONG));
+            SafeContext = *ThreadContext;
 
             /* Check the Initial TEB */
             ProbeForRead(InitialTeb, sizeof(INITIAL_TEB), sizeof(ULONG));
@@ -1075,6 +1077,13 @@ NtCreateThread(OUT PHANDLE ThreadHandle,
             _SEH2_YIELD(return _SEH2_GetExceptionCode());
         }
         _SEH2_END;
+
+        ThreadContext = &SafeContext;
+#ifdef _M_AMD64
+        /* A thread can not start without its control registers */
+        if ((SafeContext.ContextFlags & CONTEXT_CONTROL) != CONTEXT_CONTROL)
+            return STATUS_INVALID_PARAMETER;
+#endif
     }
     else
     {

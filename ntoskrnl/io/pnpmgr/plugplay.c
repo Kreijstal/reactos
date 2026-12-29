@@ -367,6 +367,14 @@ PiControlInitializeDevice(
         return Status;
     }
 
+    /* The empty name stands for the root device, which is always there */
+    if (DeviceInstance.Length == 0)
+    {
+        if (DeviceInstance.Buffer != NULL)
+            ExFreePool(DeviceInstance.Buffer);
+        return STATUS_INVALID_PARAMETER;
+    }
+
     DPRINT("Device: %wZ\n", &DeviceInstance);
 
     /* Leave, if the device already exists */

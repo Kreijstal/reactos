@@ -12,6 +12,11 @@ typedef NTSTATUS (NTAPI *FN_NtAlpcAcceptConnectPort)(PHANDLE, HANDLE, ULONG, POB
 typedef NTSTATUS (NTAPI *FN_NtSetEventBoostPriority)(HANDLE);
 
 #define BAD_POINTER ((PVOID)(ULONG_PTR)0x10)
+#ifdef _WIN64
+#define KERNEL_POINTER ((PVOID)0xFFFFF80000000000ULL)
+#else
+#define KERNEL_POINTER ((PVOID)0xFFFFF000UL)
+#endif
 
 static
 VOID
@@ -92,6 +97,41 @@ TestWriteToEvent(VOID)
     ok(CloseHandle(Event), "CloseHandle failed: %lu\n", GetLastError());
 }
 
+/* The security quality of service is a second pointer to check */
+static
+VOID
+TestCreateToken(VOID)
+{
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    TOKEN_PRIMARY_GROUP PrimaryGroup = { NULL };
+    TOKEN_PRIVILEGES Privileges = { 0 };
+    TOKEN_GROUPS Groups = { 0 };
+    TOKEN_SOURCE Source = { "Test" };
+    TOKEN_USER User = { { NULL } };
+    LARGE_INTEGER ExpirationTime = { { 0 } };
+    LUID AuthenticationId = { 0 };
+    HANDLE Token = NULL;
+    NTSTATUS Status;
+
+    InitializeObjectAttributes(&ObjectAttributes, NULL, 0, NULL, NULL);
+    ObjectAttributes.SecurityQualityOfService = KERNEL_POINTER;
+    Status = NtCreateToken(&Token, TOKEN_ALL_ACCESS, &ObjectAttributes, TokenPrimary, &AuthenticationId,
+                           &ExpirationTime, &User, &Groups, &Privileges, NULL, &PrimaryGroup, NULL, &Source);
+    ok(!NT_SUCCESS(Status), "Status 0x%lx\n", Status);
+}
+
+static
+VOID
+TestInitializeDevice(VOID)
+{
+    PLUGPLAY_CONTROL_DEVICE_CONTROL_DATA Data;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&Data, sizeof(Data));
+    Status = NtPlugPlayControl(PlugPlayControlInitializeDevice, &Data, sizeof(Data));
+    ok(!NT_SUCCESS(Status), "Status 0x%lx\n", Status);
+}
+
 #ifdef _M_AMD64
 static
 VOID
@@ -100,6 +140,9 @@ TestContexts(VOID)
     static CONTEXT Context;
     EXCEPTION_RECORD Record;
     LDT_ENTRY Entry;
+    INITIAL_TEB InitialTeb;
+    CLIENT_ID ClientId;
+    HANDLE Thread = NULL;
     NTSTATUS Status;
 
     /* No flags at all, and those of an x86 context */
@@ -108,6 +151,17 @@ TestContexts(VOID)
     ok(!NT_SUCCESS(Status), "Status 0x%lx\n", Status);
     Context.ContextFlags = 0x10007;
     Status = NtContinue(&Context, FALSE);
+    ok(!NT_SUCCESS(Status), "Status 0x%lx\n", Status);
+
+    Status = NtSetContextThread(NtCurrentThread(), &Context);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    Status = NtGetContextThread(NtCurrentThread(), &Context);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+
+    /* A new thread needs its control registers */
+    RtlZeroMemory(&InitialTeb, sizeof(InitialTeb));
+    Status = NtCreateThread(&Thread, THREAD_ALL_ACCESS, NULL, NtCurrentProcess(), &ClientId, &Context,
+                            &InitialTeb, TRUE);
     ok(!NT_SUCCESS(Status), "Status 0x%lx\n", Status);
 
     RtlZeroMemory(&Record, sizeof(Record));
@@ -126,6 +180,8 @@ START_TEST(BadArguments)
     TestAlpcAccept();
     TestEventBoost();
     TestWriteToEvent();
+    TestCreateToken();
+    TestInitializeDevice();
 #ifdef _M_AMD64
     TestContexts();
 #endif
