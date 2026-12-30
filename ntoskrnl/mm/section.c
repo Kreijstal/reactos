@@ -2518,6 +2518,68 @@ MmGetNextImageViewArea(PMMSUPPORT AddressSpace,
     return NextArea;
 }
 
+/*
+ * The protection a page of a view gets when Protect is asked for. A page of a
+ * copy-on-write view or image that is still shared is copied when it is
+ * written, and Windows reports it as PAGE_WRITECOPY or PAGE_EXECUTE_WRITECOPY.
+ * One the process has its own copy of is an ordinary writable page.
+ */
+static
+ULONG
+MiGetViewPageProtect(PMMSUPPORT AddressSpace,
+                     PMEMORY_AREA MemoryArea,
+                     PVOID Address,
+                     ULONG Protect)
+{
+    PEPROCESS Process = MmGetAddressSpaceOwner(AddressSpace);
+    PMM_SECTION_SEGMENT Segment = MemoryArea->SectionData.Segment;
+    BOOLEAN IsPrivate = FALSE;
+    LARGE_INTEGER Offset;
+    SWAPENTRY SwapEntry;
+    ULONG_PTR Entry;
+
+    if (!(Protect & PAGE_IS_WRITECOPY) &&
+        !((Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) &&
+          (MemoryArea->VadNode.u.VadFlags.VadType == VadImageMap) &&
+          Segment->WriteCopy))
+    {
+        return Protect;
+    }
+
+    MmGetPageFileMapping(Process, Address, &SwapEntry);
+    if (SwapEntry != 0)
+    {
+        /* Only private pages go to the page file from here */
+        IsPrivate = TRUE;
+    }
+    else if (MmIsPagePresent(Process, Address) || MmIsDisabledPage(Process, Address))
+    {
+        Offset.QuadPart = (ULONG_PTR)Address - MA_GetStartingAddress(MemoryArea)
+                          + MemoryArea->SectionData.ViewOffset;
+        MmLockSectionSegment(Segment);
+        Entry = MmGetPageEntrySectionSegment(Segment, &Offset);
+        IsPrivate = IS_SWAP_FROM_SSE(Entry) ||
+                    (PFN_FROM_SSE(Entry) != MmGetPfnForProcess(Process, Address));
+        MmUnlockSectionSegment(Segment);
+    }
+
+    if (IsPrivate)
+    {
+        if (Protect & PAGE_WRITECOPY)
+            Protect = (Protect & ~PAGE_WRITECOPY) | PAGE_READWRITE;
+        else if (Protect & PAGE_EXECUTE_WRITECOPY)
+            Protect = (Protect & ~PAGE_EXECUTE_WRITECOPY) | PAGE_EXECUTE_READWRITE;
+    }
+    else
+    {
+        if (Protect & PAGE_READWRITE)
+            Protect = (Protect & ~PAGE_READWRITE) | PAGE_WRITECOPY;
+        else if (Protect & PAGE_EXECUTE_READWRITE)
+            Protect = (Protect & ~PAGE_EXECUTE_READWRITE) | PAGE_EXECUTE_WRITECOPY;
+    }
+    return Protect;
+}
+
 NTSTATUS
 NTAPI
 MmProtectSectionView(PMMSUPPORT AddressSpace,
@@ -2529,6 +2591,8 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
 {
     PMM_REGION Region;
     NTSTATUS Status;
+    ULONG_PTR Current, Next, End;
+    ULONG PageProtect, NextProtect, RegionType;
 
     ASSERT(MemoryArea->Type == MEMORY_AREA_SECTION_VIEW);
 
@@ -2546,33 +2610,40 @@ MmProtectSectionView(PMMSUPPORT AddressSpace,
                           BaseAddress, NULL);
     ASSERT(Region != NULL);
 
-    /* A writable, copy-on-write image page can never become plain
-     * PAGE_READWRITE / PAGE_EXECUTE_READWRITE while it is still shared with the
-     * image segment: it must stay copy-on-write until it is actually written.
-     * Windows therefore silently maps a PAGE_READWRITE / PAGE_EXECUTE_READWRITE
-     * request on such a page back to PAGE_WRITECOPY / PAGE_EXECUTE_WRITECOPY,
-     * and VirtualQuery reports the WRITECOPY protection accordingly. */
-    if ((MemoryArea->VadNode.u.VadFlags.VadType == VadImageMap) &&
-        MemoryArea->SectionData.Segment->WriteCopy)
-    {
-        if (Protect == PAGE_READWRITE)
-            Protect = PAGE_WRITECOPY;
-        else if (Protect == PAGE_EXECUTE_READWRITE)
-            Protect = PAGE_EXECUTE_WRITECOPY;
-    }
+    PageProtect = MiGetViewPageProtect(AddressSpace, MemoryArea, BaseAddress, Protect);
 
     if ((MemoryArea->Flags & SEC_NO_CHANGE) &&
-            Region->Protect != Protect)
+            Region->Protect != PageProtect)
     {
         return STATUS_INVALID_PAGE_PROTECTION;
     }
 
     if (OldProtect != NULL)
         *OldProtect = Region->Protect;
-    Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
-                           &MemoryArea->SectionData.RegionListHead,
-                           BaseAddress, Length, Region->Type, Protect,
-                           MmAlterViewAttributes);
+    /* The region may be gone after the first change */
+    RegionType = Region->Type;
+
+    /* Pages that are copied already get another protection than the others */
+    Status = STATUS_SUCCESS;
+    End = (ULONG_PTR)BaseAddress + Length;
+    for (Current = (ULONG_PTR)BaseAddress; Current < End; Current = Next)
+    {
+        NextProtect = PageProtect;
+        for (Next = Current + PAGE_SIZE; Next < End; Next += PAGE_SIZE)
+        {
+            NextProtect = MiGetViewPageProtect(AddressSpace, MemoryArea, (PVOID)Next, Protect);
+            if (NextProtect != PageProtect)
+                break;
+        }
+
+        Status = MmAlterRegion(AddressSpace, (PVOID)MA_GetStartingAddress(MemoryArea),
+                               &MemoryArea->SectionData.RegionListHead,
+                               (PVOID)Current, min(Next, End) - Current, RegionType, PageProtect,
+                               MmAlterViewAttributes);
+        if (!NT_SUCCESS(Status))
+            break;
+        PageProtect = NextProtect;
+    }
 
     return Status;
 }

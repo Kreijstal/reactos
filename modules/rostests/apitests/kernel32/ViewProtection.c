@@ -188,6 +188,9 @@ static void Test_Allowed(HANDLE hFile, DWORD SectionProtect)
     CloseHandle(hSection);
 }
 
+static void Test_Overlap(HANDLE hFile);
+static void Test_CopiedPages(HANDLE hFile);
+
 static void Test_File(void)
 {
     WCHAR Path[MAX_PATH], File[MAX_PATH];
@@ -204,6 +207,8 @@ static void Test_File(void)
     SetEndOfFile(hFile);
     Test_Allowed(hFile, PAGE_EXECUTE_READWRITE);
     Test_Allowed(hFile, PAGE_EXECUTE_READ);
+    Test_Overlap(hFile);
+    Test_CopiedPages(hFile);
     CloseHandle(hFile);
 }
 
@@ -309,6 +314,87 @@ static void Test_Copied(void)
     CloseHandle(hSection);
 }
 
+/* A range that starts within pages that have the new protection already */
+static void Test_Overlap(HANDLE hFile)
+{
+    HANDLE hSection;
+    PBYTE pb;
+    DWORD Old;
+    int i;
+
+    hSection = CreateFileMappingW(hFile, NULL, PAGE_READWRITE, 0, PAGES * 4096, NULL);
+    pb = MapViewOfFile(hSection, FILE_MAP_WRITE, 0, 0, 0);
+    ok(pb != NULL, "No view: %lu\n", GetLastError());
+    if (pb)
+    {
+        for (i = 0; i < PAGES; i++)
+            CanWrite(pb + i * 4096);
+
+        ok(VirtualProtect(pb, 4 * 4096, PAGE_READONLY, &Old), "Failed: %lu\n", GetLastError());
+        ok(VirtualProtect(pb + 2 * 4096, 4 * 4096, PAGE_READONLY, &Old), "Failed: %lu\n", GetLastError());
+        ok_hex(Old, PAGE_READONLY);
+        for (i = 0; i < PAGES; i++)
+        {
+            DWORD Protect = (i < 6) ? PAGE_READONLY : PAGE_READWRITE;
+
+            ok(QueryProtect(pb + i * 4096) == Protect, "Page %d: got %lx\n", i, QueryProtect(pb + i * 4096));
+            ok(CanWrite(pb + i * 4096) == (i >= 6), "Page %d: writable %d\n", i, i < 6);
+        }
+        UnmapViewOfFile(pb);
+    }
+    CloseHandle(hSection);
+}
+
+/* Of three pages, the process has its own copy of the second one */
+static void Test_CopiedRange(PBYTE pb, DWORD Protect)
+{
+    DWORD Old;
+
+    ok(CanRead(pb) && CanWrite(pb + 4096), "No access\n");
+    ok_hex(QueryProtect(pb), PAGE_WRITECOPY);
+    ok_hex(QueryProtect(pb + 4096), PAGE_READWRITE);
+
+    ok(VirtualProtect(pb, 3 * 4096, PAGE_READONLY, &Old), "Failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_WRITECOPY);
+    ok_hex(QueryProtect(pb + 4096), PAGE_READONLY);
+    ok(!CanWrite(pb + 4096), "It is writable\n");
+
+    /* Only pages that are not copied yet are copied by a write */
+    ok(VirtualProtect(pb, 3 * 4096, Protect, &Old), "Failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_READONLY);
+    ok_hex(QueryProtect(pb), PAGE_WRITECOPY);
+    ok_hex(QueryProtect(pb + 4096), PAGE_READWRITE);
+    ok_hex(QueryProtect(pb + 2 * 4096), PAGE_WRITECOPY);
+    ok_hex(pb[4096], 0x55);
+
+    ok(CanWrite(pb) && CanWrite(pb + 4096) && CanWrite(pb + 2 * 4096), "Not writable\n");
+    ok(VirtualProtect(pb, 3 * 4096, Protect, &Old), "Failed: %lu\n", GetLastError());
+    ok_hex(Old, PAGE_READWRITE);
+    ok_hex(QueryProtect(pb), PAGE_READWRITE);
+    ok_hex(QueryProtect(pb + 2 * 4096), PAGE_READWRITE);
+}
+
+static void Test_CopiedPages(HANDLE hFile)
+{
+    static BYTE ImageData[5 * 4096] = { 1 };
+    HANDLE hSection;
+    PBYTE pb;
+
+    hSection = CreateFileMappingW(hFile, NULL, PAGE_READWRITE, 0, PAGES * 4096, NULL);
+    pb = MapViewOfFile(hSection, FILE_MAP_COPY, 0, 0, 0);
+    ok(pb != NULL, "No view: %lu\n", GetLastError());
+    if (pb)
+    {
+        Test_CopiedRange(pb, PAGE_WRITECOPY);
+        UnmapViewOfFile(pb);
+    }
+    CloseHandle(hSection);
+
+    /* The whole pages in the data of this program */
+    if (hFile != INVALID_HANDLE_VALUE)
+        Test_CopiedRange((PBYTE)(((ULONG_PTR)ImageData + 4095) & ~(ULONG_PTR)4095), PAGE_READWRITE);
+}
+
 START_TEST(ViewProtection)
 {
     int How;
@@ -334,4 +420,6 @@ START_TEST(ViewProtection)
         Test_Commit(SEC_RESERVE, How);
     }
     Test_Copied();
+    Test_Overlap(INVALID_HANDLE_VALUE);
+    Test_CopiedPages(INVALID_HANDLE_VALUE);
 }
