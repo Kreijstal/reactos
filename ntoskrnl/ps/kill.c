@@ -847,18 +847,24 @@ PspExitThread(IN NTSTATUS ExitStatus)
              * Since Vista every thread gets its stack freed here, also one that
              * was terminated. Before that, a thread had to ask for it.
              * https://www.geoffchappell.com/studies/windows/km/ntoskrnl/inc/api/pebteb/teb/index.htm
+             *
+             * Not when ExitProcess ends the other threads: the DLLs are still
+             * told about the end of the process, and what the threads left on
+             * their stacks is in use, like the wait blocks of SRW locks.
              */
             DeallocationStack = NULL;
             _SEH2_TRY
             {
 #if (NTDDI_VERSION < NTDDI_LONGHORN)
                 if (Teb->FreeStackOnTermination)
+#else
+                if (!CurrentProcess->ProcessDeleteSelf)
 #endif
                     DeallocationStack = Teb->DeallocationStack;
 #if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
                 /* 32-bit code runs on the same stack, and only the 32-bit
                  * TEB follows a switch to another fiber */
-                if (CurrentProcess->Wow64Process &&
+                if (DeallocationStack && CurrentProcess->Wow64Process &&
                     PS_GET_TEB32_FROM_TEB(Teb)->DeallocationStack)
                 {
                     DeallocationStack = UlongToPtr(PS_GET_TEB32_FROM_TEB(Teb)->DeallocationStack);
