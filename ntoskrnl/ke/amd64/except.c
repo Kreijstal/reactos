@@ -535,6 +535,44 @@ Handled:
     return;
 }
 
+/*
+ * 64-bit code finds the TEB by the GS base, which only the kernel can set. When
+ * 32-bit code loads the GS register, even with the selector it had, the
+ * processor replaces the base by the one of the descriptor, which is 0. The next
+ * 64-bit code of the thread (a system call, the exception dispatcher) then
+ * faults on its first access to the TEB: set the base again and go on.
+ *
+ * Called with interrupts disabled. Returns TRUE if the access is to be repeated.
+ */
+BOOLEAN
+NTAPI
+KiCheckForUserGsFault(
+    _In_ PKTRAP_FRAME TrapFrame)
+{
+#ifdef BUILD_WOW64_ENABLED
+    PKTHREAD Thread;
+
+    if ((TrapFrame->SegCs != (KGDT64_R3_CODE | RPL_MASK)) ||
+        (TrapFrame->FaultAddress >= sizeof(TEB)))
+    {
+        return FALSE;
+    }
+
+    Thread = KeGetCurrentThread();
+    if ((Thread->Teb == NULL) ||
+        (PsGetCurrentProcess()->Wow64Process == NULL) ||
+        (__readmsr(MSR_GS_SWAP) == (ULONG64)Thread->Teb))
+    {
+        return FALSE;
+    }
+
+    __writemsr(MSR_GS_SWAP, (ULONG64)Thread->Teb);
+    return TRUE;
+#else
+    return FALSE;
+#endif
+}
+
 NTSTATUS
 NTAPI
 KeRaiseUserException(IN NTSTATUS ExceptionCode)
