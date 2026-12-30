@@ -3486,15 +3486,17 @@ PipDeviceActionWorker(
                 break;
 
             case PiActionResetDevice:
-                // TODO: the operation is a no-op for everything except removed nodes
-                // for removed nodes, it returns them back to DeviceNodeUninitialized
+                // The operation is a no-op for everything except removed nodes: the
+                // next enumeration starts them again. They keep their instance path
                 if (deviceNode->State == DeviceNodeRemoved)
                 {
-                    /* The PDO may get a new stack */
-                    PiClearDeviceStackRemoved(Request->DeviceObject);
-                    deviceNode->State = DeviceNodeUninitialized;
+                    if (deviceNode->Flags & DNF_DEVICE_GONE)
+                        status = STATUS_NO_SUCH_DEVICE;
+                    else if (deviceNode->Flags & DNF_HAS_PROBLEM)
+                        status = STATUS_INVALID_DEVICE_STATE;
+                    else
+                        PiRestartDevNode(deviceNode);
                 }
-                status = STATUS_SUCCESS;
                 break;
 
             case PiActionStartDevice:

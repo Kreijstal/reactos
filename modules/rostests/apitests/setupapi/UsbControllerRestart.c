@@ -6,10 +6,13 @@
  */
 
 #include <apitest.h>
+#define WIN32_NO_STATUS
 #include <windows.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
 #include <stdio.h>
+#include <ndk/cmfuncs.h>
+#include <ndk/rtlfuncs.h>
 
 #define ROUNDS 4
 
@@ -94,6 +97,34 @@ static void TestRestart(HDEVINFO DevInfo, PSP_DEVINFO_DATA Data)
     }
 }
 
+/* A removed device that is reset starts again with the next enumeration */
+static void TestReset(PSP_DEVINFO_DATA Data)
+{
+    PLUGPLAY_CONTROL_QUERY_REMOVE_DATA Remove = { { 0 } };
+    PLUGPLAY_CONTROL_DEVICE_CONTROL_DATA Reset;
+    PLUGPLAY_CONTROL_ENUMERATE_DEVICE_DATA Enumerate = { { 0 } };
+    WCHAR DeviceId[MAX_DEVICE_ID_LEN], VetoName[MAX_PATH];
+    NTSTATUS Status;
+
+    ok_long(CM_Get_Device_IDW(Data->DevInst, DeviceId, _countof(DeviceId), 0), CR_SUCCESS);
+    RtlInitUnicodeString(&Remove.DeviceInstance, DeviceId);
+    Remove.VetoName = VetoName;
+    Remove.NameLength = _countof(VetoName);
+    Status = NtPlugPlayControl(PlugPlayControlQueryAndRemoveDevice, &Remove, sizeof(Remove));
+    ok_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+    ok(!IsStarted(Data->DevInst, FALSE), "The removed controller is started\n");
+
+    RtlInitUnicodeString(&Reset.DeviceInstance, DeviceId);
+    Status = NtPlugPlayControl(PlugPlayControlResetDevice, &Reset, sizeof(Reset));
+    ok_hex(Status, STATUS_SUCCESS);
+    RtlInitUnicodeString(&Enumerate.DeviceInstance, L"HTREE\\ROOT\\0");
+    Status = NtPlugPlayControl(PlugPlayControlEnumerateDevice, &Enumerate, sizeof(Enumerate));
+    ok_hex(Status, STATUS_SUCCESS);
+    ok(IsStarted(Data->DevInst, TRUE), "The reset controller is not started\n");
+}
+
 START_TEST(UsbControllerRestart)
 {
     SP_DEVINFO_DATA Data = { sizeof(Data) };
@@ -113,6 +144,7 @@ START_TEST(UsbControllerRestart)
             !IsStarted(Data.DevInst, TRUE) || HasUsbDevices(Data.DevInst))
             continue;
         TestRestart(DevInfo, &Data);
+        TestReset(&Data);
         Tested++;
     }
     if (!Tested)

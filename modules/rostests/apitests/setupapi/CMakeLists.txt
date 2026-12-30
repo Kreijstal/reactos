@@ -31,5 +31,5 @@ list(APPEND SOURCE
 add_executable(setupapi_apitest ${SOURCE})
 set_module_type(setupapi_apitest win32cui)
 target_link_libraries(setupapi_apitest uuid)
-add_importlibs(setupapi_apitest advapi32 setupapi user32 ole32 shell32 shlwapi msvcrt kernel32)
+add_importlibs(setupapi_apitest advapi32 setupapi user32 ole32 shell32 shlwapi msvcrt kernel32 ntdll)
 add_rostests_file(TARGET setupapi_apitest)
