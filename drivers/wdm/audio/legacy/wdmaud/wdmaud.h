@@ -135,19 +135,10 @@ WdmAudControlOpenMixer(
     IN  PWDMAUD_DEVICE_INFO DeviceInfo,
     IN  PWDMAUD_CLIENT ClientInfo);
 
-NTSTATUS
-WdmAudControlCloseMixer(
-    IN  PDEVICE_OBJECT DeviceObject,
-    IN  PIRP Irp,
-    IN  PWDMAUD_DEVICE_INFO DeviceInfo,
+VOID
+WdmAudCloseMixer(
     IN  PWDMAUD_CLIENT ClientInfo,
     IN  ULONG Index);
-
-VOID
-WdmAudCloseAllMixers(
-    IN PDEVICE_OBJECT DeviceObject,
-    IN PWDMAUD_CLIENT ClientInfo,
-    IN ULONG Index);
 
 NTSTATUS
 WdmAudControlOpenWave(
@@ -298,7 +289,8 @@ InsertPinHandle(
     IN  ULONG FilterId,
     IN  ULONG PinId,
     IN  SOUND_DEVICE_TYPE DeviceType,
-    IN  HANDLE PinHandle);
+    IN  HANDLE PinHandle,
+    IN  PRKEVENT NotifyEvent OPTIONAL);
 
 NTSTATUS
 GetSysAudioDevicePnpName(

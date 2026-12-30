@@ -437,16 +437,12 @@ MMixerSetGetMuxControlDetails(
 
     if (bSet)
     {
-        if ((Flags & MIXER_SETCONTROLDETAILSF_QUERYMASK) == MIXER_SETCONTROLDETAILSF_CUSTOM)
-        {
-            /* tell me when this is hit */
-            ASSERT(FALSE);
-        }
-        else if ((Flags & (MIXER_SETCONTROLDETAILSF_VALUE | MIXER_SETCONTROLDETAILSF_CUSTOM)) == MIXER_SETCONTROLDETAILSF_VALUE)
+        if ((Flags & (MIXER_SETCONTROLDETAILSF_VALUE | MIXER_SETCONTROLDETAILSF_CUSTOM)) == MIXER_SETCONTROLDETAILSF_VALUE)
         {
             /* sanity check */
             ASSERT(bSet == TRUE);
-            ASSERT(MixerControlDetails->cbDetails == sizeof(MIXERCONTROLDETAILS_BOOLEAN));
+            if (MixerControlDetails->cbDetails != sizeof(MIXERCONTROLDETAILS_BOOLEAN))
+                return MM_STATUS_INVALID_PARAMETER;
 
             Values = (LPMIXERCONTROLDETAILS_BOOLEAN)MixerControlDetails->paDetails;
             CurLogicalPinOffset = MAXULONG;
@@ -455,7 +451,8 @@ MMixerSetGetMuxControlDetails(
                 if (Values[Index].fValue)
                 {
                     /* mux can only activate one line at a time */
-                    ASSERT(CurLogicalPinOffset == MAXULONG);
+                    if (CurLogicalPinOffset != MAXULONG)
+                        return MM_STATUS_INVALID_PARAMETER;
                     CurLogicalPinOffset = Index;
                 }
             }
@@ -502,6 +499,9 @@ MMixerSetGetMuxControlDetails(
     {
         if ((Flags & MIXER_GETCONTROLDETAILSF_QUERYMASK) == MIXER_GETCONTROLDETAILSF_VALUE)
         {
+            if (MixerControlDetails->cbDetails != sizeof(MIXERCONTROLDETAILS_BOOLEAN))
+                return MM_STATUS_INVALID_PARAMETER;
+
             /* setup request */
             Request.NodeId = NodeId;
             Request.Reserved = 0;
@@ -568,8 +568,8 @@ MMixerSetGetMuxControlDetails(
         }
         else if ((Flags & MIXER_GETCONTROLDETAILSF_QUERYMASK) == MIXER_GETCONTROLDETAILSF_LISTTEXT)
         {
-            /* sanity check */
-            ASSERT(bSet == FALSE);
+            if (MixerControlDetails->cbDetails != sizeof(MIXERCONTROLDETAILS_LISTTEXTW))
+                return MM_STATUS_INVALID_PARAMETER;
 
             /* gets the corresponding mixer data */
             MixerData = MMixerGetMixerDataByDeviceHandle(MixerContext, MixerControl->hDevice);

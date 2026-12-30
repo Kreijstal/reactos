@@ -439,10 +439,8 @@ MMixerGetLineControls(
             return MM_STATUS_INVALID_PARAMETER;
         }
 
-        /* sanity checks */
-        ASSERT(MixerLineControls->cControls == 1);
-        ASSERT(MixerLineControls->cbmxctrl == sizeof(MIXERCONTROLW));
-        ASSERT(MixerLineControls->pamxctrl != NULL);
+        if (MixerLineControls->cControls != 1 || MixerLineControls->pamxctrl == NULL)
+            return MM_STATUS_INVALID_PARAMETER;
 
         Entry = MixerLineSrc->ControlsList.Flink;
         while(Entry != &MixerLineSrc->ControlsList)
@@ -476,9 +474,8 @@ MMixerGetLineControls(
             return MM_STATUS_INVALID_PARAMETER;
         }
 
-        ASSERT(MixerLineControls->cControls == 1);
-        ASSERT(MixerLineControls->cbmxctrl == sizeof(MIXERCONTROLW));
-        ASSERT(MixerLineControls->pamxctrl != NULL);
+        if (MixerLineControls->cControls != 1 || MixerLineControls->pamxctrl == NULL)
+            return MM_STATUS_INVALID_PARAMETER;
 
        DPRINT("MMixerGetLineControls ControlID %lx ControlType %lx Name %S\n", MixerControl->Control.dwControlID, MixerControl->Control.dwControlType, MixerControl->Control.szName);
 

@@ -77,7 +77,8 @@ InsertPinHandle(
     IN  ULONG FilterId,
     IN  ULONG PinId,
     IN  SOUND_DEVICE_TYPE DeviceType,
-    IN  HANDLE PinHandle)
+    IN  HANDLE PinHandle,
+    IN  PRKEVENT NotifyEvent OPTIONAL)
 {
     PWDMAUD_HANDLE Handles;
     ULONG Index;
@@ -91,6 +92,7 @@ InsertPinHandle(
             ClientInfo->hPins[Index].FilterId = FilterId;
             ClientInfo->hPins[Index].PinId = PinId;
             ClientInfo->hPins[Index].Type = DeviceType;
+            ClientInfo->hPins[Index].NotifyEvent = NotifyEvent;
 
             return STATUS_SUCCESS;
         }
@@ -112,6 +114,7 @@ InsertPinHandle(
     ClientInfo->hPins[ClientInfo->NumPins].Type = DeviceType;
     ClientInfo->hPins[ClientInfo->NumPins].FilterId = FilterId;
     ClientInfo->hPins[ClientInfo->NumPins].PinId = PinId;
+    ClientInfo->hPins[ClientInfo->NumPins].NotifyEvent = NotifyEvent;
     ClientInfo->NumPins++;
 
     return STATUS_SUCCESS;

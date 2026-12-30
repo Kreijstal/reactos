@@ -154,7 +154,7 @@ WdmAudIoctlClose(
 {
     PWDMAUD_DEVICE_EXTENSION DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
     NTSTATUS Status;
-    ULONG Index;
+    ULONG Index, Last;
 
     KeWaitForSingleObject(&DeviceExtension->PinLock, Executive, KernelMode, FALSE, NULL);
 
@@ -171,7 +171,21 @@ WdmAudIoctlClose(
     else if (ClientInfo->hPins[Index].Type == MIXER_DEVICE_TYPE)
     {
         DPRINT1("Closing mixer %p\n", DeviceInfo->hDevice);
-        Status = WdmAudControlCloseMixer(DeviceObject, Irp, DeviceInfo, ClientInfo, Index);
+
+        /*
+         * All opens of a mixer have the same handle. Close the last one: a
+         * 32-bit program knows them by the number of the first (wow64.c).
+         */
+        for (Last = Index + 1; Last < ClientInfo->NumPins; Last++)
+        {
+            if (ClientInfo->hPins[Last].Type == MIXER_DEVICE_TYPE &&
+                ClientInfo->hPins[Last].Handle == DeviceInfo->hDevice)
+            {
+                Index = Last;
+            }
+        }
+        WdmAudCloseMixer(ClientInfo, Index);
+        Status = SetIrpIoStatus(Irp, STATUS_SUCCESS, sizeof(WDMAUD_DEVICE_INFO));
     }
     else
     {

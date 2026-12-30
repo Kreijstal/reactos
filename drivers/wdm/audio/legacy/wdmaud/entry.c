@@ -342,16 +342,25 @@ WdmAudCleanup(
     /* release lock */
     KeReleaseSpinLock(&DeviceExtension->Lock, OldIrql);
 
+    /* close the mixers first: another client may be about to notify this one */
+    KeWaitForSingleObject(&DeviceExtension->PinLock, Executive, KernelMode, FALSE, NULL);
+    for (Index = 0; Index < pClient->NumPins; Index++)
+    {
+        if (pClient->hPins[Index].Handle && pClient->hPins[Index].Type == MIXER_DEVICE_TYPE)
+            WdmAudCloseMixer(pClient, Index);
+    }
+    KeReleaseMutex(&DeviceExtension->PinLock, FALSE);
+    ASSERT(IsListEmpty(&pClient->MixerEventList));
+
     /* check if all audio pins have been closed */
     for (Index = 0; Index < pClient->NumPins; Index++)
     {
        DPRINT("Index %u Pin %p Type %x\n", Index, pClient->hPins[Index].Handle, pClient->hPins[Index].Type);
-       if (pClient->hPins[Index].Handle && pClient->hPins[Index].Type != MIXER_DEVICE_TYPE)
+       if (pClient->hPins[Index].Handle)
        {
            /* found an still open audio pin */
            ZwClose(pClient->hPins[Index].Handle);
        }
-       WdmAudCloseAllMixers(DeviceObject, pClient, Index);
     }
 
     /* free pin array */
