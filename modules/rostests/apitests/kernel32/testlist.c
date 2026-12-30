@@ -52,6 +52,7 @@ extern void func_GetLocaleInfo(void);
 extern void func_GetModuleFileName(void);
 extern void func_GetOverlappedResultEx(void);
 extern void func_HandleFlags(void);
+extern void func_HeapLowMemory(void);
 extern void func_GetSystemWow64Directory(void);
 extern void func_GetVolumeInformation(void);
 extern void func_HeapValidate(void);
@@ -170,6 +171,7 @@ const struct test winetest_testlist[] =
     { "GetModuleFileName",           func_GetModuleFileName },
     { "GetOverlappedResultEx",       func_GetOverlappedResultEx },
     { "HandleFlags",                 func_HandleFlags },
+    { "HeapLowMemory",               func_HeapLowMemory },
     { "GetSystemWow64Directory",     func_GetSystemWow64Directory },
     { "GetVolumeInformation",        func_GetVolumeInformation },
     { "HeapValidate",                func_HeapValidate },

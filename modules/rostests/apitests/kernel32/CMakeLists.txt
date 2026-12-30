@@ -50,6 +50,7 @@ list(APPEND SOURCE
     GetModuleFileName.c
     GetOverlappedResultEx.c
     HandleFlags.c
+    HeapLowMemory.c
     GetSystemWow64Directory.c
     GetVolumeInformation.c
     HighestAddress.c

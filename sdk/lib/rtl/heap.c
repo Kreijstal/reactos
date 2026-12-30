@@ -944,7 +944,7 @@ RtlpDeCommitFreeBlock(PHEAP Heap,
     if (!UcrDescriptor)
     {
         DPRINT1("HEAP: Failed to create UCR descriptor\n");
-        RtlpInsertFreeBlock(Heap, FreeEntry, PrecedingSize);
+        RtlpInsertFreeBlock(Heap, FreeEntry, Size);
         return;
     }
 
