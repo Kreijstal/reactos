@@ -275,6 +275,64 @@ test_IcmpSendEchoDontFragment(void)
     IcmpCloseHandle(hIcmp);
 }
 
+/* An address of the own network that nobody has: the answer comes from here
+ * when the address resolution gives up, before the request times out */
+static
+void
+test_IcmpSendEchoUnreachable(void)
+{
+    static const WORD Sizes[] = { 32, 4000 };
+    DWORD ReplySize = sizeof(ICMP_ECHO_REPLY) + 4000 + 8 + 2 * sizeof(PVOID);
+    PICMP_ECHO_REPLY Reply;
+    IPAddr Local, Gateway, Target;
+    DWORD nReplies, Start;
+    PVOID SendData;
+    HANDLE hIcmp;
+    int i;
+
+    if (!GetLocalAndGateway(&Local, &Gateway))
+    {
+        skip("No adapter with an IPv4 address and a gateway\n");
+        return;
+    }
+    Target = (Local & htonl(0xFFFFFF00)) | htonl(0xE7);
+    if (Target == Local || Target == Gateway)
+        Target ^= htonl(1);
+
+    hIcmp = IcmpCreateFile();
+    if (hIcmp == INVALID_HANDLE_VALUE)
+    {
+        skip("IcmpCreateFile failed unexpectedly: %lu\n", GetLastError());
+        return;
+    }
+    Reply = malloc(ReplySize);
+    SendData = calloc(1, 4000);
+
+    /* The second one is sent in fragments */
+    for (i = 0; i < ARRAYSIZE(Sizes); i++)
+    {
+        memset(Reply, 0xCC, ReplySize);
+        SetLastError(0xDEADBEEF);
+        Start = GetTickCount();
+        nReplies = IcmpSendEcho(hIcmp, Target, SendData, Sizes[i], NULL, Reply, ReplySize, 10000);
+        Start = GetTickCount() - Start;
+        if (nReplies == 1 && Reply->Status == IP_SUCCESS)
+        {
+            skip("0x%lx exists\n", Target);
+            break;
+        }
+        ok(nReplies == 1, "%u bytes: %lu replies\n", Sizes[i], nReplies);
+        ok(GetLastError() == IP_DEST_HOST_UNREACHABLE, "%u bytes: error %lu\n", Sizes[i], GetLastError());
+        ok(Reply->Status == IP_DEST_HOST_UNREACHABLE, "%u bytes: status %lu\n", Sizes[i], Reply->Status);
+        ok(Reply->Address == Local, "%u bytes: reply from 0x%lx\n", Sizes[i], Reply->Address);
+        ok(Start < 8000, "%u bytes: took %lu ms\n", Sizes[i], Start);
+    }
+
+    free(SendData);
+    free(Reply);
+    IcmpCloseHandle(hIcmp);
+}
+
 START_TEST(icmp)
 {
     test_IcmpCreateFile();
@@ -283,4 +341,5 @@ START_TEST(icmp)
     test_IcmpSendEcho();
     test_IcmpSendEcho2Ex();
     test_IcmpSendEchoDontFragment();
+    test_IcmpSendEchoUnreachable();
 }

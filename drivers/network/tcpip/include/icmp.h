@@ -76,6 +76,12 @@ VOID
 IcmpEchoReceive(
     _In_ PIP_PACKET IPPacket);
 
+VOID
+IcmpEchoUnreachable(
+    _In_ PIPv4_HEADER IpHeader,
+    _In_ PVOID Data,
+    _In_ UINT32 DataSize);
+
 VOID ICMPReply(
     PIP_INTERFACE Interface,
     PIP_PACKET IPPacket,

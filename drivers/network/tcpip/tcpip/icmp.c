@@ -45,9 +45,10 @@ typedef struct _ICMP_PACKET_CONTEXT
 
 /*
  * The requests that still take replies. A request leaves the list when its
- * reply buffer is full or when it times out, under this lock, and exactly
- * one of those two (or DispEchoRequest, when the buffer filled up before the
- * timer was set) queues EndRequestHandler, which alone frees the request.
+ * reply buffer is full, when it could not be sent (IcmpEchoUnreachable) or
+ * when it times out, under this lock, and exactly one of those (or
+ * DispEchoRequest, when the request ended before the timer was set) queues
+ * EndRequestHandler, which alone frees the request.
  */
 static LIST_ENTRY IcmpEchoRequestList = { &IcmpEchoRequestList, &IcmpEchoRequestList };
 static KSPIN_LOCK IcmpEchoRequestLock;
@@ -261,6 +262,78 @@ EndRequestHandler(
     ExFreePoolWithTag(Context, OUT_DATA_TAG);
 }
 
+/* The request that still takes replies, if any. Called with IcmpEchoRequestLock held */
+static
+PICMP_PACKET_CONTEXT
+FindEchoRequest(
+    _In_ UINT16 Identifier,
+    _In_ UINT16 Sequence)
+{
+    PICMP_PACKET_CONTEXT Context;
+    PLIST_ENTRY Entry;
+
+    for (Entry = IcmpEchoRequestList.Flink; Entry != &IcmpEchoRequestList; Entry = Entry->Flink)
+    {
+        Context = CONTAINING_RECORD(Entry, ICMP_PACKET_CONTEXT, ListEntry);
+        if (Context->Identifier == Identifier && Context->Sequence == Sequence)
+            return Context;
+    }
+    return NULL;
+}
+
+/*
+ * Called by IPSendComplete for a datagram, or a fragment of one, that was not
+ * sent because the next hop has no link address. If it is an echo request, it
+ * ends now: the answer is ours, as on Windows, and no other can come.
+ */
+VOID
+IcmpEchoUnreachable(
+    _In_ PIPv4_HEADER IpHeader,
+    _In_ PVOID Data,
+    _In_ UINT32 DataSize)
+{
+    PICMP_HEADER IcmpHeader = Data;
+    PICMP_PACKET_CONTEXT Context;
+    PICMP_ECHO_REPLY Reply;
+    BOOLEAN Finish = FALSE;
+    KIRQL OldIrql;
+
+    /* The first fragment has the ICMP header */
+    if (IpHeader->Protocol != IPPROTO_ICMP ||
+        (WN2H(IpHeader->FlagsFragOfs) & IPv4_FRAGOFS_MASK) != 0 ||
+        DataSize < sizeof(ICMP_HEADER) ||
+        IcmpHeader->Type != ICMP_TYPE_ECHO_REQUEST)
+    {
+        return;
+    }
+
+    KeAcquireSpinLock(&IcmpEchoRequestLock, &OldIrql);
+
+    Context = FindEchoRequest(IcmpHeader->Identifier, IcmpHeader->Seq);
+    if (Context)
+    {
+        ASSERT(Context->RemainingSize >= sizeof(ICMP_ECHO_REPLY));
+
+        /* The buffer is zeroed */
+        Reply = (PICMP_ECHO_REPLY)Context->CurrentReply;
+        Reply->Address = IpHeader->SrcAddr;
+        Reply->Status = IP_DEST_HOST_UNREACHABLE;
+        Reply->RoundTripTime = (UINT32)((KeQueryPerformanceCounter(NULL).QuadPart - Context->StartTicks) * 1000 /
+                                        Context->TimerResolution.QuadPart);
+        Context->nReplies++;
+
+        /* See IcmpEchoReceive */
+        RemoveEntryList(&Context->ListEntry);
+        Context->Accepting = FALSE;
+        Finish = Context->TimerSet && KeCancelTimer(&Context->TimeoutTimer);
+    }
+
+    KeReleaseSpinLock(&IcmpEchoRequestLock, OldIrql);
+
+    if (Finish)
+        IoQueueWorkItem(Context->FinishWorker, EndRequestHandler, DelayedWorkQueue, Context);
+}
+
 /*
  * Called by ICMPReceive for every ICMP datagram received: hand a reply to
  * the echo request it answers, if that one still takes replies
@@ -269,8 +342,7 @@ VOID
 IcmpEchoReceive(
     _In_ PIP_PACKET IPPacket)
 {
-    PICMP_PACKET_CONTEXT Context = NULL;
-    PLIST_ENTRY Entry;
+    PICMP_PACKET_CONTEXT Context;
     UINT16 Identifier, Sequence;
     BOOLEAN Finish = FALSE;
     KIRQL OldIrql;
@@ -286,14 +358,7 @@ IcmpEchoReceive(
 
     KeAcquireSpinLock(&IcmpEchoRequestLock, &OldIrql);
 
-    for (Entry = IcmpEchoRequestList.Flink; Entry != &IcmpEchoRequestList; Entry = Entry->Flink)
-    {
-        Context = CONTAINING_RECORD(Entry, ICMP_PACKET_CONTEXT, ListEntry);
-        if (Context->Identifier == Identifier && Context->Sequence == Sequence)
-            break;
-        Context = NULL;
-    }
-
+    Context = FindEchoRequest(Identifier, Sequence);
     if (Context)
     {
         TI_DbgPrint(DEBUG_ICMP, ("Reply for Context: %p\n", Context));

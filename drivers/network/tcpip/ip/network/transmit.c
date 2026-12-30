@@ -10,6 +10,8 @@
 
 #include "precomp.h"
 
+#include <icmp.h>
+
 BOOLEAN PrepareNextFragment(PIPFRAGMENT_CONTEXT IFC);
 NTSTATUS IPSendFragment(PNDIS_PACKET NdisPacket,
 			PNEIGHBOR_CACHE_ENTRY NCE,
@@ -44,6 +46,10 @@ VOID IPSendComplete
 	(MAX_TRACE,
 	 ("Called. Context (0x%X)  NdisPacket (0x%X)  NdisStatus (0x%X)\n",
 	  Context, NdisPacket, NdisStatus));
+
+	/* The neighbor did not answer: an echo request is told so */
+	if (NdisStatus == NDIS_STATUS_HOST_UNREACHABLE || NdisStatus == NDIS_STATUS_NETWORK_UNREACHABLE)
+	    IcmpEchoUnreachable(IFC->Header, IFC->Data, IFC->Position);
 
 	IFC->Status = NdisStatus;
 	KeSetEvent(&IFC->Event, 0, FALSE);
