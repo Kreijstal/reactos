@@ -82,7 +82,7 @@ NtfsAcquireForSectionSynchronization(PFS_FILTER_CALLBACK_DATA Data,
     {
         return STATUS_FSFILTER_OP_COMPLETED_SUCCESSFULLY;
     }
-    return Fcb->ShareAccess.Writers ? STATUS_FILE_LOCKED_WITH_WRITERS :
+    return NtfsShareAccess(Fcb)->Writers ? STATUS_FILE_LOCKED_WITH_WRITERS :
                                      STATUS_FILE_LOCKED_WITH_ONLY_READERS;
 }
 

@@ -71,6 +71,7 @@ extern void func_PagerIdle(void);
 extern void func_CrashHelperPipe(void);
 extern void func_Pipes(void);
 extern void func_PrivateNamespace(void);
+extern void func_Oplock(void);
 extern void func_PrivMoveFileIdentityW(void);
 extern void func_ProtectPagedOut(void);
 extern void func_ProtectThreads(void);
@@ -82,6 +83,7 @@ extern void func_SetComputerNameExW(void);
 extern void func_SetConsoleWindowInfo(void);
 extern void func_SetCurrentDirectory(void);
 extern void func_SetUnhandledExceptionFilter(void);
+extern void func_ShareAccess(void);
 extern void func_SRWLock(void);
 extern void func_SuspendThread(void);
 extern void func_SystemFirmware(void);
@@ -180,6 +182,7 @@ const struct test winetest_testlist[] =
     { "CrashHelperPipe",             func_CrashHelperPipe },
     { "Pipes",                       func_Pipes },
     { "PrivateNamespace",            func_PrivateNamespace },
+    { "Oplock",                      func_Oplock },
     { "PrivMoveFileIdentityW",       func_PrivMoveFileIdentityW },
     { "ProtectPagedOut",             func_ProtectPagedOut },
     { "ProtectThreads",              func_ProtectThreads },
@@ -191,6 +194,7 @@ const struct test winetest_testlist[] =
     { "SetConsoleWindowInfo",        func_SetConsoleWindowInfo },
     { "SetCurrentDirectory",         func_SetCurrentDirectory },
     { "SetUnhandledExceptionFilter", func_SetUnhandledExceptionFilter },
+    { "ShareAccess",                 func_ShareAccess },
     { "SRWLock",                     func_SRWLock },
     { "SuspendThread",               func_SuspendThread },
     { "SystemFirmware",              func_SystemFirmware },

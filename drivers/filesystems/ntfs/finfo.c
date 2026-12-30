@@ -2307,7 +2307,7 @@ NtfsClearRenameTarget(
         if (ExistingFcb->MFTIndex == ExistingMft && ExistingFcb->OpenHandleCount != 0)
         {
             Open = TRUE;
-            if (ExistingFcb->ShareAccess.SharedDelete != ExistingFcb->ShareAccess.OpenCount)
+            if (NtfsShareAccess(ExistingFcb)->SharedDelete != NtfsShareAccess(ExistingFcb)->OpenCount)
             {
                 Denied = TRUE;
                 break;

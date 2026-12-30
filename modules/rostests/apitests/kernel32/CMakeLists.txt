@@ -65,6 +65,7 @@ list(APPEND SOURCE
     MultiByteToWideChar.c
     NewThreadContext.c
     ObjectLabel.c
+    Oplock.c
     PagerIdle.c
     CrashHelperPipe.c
     Pipes.c
@@ -82,6 +83,7 @@ list(APPEND SOURCE
     SetCurrentDirectory.c
     SetSearchPathMode.c
     SetUnhandledExceptionFilter.c
+    ShareAccess.c
     SRWLock.c
     SuspendThread.c
     SystemFirmware.c

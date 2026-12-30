@@ -659,21 +659,13 @@ NtfsGrantShareAccess(
         return STATUS_SHARING_VIOLATION;
     }
 
-    if (Fcb->OpenHandleCount > 0)
-    {
-        Status = IoCheckShareAccess(DesiredAccess,
-                                    ShareAccess,
-                                    FileObject,
-                                    &Fcb->ShareAccess,
-                                    TRUE);
-    }
-    else
-    {
-        IoSetShareAccess(DesiredAccess,
-                         ShareAccess,
-                         FileObject,
-                         &Fcb->ShareAccess);
-    }
+    NtfsLockShareAccess(Fcb);
+    Status = IoCheckShareAccess(DesiredAccess,
+                                ShareAccess,
+                                FileObject,
+                                NtfsShareAccess(Fcb),
+                                TRUE);
+    NtfsUnlockShareAccess(Fcb);
 
     if (NT_SUCCESS(Status))
         NtfsCountOpen(DeviceExt, Fcb, FileObject, Stack);
@@ -1302,8 +1294,10 @@ NtfsOpenExistingFile(
          * DirResource keeps the share state fixed until FinishOpen commits it. */
         ACCESS_MASK OverwriteAccess = DesiredAccess |
             ((Disposition == FILE_SUPERSEDE) ? DELETE : FILE_WRITE_DATA);
+        NtfsLockShareAccess(Fcb);
         Status = IoCheckShareAccess(OverwriteAccess, Stack->Parameters.Create.ShareAccess,
-                                     FileObject, &Fcb->ShareAccess, FALSE);
+                                     FileObject, NtfsShareAccess(Fcb), FALSE);
+        NtfsUnlockShareAccess(Fcb);
         if (!NT_SUCCESS(Status))
         {
             NtfsCloseFile(DeviceExt, FileObject);

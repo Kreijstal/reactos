@@ -295,10 +295,12 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             }
         }
 
-        if (Fcb->ShareAccess.OpenCount > 0)
+        NtfsLockShareAccess(Fcb);
+        if (NtfsShareAccess(Fcb)->OpenCount > 0)
         {
-            IoRemoveShareAccess(FileObject, &Fcb->ShareAccess);
+            IoRemoveShareAccess(FileObject, NtfsShareAccess(Fcb));
         }
+        NtfsUnlockShareAccess(Fcb);
 
         if (!(DeviceExt->Flags & (VCB_DEVICE_REMOVED | VCB_VOLUME_READ_ONLY)))
             NtfsApplyPosixDelete(DeviceExt, Fcb, FileObject);

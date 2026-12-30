@@ -837,8 +837,8 @@ NtfsFirstExtentHighestVcn(PNTFS_ATTR_CONTEXT Context)
 /* Longest path a UNICODE_STRING can hold, in characters, with its terminator */
 #define NTFS_MAX_PATH_LENGTH    (MAXUSHORT / sizeof(WCHAR))
 
-/* Byte locks belong to a data stream, independently of which hard-link path
- * produced its FCB. FcbListLock guards this list and its reference counts. */
+/* Byte locks and the share access belong to a data stream, independently of which
+ * hard-link path produced its FCB. FcbListLock guards this list and its reference counts. */
 typedef struct _NTFS_FILE_LOCK
 {
     LIST_ENTRY ListEntry;
@@ -853,6 +853,7 @@ typedef struct _NTFS_FILE_LOCK
     PNTFS_VCB Vcb;
     ERESOURCE Resource;
     FILE_LOCK Lock;
+    SHARE_ACCESS ShareAccess; /* guarded by Resource; NtfsShareAccess() */
 } NTFS_FILE_LOCK, *PNTFS_FILE_LOCK;
 
 typedef struct _FCB
@@ -886,7 +887,7 @@ typedef struct _FCB
     LONG RefCount;
     ULONG Flags;
     ULONG OpenHandleCount;
-    SHARE_ACCESS ShareAccess;
+    SHARE_ACCESS ShareAccess;  /* of directories and the volume; see NtfsShareAccess() */
     PNTFS_FILE_LOCK FileLock;
     LIST_ENTRY FileLockListEntry;
 
@@ -919,6 +920,33 @@ typedef struct _FCB
 } NTFS_FCB, *PNTFS_FCB;
 
 C_ASSERT(FIELD_OFFSET(NTFS_FCB, RFCB) == 0);
+
+/* The share access of the file: all its links have the same one */
+FORCEINLINE
+PSHARE_ACCESS
+NtfsShareAccess(
+    _In_ PNTFS_FCB Fcb)
+{
+    return Fcb->FileLock != NULL ? &Fcb->FileLock->ShareAccess : &Fcb->ShareAccess;
+}
+
+FORCEINLINE
+VOID
+NtfsLockShareAccess(
+    _In_ PNTFS_FCB Fcb)
+{
+    if (Fcb->FileLock != NULL)
+        ExAcquireResourceExclusiveLite(&Fcb->FileLock->Resource, TRUE);
+}
+
+FORCEINLINE
+VOID
+NtfsUnlockShareAccess(
+    _In_ PNTFS_FCB Fcb)
+{
+    if (Fcb->FileLock != NULL)
+        ExReleaseResourceLite(&Fcb->FileLock->Resource);
+}
 
 typedef struct _FIND_ATTR_CONTXT
 {
