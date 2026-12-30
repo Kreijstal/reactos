@@ -29,6 +29,7 @@ extern PDRIVER_OBJECT drvobj;
 extern PDEVICE_OBJECT master_devobj;
 extern PDEVICE_OBJECT busobj;
 extern ERESOURCE pdo_list_lock;
+extern ERESOURCE boot_lock;
 extern LIST_ENTRY pdo_list;
 extern UNICODE_STRING registry_path;
 extern tIoUnregisterPlugPlayNotificationEx fIoUnregisterPlugPlayNotificationEx;
@@ -1074,6 +1075,7 @@ static void __stdcall drive_letter_callback(pdo_device_extension* pdode) {
     ObDereferenceObject(mountmgrfo);
 }
 
+// Called with boot_lock held shared
 void add_volume_device(superblock* sb, PUNICODE_STRING devpath, uint64_t length, ULONG disk_num, ULONG part_num) {
     NTSTATUS Status;
     LIST_ENTRY* le;
@@ -1085,6 +1087,7 @@ void add_volume_device(superblock* sb, PUNICODE_STRING devpath, uint64_t length,
     pdo_device_extension* pdode = NULL;
     PDEVICE_OBJECT pdo = NULL;
     bool process_drive_letters = false;
+    bool boot_pdo;
 
     if (devpath->Length == 0)
         return;
@@ -1296,11 +1299,18 @@ void add_volume_device(superblock* sb, PUNICODE_STRING devpath, uint64_t length,
 
     ExReleaseResourceLite(&pdo_list_lock);
 
-    if (process_drive_letters)
+    boot_pdo = RtlCompareMemory(&sb->uuid, &boot_uuid, sizeof(BTRFS_UUID)) == sizeof(BTRFS_UUID);
+
+    if (process_drive_letters) {
+        // The mount manager opens volumes with its lock held. That can load this driver,
+        // and DriverEntry waits for boot_lock.
+        ExReleaseResourceLite(&boot_lock);
         drive_letter_callback(pdode);
+        ExAcquireResourceSharedLite(&boot_lock, true);
+    }
 
     if (new_pdo) {
-        if (RtlCompareMemory(&sb->uuid, &boot_uuid, sizeof(BTRFS_UUID)) == sizeof(BTRFS_UUID))
+        if (boot_pdo)
             boot_add_device(pdo);
         else if (no_pnp)
             AddDevice(drvobj, pdo);
