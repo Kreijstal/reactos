@@ -24,7 +24,6 @@ typedef MEMORY_BASIC_INFORMATION32 *PMEMORY_BASIC_INFORMATION32;
 
 #ifndef _M_ARM64
 /* PEB Data */
-static ULONG_PTR FixmeProcessHeaps[100]; /* FIXME */
 static BYTE UnicodeData[8192]; /* ??? */
 
 static PNLSTABLEINFO32 UnicodeNlsTable = (PVOID)&UnicodeData;
@@ -1393,6 +1392,13 @@ wow64_NtCreateProcessEx(UINT *pArgs)
 
     NTSTATUS Status;
 
+    /* kernel32 leaves the creation attributes here (PspCaptureTebAttributes) */
+    if (ulFlags & PROCESS_CREATE_FLAGS_REACTOS_ATTRIBUTE_LIST)
+    {
+        NtCurrentTeb()->NtTib.ArbitraryUserPointer =
+            Wow64ConvertAttributeList(UlongToPtr(NtCurrentTeb32()->NtTib.ArbitraryUserPointer));
+    }
+
     Status = NtCreateProcessEx(&hProcessHandle,
                                DesiredAccess,
                                objattr_32to64(&attr, pObjectAttributes32),
@@ -2434,38 +2440,14 @@ Wow64InitProcess(PCONTEXT pContext)
     if (!ProcParams32) return STATUS_NO_MEMORY;
     WowPeb->ProcessParameters = PtrToUlong(ProcParams32);
     
-#ifdef _M_ARM64
-    /* The guest PEB has its own page, just like its native counterpart. */
-    C_ASSERT(sizeof(PEB32) < PAGE_SIZE);
-    WowPeb->MaximumNumberOfHeaps = (PAGE_SIZE - sizeof(PEB32)) / sizeof(ULONG);
-    WowPeb->ProcessHeaps = PtrToUlong(WowPeb + 1);
-    WowPeb->HeapSegmentReserve = (ULONG)min(Peb->HeapSegmentReserve, MAXULONG);
-    WowPeb->HeapSegmentCommit = (ULONG)min(Peb->HeapSegmentCommit, MAXULONG);
-    WowPeb->HeapDeCommitTotalFreeThreshold = (ULONG)min(Peb->HeapDeCommitTotalFreeThreshold, MAXULONG);
-    WowPeb->HeapDeCommitFreeBlockThreshold = (ULONG)min(Peb->HeapDeCommitFreeBlockThreshold, MAXULONG);
-    WowPeb->MinimumStackCommit = (ULONG)min(Peb->MinimumStackCommit, MAXULONG);
-    WowPeb->SessionId = Peb->SessionId;
-    WowPeb->BeingDebugged = Peb->BeingDebugged;
-    WowPeb->ImageProcessAffinityMask = (ULONG)Peb->ImageProcessAffinityMask;
-#else
-    /* FIXME: hack for process heaps */
-    WowPeb->MaximumNumberOfHeaps = sizeof(FixmeProcessHeaps) / sizeof(*FixmeProcessHeaps);
-    WowPeb->ProcessHeaps = PtrToUlong(FixmeProcessHeaps);
-#endif
-    
-    WowPeb->ImageBaseAddress = PtrToUlong(Peb->ImageBaseAddress);
-    
-    /* PEB OS Version Data */
+    /* The kernel filled the rest (MmCreatePeb). The version can be another one
+       by now. */
     WowPeb->OSMajorVersion = Peb->OSMajorVersion;
     WowPeb->OSMinorVersion = Peb->OSMinorVersion;
     WowPeb->OSBuildNumber  = Peb->OSBuildNumber;
     WowPeb->OSPlatformId   = Peb->OSPlatformId;
-    
     WowPeb->NtGlobalFlag = Peb->NtGlobalFlag;
-    
-    WowPeb->CriticalSectionTimeout = Peb->CriticalSectionTimeout;
-    WowPeb->NumberOfProcessors = Peb->NumberOfProcessors;
-    
+
     /* Set up codepage translation data */
     /* MmCreatePeb maps the read-only tables in the 32-bit address range. */
     if ((ULONG_PTR)Peb->OemCodePageData > MAXULONG ||

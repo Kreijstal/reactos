@@ -617,6 +617,52 @@ MmSetMemoryPriorityProcess(IN PEPROCESS Process,
     return OldPriority;
 }
 
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+/*
+ * The 32-bit PEB of a WOW64 process follows the native one (MiCreatePebOrTeb
+ * made room) and tells the same. It is complete before the process runs, for
+ * those who look at a suspended child. The caller is attached and uses SEH.
+ */
+static
+VOID
+MiInitializePeb32(
+    _In_ PPEB Peb)
+{
+    PEB32 *Peb32 = (PEB32 *)((ULONG_PTR)Peb + ROUND_TO_PAGES(sizeof(PEB)));
+
+    C_ASSERT(sizeof(PEB32) < PAGE_SIZE);
+
+    Peb32->InheritedAddressSpace = Peb->InheritedAddressSpace;
+    Peb32->BeingDebugged = Peb->BeingDebugged;
+    Peb32->BitField = Peb->BitField;
+    Peb32->Mutant = HandleToUlong(Peb->Mutant);
+    Peb32->ImageBaseAddress = PtrToUlong(Peb->ImageBaseAddress);
+    Peb32->AnsiCodePageData = PtrToUlong(Peb->AnsiCodePageData);
+    Peb32->OemCodePageData = PtrToUlong(Peb->OemCodePageData);
+    Peb32->UnicodeCaseTableData = PtrToUlong(Peb->UnicodeCaseTableData);
+    Peb32->NumberOfProcessors = Peb->NumberOfProcessors;
+    Peb32->NtGlobalFlag = Peb->NtGlobalFlag;
+    Peb32->CriticalSectionTimeout = Peb->CriticalSectionTimeout;
+    Peb32->HeapSegmentReserve = (ULONG)min(Peb->HeapSegmentReserve, MAXULONG);
+    Peb32->HeapSegmentCommit = (ULONG)min(Peb->HeapSegmentCommit, MAXULONG);
+    Peb32->HeapDeCommitTotalFreeThreshold = (ULONG)min(Peb->HeapDeCommitTotalFreeThreshold, MAXULONG);
+    Peb32->HeapDeCommitFreeBlockThreshold = (ULONG)min(Peb->HeapDeCommitFreeBlockThreshold, MAXULONG);
+    Peb32->MaximumNumberOfHeaps = (PAGE_SIZE - sizeof(PEB32)) / sizeof(ULONG);
+    Peb32->ProcessHeaps = PtrToUlong(Peb32 + 1);
+    Peb32->OSMajorVersion = Peb->OSMajorVersion;
+    Peb32->OSMinorVersion = Peb->OSMinorVersion;
+    Peb32->OSBuildNumber = Peb->OSBuildNumber;
+    Peb32->OSCSDVersion = Peb->OSCSDVersion;
+    Peb32->OSPlatformId = Peb->OSPlatformId;
+    Peb32->ImageSubsystem = Peb->ImageSubsystem;
+    Peb32->ImageSubsystemMajorVersion = Peb->ImageSubsystemMajorVersion;
+    Peb32->ImageSubsystemMinorVersion = Peb->ImageSubsystemMinorVersion;
+    Peb32->ImageProcessAffinityMask = (ULONG)Peb->ImageProcessAffinityMask;
+    Peb32->SessionId = Peb->SessionId;
+    Peb32->MinimumStackCommit = (ULONG)min(Peb->MinimumStackCommit, MAXULONG);
+}
+#endif
+
 NTSTATUS
 NTAPI
 MmCreatePeb(IN PEPROCESS Process,
@@ -629,6 +675,8 @@ MmCreatePeb(IN PEPROCESS Process,
     PVOID TableBase = NULL;
     PIMAGE_NT_HEADERS NtHeaders;
     PIMAGE_LOAD_CONFIG_DIRECTORY ImageConfigData;
+    ULONG_PTR ConfigAffinityMask;
+    USHORT ConfigCSDVersion;
     NTSTATUS Status;
     USHORT Characteristics;
     SectionOffset.QuadPart = (ULONGLONG)0;
@@ -791,6 +839,25 @@ MmCreatePeb(IN PEPROCESS Process,
                              sizeof(ULONG));
             }
 
+            /* The layout depends on the image */
+            ConfigCSDVersion = 0;
+            ConfigAffinityMask = 0;
+#ifdef _WIN64
+            if (ImageConfigData && (NtHeaders->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC))
+            {
+                PIMAGE_LOAD_CONFIG_DIRECTORY32 ImageConfigData32 = (PIMAGE_LOAD_CONFIG_DIRECTORY32)ImageConfigData;
+
+                ConfigCSDVersion = ImageConfigData32->CSDVersion;
+                ConfigAffinityMask = ImageConfigData32->ProcessAffinityMask;
+            }
+            else
+#endif
+            if (ImageConfigData)
+            {
+                ConfigCSDVersion = ImageConfigData->CSDVersion;
+                ConfigAffinityMask = ImageConfigData->ProcessAffinityMask;
+            }
+
             //
             // Write subsystem data
             //
@@ -812,18 +879,18 @@ MmCreatePeb(IN PEPROCESS Process,
                 Peb->OSPlatformId = (NtHeaders->OptionalHeader.Win32VersionValue >> 30) ^ 2;
 
                 /* Process CSD version override */
-                if ((ImageConfigData) && (ImageConfigData->CSDVersion))
+                if (ConfigCSDVersion)
                 {
                     /* Take the value from the image configuration directory */
-                    Peb->OSCSDVersion = ImageConfigData->CSDVersion;
+                    Peb->OSCSDVersion = ConfigCSDVersion;
                 }
             }
 
             /* Process optional process affinity mask override */
-            if ((ImageConfigData) && (ImageConfigData->ProcessAffinityMask))
+            if (ConfigAffinityMask)
             {
                 /* Take the value from the image configuration directory */
-                Peb->ImageProcessAffinityMask = ImageConfigData->ProcessAffinityMask;
+                Peb->ImageProcessAffinityMask = ConfigAffinityMask;
             }
 
             //
@@ -838,6 +905,10 @@ MmCreatePeb(IN PEPROCESS Process,
                 ASSERT(Peb->ImageProcessAffinityMask & KeActiveProcessors);
                 MmRotatingUniprocessorNumber = (MmRotatingUniprocessorNumber + 1) % KeNumberProcessors;
             }
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+            if (Process->Wow64Process) MiInitializePeb32(Peb);
+#endif
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
@@ -957,6 +1028,19 @@ MmCreateTeb(IN PEPROCESS Process,
 
             Teb->NtTib.ExceptionList = (PVOID)Teb32;
             Teb32->GdiBatchCount = PtrToUlong(Teb);
+
+            Teb32->NtTib.ExceptionList = MAXULONG;
+            Teb32->NtTib.Self = PtrToUlong(Teb32);
+            Teb32->NtTib.Version = Teb->NtTib.Version;
+            Teb32->NtTib.StackBase = PtrToUlong(Teb->NtTib.StackBase);
+            Teb32->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
+            Teb32->ClientId.UniqueProcess = HandleToUlong(ClientId->UniqueProcess);
+            Teb32->ClientId.UniqueThread = HandleToUlong(ClientId->UniqueThread);
+            Teb32->RealClientId = Teb32->ClientId;
+            Teb32->ProcessEnvironmentBlock = PtrToUlong(Process->Peb) + ROUND_TO_PAGES(sizeof(PEB));
+            Teb32->CurrentLocale = Teb->CurrentLocale;
+            Teb32->StaticUnicodeString.MaximumLength = sizeof(Teb32->StaticUnicodeBuffer);
+            Teb32->StaticUnicodeString.Buffer = PtrToUlong(Teb32->StaticUnicodeBuffer);
 #if (NTDDI_VERSION >= NTDDI_WIN10)
             Teb->WowTebOffset = (LONG)((ULONG_PTR)Teb32 - (ULONG_PTR)Teb);
             Teb32->WowTebOffset = (ULONG)-Teb->WowTebOffset;

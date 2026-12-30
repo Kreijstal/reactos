@@ -4779,6 +4779,10 @@ NtQueryInformationThread(
                             {
                                 Wow64Context.Eax = (ULONG)Context.Rcx;
                                 Wow64Context.Ebx = (ULONG)Context.Rdx;
+
+                                /* The first thread gets the PEB: the 32-bit one */
+                                if (Context.Rdx == (ULONG_PTR)THREAD_TO_PROCESS(Thread)->Peb)
+                                    Wow64Context.Ebx += ROUND_TO_PAGES(sizeof(PEB));
                             }
 
                             Wow64Context.Ebp = 0;

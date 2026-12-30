@@ -16,6 +16,7 @@ extern void func_PseudoConsole(void);
 extern void func_CreateProcess(void);
 extern void func_CreateProcessDos(void);
 extern void func_CallbackException(void);
+extern void func_ChildProcess(void);
 extern void func_CreateProcessWow64(void);
 extern void func_CreateRemoteThreadEx(void);
 extern void func_DebugActiveProcessStop(void);
@@ -131,6 +132,7 @@ const struct test winetest_testlist[] =
     { "CreateProcess",               func_CreateProcess },
     { "CreateProcessDos",            func_CreateProcessDos },
     { "CallbackException",           func_CallbackException },
+    { "ChildProcess",                func_ChildProcess },
     { "CreateProcessWow64",          func_CreateProcessWow64 },
     { "CreateRemoteThreadEx",        func_CreateRemoteThreadEx },
     { "DebugActiveProcessStop",      func_DebugActiveProcessStop },

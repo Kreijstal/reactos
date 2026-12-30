@@ -434,6 +434,10 @@ NTSTATUS WINAPI wow64_NtQuerySystemInformation( UINT *args )
     case SystemKernelDebuggerInformation:  /* SYSTEM_KERNEL_DEBUGGER_INFORMATION */
     case SystemCurrentTimeZoneInformation:   /* RTL_TIME_ZONE_INFORMATION */
     case SystemRecommendedSharedDataAlignment:  /* ULONG */
+#ifdef __REACTOS__
+    case SystemNumaProcessorMap:  /* SYSTEM_NUMA_INFORMATION */
+    case SystemNumaAvailableMemory:  /* SYSTEM_NUMA_INFORMATION */
+#endif
     case SystemFirmwareTableInformation:  /* SYSTEM_FIRMWARE_TABLE_INFORMATION */
     case SystemProcessorIdleCycleTimeInformation:  /* ULONG64[] */
     case SystemDynamicTimeZoneInformation:  /* RTL_DYNAMIC_TIME_ZONE_INFORMATION */

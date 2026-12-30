@@ -239,6 +239,16 @@ static PS_ATTRIBUTE_LIST *ps_attributes_32to64( PS_ATTRIBUTE_LIST **attr, const 
 }
 
 
+#ifdef __REACTOS__
+/* The attribute list of wow64_NtCreateProcessEx */
+void *Wow64ConvertAttributeList( const void *attr32 )
+{
+    PS_ATTRIBUTE_LIST *attr;
+
+    return ps_attributes_32to64( &attr, attr32 );
+}
+#endif
+
 static void put_ps_attributes( PS_ATTRIBUTE_LIST32 *attr32, const PS_ATTRIBUTE_LIST *attr )
 {
     ULONG i;

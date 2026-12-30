@@ -11,6 +11,7 @@ list(APPEND SOURCE
     CreateProcess.c
     CreateProcessDos.c
     CallbackException.c
+    ChildProcess.c
     CreateProcessWow64.c
     CreateRemoteThreadEx.c
     AppContainerPath.c

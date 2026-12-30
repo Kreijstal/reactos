@@ -983,6 +983,14 @@ DbgkpMarkProcessPeb(IN PEPROCESS Process)
 
         /* Set the IsBeingDebugged member of the PEB */
         Process->Peb->BeingDebugged = (Process->DebugPort) ? TRUE: FALSE;
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        /* A 32-bit program looks at the PEB that follows the native one */
+        if (Process->Wow64Process)
+        {
+            ((PEB32 *)((ULONG_PTR)Process->Peb + ROUND_TO_PAGES(sizeof(PEB))))->BeingDebugged =
+                Process->Peb->BeingDebugged;
+        }
+#endif
 
         /* Release lock */
         ExReleaseFastMutex(&DbgkpProcessDebugPortMutex);

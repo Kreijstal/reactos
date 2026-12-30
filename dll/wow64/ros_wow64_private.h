@@ -52,6 +52,7 @@ static inline void *get_ptr( UINT **args ) { return ULongToPtr( *(*args)++ ); }
 
 extern ULONG_PTR highest_user_address;
 extern ULONG_PTR default_zero_bits;
+extern void *Wow64ConvertAttributeList( const void *attr32 );
 
 extern PVOID NtDll32LdrpRoutine;
 extern PVOID NtDll32PopEntrySListFault;
