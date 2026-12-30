@@ -256,14 +256,14 @@ ObReferenceFileObjectForWrite(IN HANDLE Handle,
             }
             else
             {
-                GrantedAccess = HandleEntry->GrantedAccess & ~ObpAccessProtectCloseBit;
+                GrantedAccess = ObpGetHandleAccess(HandleEntry);
             }
 
             /* FIXME: Get handle information for audit */
 
             HandleInformation->GrantedAccess = GrantedAccess;
 
-            HandleInformation->HandleAttributes = HandleEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
+            HandleInformation->HandleAttributes = ObpGetHandleAttributes(HandleEntry);
 
             /* Do granted and desired access match? */
             if (GrantedAccess & DesiredAccess)
@@ -649,7 +649,7 @@ ObReferenceObjectByHandle(IN HANDLE Handle,
         if (!(ObjectType) || (ObjectType == ObjectHeader->Type))
         {
             /* Get the granted access and validate it */
-            GrantedAccess = HandleEntry->GrantedAccess;
+            GrantedAccess = ObpGetHandleAccess(HandleEntry);
 
             /* Validate access */
             /* ~GrantedAccess = RefusedAccess.*/
@@ -662,7 +662,7 @@ ObReferenceObjectByHandle(IN HANDLE Handle,
                 InterlockedIncrementSizeT(&ObjectHeader->PointerCount);
 
                 /* Mask out the internal attributes */
-                Attributes = HandleEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
+                Attributes = ObpGetHandleAttributes(HandleEntry);
 
                 /* Check if the caller wants handle information */
                 if (HandleInformation)

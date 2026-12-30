@@ -51,6 +51,7 @@ extern void func_GetFinalPathNameByHandle(void);
 extern void func_GetLocaleInfo(void);
 extern void func_GetModuleFileName(void);
 extern void func_GetOverlappedResultEx(void);
+extern void func_HandleFlags(void);
 extern void func_GetSystemWow64Directory(void);
 extern void func_GetVolumeInformation(void);
 extern void func_HeapValidate(void);
@@ -168,6 +169,7 @@ const struct test winetest_testlist[] =
     { "GetLocaleInfo",               func_GetLocaleInfo },
     { "GetModuleFileName",           func_GetModuleFileName },
     { "GetOverlappedResultEx",       func_GetOverlappedResultEx },
+    { "HandleFlags",                 func_HandleFlags },
     { "GetSystemWow64Directory",     func_GetSystemWow64Directory },
     { "GetVolumeInformation",        func_GetVolumeInformation },
     { "HeapValidate",                func_HeapValidate },

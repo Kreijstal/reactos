@@ -1871,7 +1871,7 @@ NtQueryObject(IN HANDLE ObjectHandle,
                 HandleFlags = (POBJECT_HANDLE_FLAG_INFORMATION)ObjectInformation;
 
                 /* Set the flags */
-                HandleFlags->Inherit = HandleInfo.HandleAttributes & OBJ_INHERIT;
+                HandleFlags->Inherit = (HandleInfo.HandleAttributes & OBJ_INHERIT) != 0;
                 HandleFlags->ProtectFromClose = (HandleInfo.HandleAttributes &
                                                  OBJ_PROTECT_CLOSE) != 0;
 

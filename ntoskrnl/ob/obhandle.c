@@ -213,9 +213,9 @@ ObpProcessHandleSnapshotCallback(
     Entry->HandleValue = Handle;
     Entry->HandleCount = ObjectHeader->HandleCount;
     Entry->PointerCount = ObjectHeader->PointerCount;
-    Entry->GrantedAccess = HandleTableEntry->GrantedAccess;
+    Entry->GrantedAccess = ObpGetHandleAccess(HandleTableEntry);
     Entry->ObjectTypeIndex = ObjectHeader->Type ? ObjectHeader->Type->Index : 0;
-    Entry->HandleAttributes = HandleTableEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
+    Entry->HandleAttributes = ObpGetHandleAttributes(HandleTableEntry);
     Entry->Reserved = 0;
 
     return FALSE;
@@ -380,10 +380,10 @@ ObpReferenceProcessObjectByHandle(IN HANDLE Handle,
         ObjectHeader = ObpGetHandleObject(HandleEntry);
 
         /* Get the granted access and validate it */
-        GrantedAccess = HandleEntry->GrantedAccess;
+        GrantedAccess = ObpGetHandleAccess(HandleEntry);
 
         /* Mask out the internal attributes */
-        Attributes = HandleEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
+        Attributes = ObpGetHandleAttributes(HandleEntry);
 
         /* Fill out the information */
         HandleInformation->HandleAttributes = Attributes;
@@ -449,8 +449,8 @@ ObpEnumFindHandleProcedure(IN PHANDLE_TABLE_ENTRY HandleEntry,
     if (FindData->HandleInformation)
     {
         /* Get the granted access and attributes */
-        GrantedAccess = HandleEntry->GrantedAccess;
-        HandleAttributes = HandleEntry->ObAttributes & OBJ_HANDLE_ATTRIBUTES;
+        GrantedAccess = ObpGetHandleAccess(HandleEntry);
+        HandleAttributes = ObpGetHandleAttributes(HandleEntry);
 
         /* Attempt to match them */
         if ((FindData->HandleInformation->HandleAttributes != HandleAttributes) ||

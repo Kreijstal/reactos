@@ -17,6 +17,32 @@
 
 #define OBP_NAME_LOOKASIDE_MAX_SIZE 248
 
+//
+// The attributes and the access of a handle. The protection from close is kept
+// in the access mask, its attribute bit is the lock bit of the entry.
+//
+FORCEINLINE
+ULONG
+ObpGetHandleAttributes(
+    _In_ PHANDLE_TABLE_ENTRY HandleTableEntry)
+{
+    ULONG Attributes;
+
+    Attributes = HandleTableEntry->ObAttributes & (OBJ_INHERIT | OBJ_AUDIT_OBJECT_CLOSE);
+    if (HandleTableEntry->GrantedAccess & ObpAccessProtectCloseBit)
+        Attributes |= OBJ_PROTECT_CLOSE;
+
+    return Attributes;
+}
+
+FORCEINLINE
+ACCESS_MASK
+ObpGetHandleAccess(
+    _In_ PHANDLE_TABLE_ENTRY HandleTableEntry)
+{
+    return HandleTableEntry->GrantedAccess & ~ObpAccessProtectCloseBit;
+}
+
 FORCEINLINE
 ULONG
 ObpValidateAttributes(IN ULONG Attributes,

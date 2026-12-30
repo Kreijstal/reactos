@@ -49,6 +49,7 @@ list(APPEND SOURCE
     GetLocaleInfo.c
     GetModuleFileName.c
     GetOverlappedResultEx.c
+    HandleFlags.c
     GetSystemWow64Directory.c
     GetVolumeInformation.c
     HighestAddress.c
