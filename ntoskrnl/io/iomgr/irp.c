@@ -255,9 +255,12 @@ IopWriteAsyncUserIosb(PIRP Irp)
             /*
              * If this is a 32-bit process, and UserIosb falls within the
              * 32-bit address space, assume UserIosb->Pointer is a 32-bit IOSB
-             * that has to be filled.
+             * that has to be filled. A status block of the kernel itself (a
+             * create or a synchronous request has one on the stack) never has
+             * a 32-bit one behind it, and its Pointer isn't initialized.
              */
             if (Irp->RequestorMode == UserMode &&
+                (PVOID)Irp->UserIosb <= MmHighestUserAddress &&
                 /*
                  * This is an APC - we're running in the correct thread context,
                  * and Irp->Tail is trashed. Don't bother with getting the thread
