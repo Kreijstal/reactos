@@ -29,6 +29,14 @@ static VOID ChildMain(int argc, char **argv)
 {
     DWORD Result = 0, Flags;
 
+    /* Tell that we run, and wait for the end */
+    if (argc > 4)
+    {
+        SetEvent(UlongToHandle(strtoul(argv[2], NULL, 16)));
+        WaitForSingleObject(UlongToHandle(strtoul(argv[3], NULL, 16)), 20000);
+        ExitProcess(0);
+    }
+
     if (GetHandleInformation(UlongToHandle(strtoul(argv[2], NULL, 16)), &Flags))
         Result |= 1;
     if (argc > 3 && GetHandleInformation(UlongToHandle(strtoul(argv[3], NULL, 16)), &Flags))
@@ -38,17 +46,22 @@ static VOID ChildMain(int argc, char **argv)
     ExitProcess(Result);
 }
 
-static BOOL StartChild(DWORD CreationFlags, HANDLE First, HANDLE Second, STARTUPINFOW *StartupInfo, PROCESS_INFORMATION *Info)
+static BOOL StartChildEx(DWORD CreationFlags, PCWSTR More, HANDLE First, HANDLE Second, STARTUPINFOW *StartupInfo, PROCESS_INFORMATION *Info)
 {
     WCHAR Path[MAX_PATH], CommandLine[MAX_PATH + 100];
     BOOL Success;
 
     GetModuleFileNameW(NULL, Path, _countof(Path));
-    StringCchPrintfW(CommandLine, _countof(CommandLine), L"\"%s\" ChildProcess %lx %lx",
-                     Path, HandleToUlong(First), HandleToUlong(Second));
+    StringCchPrintfW(CommandLine, _countof(CommandLine), L"\"%s\" ChildProcess %lx %lx%s",
+                     Path, HandleToUlong(First), HandleToUlong(Second), More);
     Success = CreateProcessW(Path, CommandLine, NULL, NULL, TRUE, CreationFlags, NULL, NULL, StartupInfo, Info);
     ok(Success, "CreateProcessW failed, error %lu\n", GetLastError());
     return Success;
+}
+
+static BOOL StartChild(DWORD CreationFlags, HANDLE First, HANDLE Second, STARTUPINFOW *StartupInfo, PROCESS_INFORMATION *Info)
+{
+    return StartChildEx(CreationFlags, L"", First, Second, StartupInfo, Info);
 }
 
 static VOID TestSuspended(VOID)
@@ -179,6 +192,56 @@ static VOID TestDebugged(VOID)
     CloseHandle(Info.hProcess);
 }
 
+/* A debugger that comes later is told about the DLLs which are there */
+static VOID TestAttach(VOID)
+{
+    SECURITY_ATTRIBUTES Inherit = { sizeof(Inherit), NULL, TRUE };
+    STARTUPINFOW StartupInfo = { sizeof(StartupInfo) };
+    PROCESS_INFORMATION Info;
+    HANDLE Running = CreateEventW(&Inherit, FALSE, FALSE, NULL);
+    HANDLE End = CreateEventW(&Inherit, FALSE, FALSE, NULL);
+    PVOID FirstDll = NULL, Kernel32 = GetModuleHandleW(L"kernel32.dll");
+    DWORD Dlls = 0, Breakpoints = 0;
+    BOOL Kernel32Seen = FALSE, Ended = FALSE;
+    DEBUG_EVENT Event;
+
+    if (!StartChildEx(0, L" wait", Running, End, &StartupInfo, &Info))
+        return;
+    ok(WaitForSingleObject(Running, 20000) == WAIT_OBJECT_0, "The child does not run\n");
+    ok(DebugActiveProcess(Info.dwProcessId), "DebugActiveProcess failed, error %lu\n", GetLastError());
+
+    while (!Ended && WaitForDebugEvent(&Event, 15000))
+    {
+        if (Event.dwDebugEventCode == LOAD_DLL_DEBUG_EVENT)
+        {
+            if (Dlls++ == 0)
+                FirstDll = Event.u.LoadDll.lpBaseOfDll;
+            if (Event.u.LoadDll.lpBaseOfDll == Kernel32)
+                Kernel32Seen = TRUE;
+            CloseHandle(Event.u.LoadDll.hFile);
+        }
+        else if (Event.dwDebugEventCode == EXCEPTION_DEBUG_EVENT)
+        {
+            Breakpoints++;
+            SetEvent(End);
+        }
+        else if (Event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT)
+        {
+            Ended = TRUE;
+        }
+        ContinueDebugEvent(Event.dwProcessId, Event.dwThreadId, DBG_CONTINUE);
+    }
+    ok(Ended, "The child did not end\n");
+    ok(Breakpoints == 1, "%lu breakpoints\n", Breakpoints);
+    ok(FirstDll == GetModuleHandleW(L"ntdll.dll"), "%lu DLLs, the first one at %p\n", Dlls, FirstDll);
+    ok(Kernel32Seen, "kernel32.dll was not reported\n");
+
+    CloseHandle(Info.hThread);
+    CloseHandle(Info.hProcess);
+    CloseHandle(Running);
+    CloseHandle(End);
+}
+
 START_TEST(ChildProcess)
 {
     char **argv;
@@ -191,6 +254,7 @@ START_TEST(ChildProcess)
     TestSuspended();
     TestHandleList();
     TestDebugged();
+    TestAttach();
 
     ok(GetNumaProcessorNode(0, &Node), "GetNumaProcessorNode failed, error %lu\n", GetLastError());
     ok(Node == 0, "Node %u\n", Node);

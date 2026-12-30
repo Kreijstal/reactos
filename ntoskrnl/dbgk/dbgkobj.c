@@ -452,6 +452,135 @@ DbgkpWakeTarget(IN PDEBUG_EVENT DebugEvent)
     }
 }
 
+/* The caller is attached to the process and uses SEH */
+static
+VOID
+DbgkpPostFakeModuleMessage(
+    _In_ PEPROCESS Process,
+    _In_ PETHREAD Thread,
+    _In_ PDEBUG_OBJECT DebugObject,
+    _In_ PVOID BaseOfDll)
+{
+    DBGKM_MSG ApiMessage;
+    PDBGKM_LOAD_DLL LoadDll = &ApiMessage.LoadDll;
+    PIMAGE_NT_HEADERS NtHeader;
+    UNICODE_STRING ModuleName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    NTSTATUS Status;
+
+    /* Setup the API Message */
+    RtlZeroMemory(&ApiMessage, sizeof(DBGKM_MSG));
+    ApiMessage.ApiNumber = DbgKmLoadDllApi;
+
+    /* Set base and clear the name */
+    LoadDll->BaseOfDll = BaseOfDll;
+    LoadDll->NamePointer = NULL;
+
+    /* Get the NT Headers */
+    NtHeader = RtlImageNtHeader(LoadDll->BaseOfDll);
+    if (NtHeader)
+    {
+        /* Save debug data */
+        LoadDll->DebugInfoFileOffset = NtHeader->FileHeader.
+                                       PointerToSymbolTable;
+        LoadDll->DebugInfoSize = NtHeader->FileHeader.NumberOfSymbols;
+    }
+
+    /* Get the name of the DLL */
+    Status = MmGetFileNameForAddress(NtHeader, &ModuleName);
+    if (NT_SUCCESS(Status))
+    {
+        /* Setup the object attributes */
+        InitializeObjectAttributes(&ObjectAttributes,
+                                   &ModuleName,
+                                   OBJ_FORCE_ACCESS_CHECK |
+                                   OBJ_KERNEL_HANDLE |
+                                   OBJ_CASE_INSENSITIVE,
+                                   NULL,
+                                   NULL);
+
+        /* Open the file to get a handle to it */
+        Status = ZwOpenFile(&LoadDll->FileHandle,
+                            GENERIC_READ | SYNCHRONIZE,
+                            &ObjectAttributes,
+                            &IoStatusBlock,
+                            FILE_SHARE_READ |
+                            FILE_SHARE_WRITE |
+                            FILE_SHARE_DELETE,
+                            FILE_SYNCHRONOUS_IO_NONALERT);
+        if (!NT_SUCCESS(Status)) LoadDll->FileHandle = NULL;
+
+        /* Free the name now */
+        RtlFreeUnicodeString(&ModuleName);
+    }
+
+    /* Send the fake module load message */
+    Status = DbgkpQueueMessage(Process,
+                               Thread,
+                               &ApiMessage,
+                               DEBUG_EVENT_NOWAIT,
+                               DebugObject);
+    if (!NT_SUCCESS(Status))
+    {
+        /* Message send failed, close the file handle if we had one */
+        if (LoadDll->FileHandle) ObCloseHandle(LoadDll->FileHandle,
+                                               KernelMode);
+    }
+}
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+/* The 32-bit loader of a WOW64 process keeps a list of its own */
+static
+VOID
+DbgkpPostFakeModuleMessages32(
+    _In_ PEPROCESS Process,
+    _In_ PETHREAD Thread,
+    _In_ PDEBUG_OBJECT DebugObject)
+{
+    /* The start of PEB_LDR_DATA and LDR_DATA_TABLE_ENTRY of 32-bit code */
+    struct
+    {
+        ULONG Length;
+        ULONG Initialized;
+        ULONG SsHandle;
+        LIST_ENTRY32 InLoadOrderModuleList;
+    } *LdrData;
+    struct
+    {
+        LIST_ENTRY32 InLoadOrderLinks;
+        LIST_ENTRY32 InMemoryOrderLinks;
+        LIST_ENTRY32 InInitializationOrderLinks;
+        ULONG DllBase;
+    } *LdrEntry;
+    PEB32 *Peb32 = (PEB32 *)((ULONG_PTR)Process->Peb + ROUND_TO_PAGES(sizeof(PEB)));
+    ULONG ListHead, NextEntry, i;
+
+    ProbeForRead(Peb32, sizeof(*Peb32), 1);
+    LdrData = UlongToPtr(Peb32->Ldr);
+    if (!LdrData) return;
+
+    ProbeForRead(LdrData, sizeof(*LdrData), 1);
+    ListHead = PtrToUlong(&LdrData->InLoadOrderModuleList);
+    NextEntry = LdrData->InLoadOrderModuleList.Flink;
+
+    /* The first one is the program */
+    for (i = 0; (NextEntry != ListHead) && (i < 500); i++)
+    {
+        LdrEntry = UlongToPtr(NextEntry);
+        ProbeForRead(LdrEntry, sizeof(*LdrEntry), 1);
+        if (i != 0)
+        {
+            DbgkpPostFakeModuleMessage(Process,
+                                       Thread,
+                                       DebugObject,
+                                       UlongToPtr(LdrEntry->DllBase));
+        }
+        NextEntry = LdrEntry->InLoadOrderLinks.Flink;
+    }
+}
+#endif
+
 NTSTATUS
 NTAPI
 DbgkpPostFakeModuleMessages(IN PEPROCESS Process,
@@ -462,15 +591,7 @@ DbgkpPostFakeModuleMessages(IN PEPROCESS Process,
     PPEB_LDR_DATA LdrData;
     PLDR_DATA_TABLE_ENTRY LdrEntry;
     PLIST_ENTRY ListHead, NextEntry;
-    DBGKM_MSG ApiMessage;
-    PDBGKM_LOAD_DLL LoadDll = &ApiMessage.LoadDll;
     ULONG i;
-    PIMAGE_NT_HEADERS NtHeader;
-    UNICODE_STRING ModuleName;
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    IO_STATUS_BLOCK IoStatusBlock;
-    NTSTATUS Status;
-    UNICODE_STRING FullDllName;
     PAGED_CODE();
     DBGKTRACE(DBGK_PROCESS_DEBUG, "Process: %p Thread: %p DebugObject: %p\n",
               Process, Thread, DebugObject);
@@ -509,75 +630,21 @@ DbgkpPostFakeModuleMessages(IN PEPROCESS Process,
                                          InLoadOrderLinks);
             ProbeForRead(LdrEntry, sizeof(*LdrEntry), 1);
 
-            /* Setup the API Message */
-            RtlZeroMemory(&ApiMessage, sizeof(DBGKM_MSG));
-            ApiMessage.ApiNumber = DbgKmLoadDllApi;
-
-            /* Set base and clear the name */
-            LoadDll->BaseOfDll = LdrEntry->DllBase;
-            LoadDll->NamePointer = NULL;
-
-            /* Get the NT Headers */
-            NtHeader = RtlImageNtHeader(LoadDll->BaseOfDll);
-            if (NtHeader)
-            {
-                /* Save debug data */
-                LoadDll->DebugInfoFileOffset = NtHeader->FileHeader.
-                                               PointerToSymbolTable;
-                LoadDll->DebugInfoSize = NtHeader->FileHeader.NumberOfSymbols;
-            }
-
-            /* Trace */
-            FullDllName = LdrEntry->FullDllName;
-            ProbeForRead(FullDllName.Buffer, FullDllName.MaximumLength, 1);
-            DBGKTRACE(DBGK_PROCESS_DEBUG, "Name: %wZ. Base: %p\n",
-                      &FullDllName, LdrEntry->DllBase);
-
-            /* Get the name of the DLL */
-            Status = MmGetFileNameForAddress(NtHeader, &ModuleName);
-            if (NT_SUCCESS(Status))
-            {
-                /* Setup the object attributes */
-                InitializeObjectAttributes(&ObjectAttributes,
-                                           &ModuleName,
-                                           OBJ_FORCE_ACCESS_CHECK |
-                                           OBJ_KERNEL_HANDLE |
-                                           OBJ_CASE_INSENSITIVE,
-                                           NULL,
-                                           NULL);
-
-                /* Open the file to get a handle to it */
-                Status = ZwOpenFile(&LoadDll->FileHandle,
-                                    GENERIC_READ | SYNCHRONIZE,
-                                    &ObjectAttributes,
-                                    &IoStatusBlock,
-                                    FILE_SHARE_READ |
-                                    FILE_SHARE_WRITE |
-                                    FILE_SHARE_DELETE,
-                                    FILE_SYNCHRONOUS_IO_NONALERT);
-                if (!NT_SUCCESS(Status)) LoadDll->FileHandle = NULL;
-
-                /* Free the name now */
-                RtlFreeUnicodeString(&ModuleName);
-            }
-
-            /* Send the fake module load message */
-            Status = DbgkpQueueMessage(Process,
+            /* Report it */
+            DbgkpPostFakeModuleMessage(Process,
                                        Thread,
-                                       &ApiMessage,
-                                       DEBUG_EVENT_NOWAIT,
-                                       DebugObject);
-            if (!NT_SUCCESS(Status))
-            {
-                /* Message send failed, close the file handle if we had one */
-                if (LoadDll->FileHandle) ObCloseHandle(LoadDll->FileHandle,
-                                                       KernelMode);
-            }
+                                       DebugObject,
+                                       LdrEntry->DllBase);
 
             /* Go to the next module */
             NextEntry = NextEntry->Flink;
             i++;
         }
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+        if (Process->Wow64Process)
+            DbgkpPostFakeModuleMessages32(Process, Thread, DebugObject);
+#endif
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
