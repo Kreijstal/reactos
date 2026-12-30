@@ -226,43 +226,79 @@ TestMessageWindow(VOID)
     DestroyWindow(hWnd);
 }
 
-/* A thread that waits in the kernel for the mouse has to end with its process */
+/* A thread that waits for input in the kernel has to end with its process */
 static
 VOID
-TestDragDetect(VOID)
+WaitForInput(char Mode)
 {
+    POINT pt = { 5, 5 };
+    HWND hWnd;
+
+    hWnd = CreateWindowW(L"STATIC", L"", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 200, 100, NULL, NULL, NULL, NULL);
+    switch (Mode)
+    {
+        case 'p':
+            /* A message that DragDetect does not remove */
+            PostMessageW(hWnd, WM_APP, 0, 0);
+            /* Fall through */
+        case 'd':
+            DragDetect(hWnd, pt);
+            break;
+        case 'm':
+            SendMessageW(hWnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+            break;
+        case 's':
+            SendMessageW(hWnd, WM_SYSCOMMAND, SC_SIZE, 0);
+            break;
+        case 'r':
+            SendMessageW(hWnd, WM_NCRBUTTONDOWN, HTCAPTION, 0);
+            break;
+    }
+}
+
+static
+VOID
+TestWaitForInput(VOID)
+{
+    static const char Modes[] = "dpmsr";
     STARTUPINFOA StartupInfo = { sizeof(StartupInfo) };
-    PROCESS_INFORMATION Info;
+    PROCESS_INFORMATION Info[_countof(Modes) - 1];
+    FILETIME Creation, Exit, Kernel, User;
     CHAR Path[MAX_PATH], CommandLine[MAX_PATH + 40];
+    UINT i;
 
     GetModuleFileNameA(NULL, Path, _countof(Path));
-    sprintf(CommandLine, "\"%s\" BadArguments drag", Path);
-    if (!CreateProcessA(Path, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &Info))
+    for (i = 0; i < _countof(Info); i++)
     {
-        skip("CreateProcess failed: %lu\n", GetLastError());
-        return;
-    }
+        sprintf(CommandLine, "\"%s\" BadArguments %c", Path, Modes[i]);
+        if (!CreateProcessA(Path, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &StartupInfo, &Info[i]))
+        {
+            skip("CreateProcess failed: %lu\n", GetLastError());
+            continue;
+        }
 
-    ok(WaitForSingleObject(Info.hProcess, 2000) == WAIT_TIMEOUT, "The process did not wait\n");
-    ok(TerminateProcess(Info.hProcess, 1), "TerminateProcess failed: %lu\n", GetLastError());
-    ok(WaitForSingleObject(Info.hProcess, 5000) == WAIT_OBJECT_0, "The process does not end\n");
-    CloseHandle(Info.hThread);
-    CloseHandle(Info.hProcess);
+        ok(WaitForSingleObject(Info[i].hProcess, 2000) == WAIT_TIMEOUT, "%c: the process did not wait\n", Modes[i]);
+        ok(GetProcessTimes(Info[i].hProcess, &Creation, &Exit, &Kernel, &User), "GetProcessTimes failed\n");
+        ok(Kernel.dwLowDateTime < 1000 * 10000, "%c: %lu ms of processor time\n", Modes[i], Kernel.dwLowDateTime / 10000);
+        ok(TerminateProcess(Info[i].hProcess, 1), "TerminateProcess failed: %lu\n", GetLastError());
+        ok(WaitForSingleObject(Info[i].hProcess, 3000) == WAIT_OBJECT_0, "%c: the process does not end\n", Modes[i]);
+        CloseHandle(Info[i].hThread);
+        CloseHandle(Info[i].hProcess);
+    }
 }
 
 START_TEST(BadArguments)
 {
     char **argv;
     HWND hWnd;
-    POINT pt = { 5, 5 };
 
-    hWnd = CreateWindowW(L"EDIT", L"", WS_POPUP, 0, 0, 20, 20, NULL, NULL, NULL, NULL);
     if (winetest_get_mainargs(&argv) >= 3)
     {
-        DragDetect(hWnd, pt);
+        WaitForInput(argv[2][0]);
         return;
     }
 
+    hWnd = CreateWindowW(L"EDIT", L"", WS_POPUP, 0, 0, 20, 20, NULL, NULL, NULL, NULL);
     TestGetClassInfo();
     TestGetCPD(hWnd);
     TestGetDCEx(hWnd);
@@ -271,5 +307,5 @@ START_TEST(BadArguments)
     TestPaintMenuBar();
     TestMessageWindow();
     DestroyWindow(hWnd);
-    TestDragDetect();
+    TestWaitForInput();
 }

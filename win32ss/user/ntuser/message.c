@@ -2302,8 +2302,9 @@ NtUserDragDetect(
                 co_HOOK_CallHooks( WH_CBT, HCBT_QS, 0, 0 );
             }
         }
-        /* The wait fails when the thread has to end */
-        if (!co_IntWaitMessage(NULL, 0, 0) && PsIsThreadTerminating(PsGetCurrentThread()))
+        /* Any other message stays in the queue, but must not end the wait at once */
+        co_MsqWaitForNewMessages(PsGetCurrentThreadWin32Thread(), QS_ALLINPUT);
+        if (PsIsThreadTerminating(PsGetCurrentThread()))
         {
             co_UserSetCapture(NULL);
             goto Exit;
