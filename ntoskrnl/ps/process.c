@@ -1151,6 +1151,89 @@ PspCaptureHandleList(IN PVOID Value,
     return STATUS_SUCCESS;
 }
 
+static
+VOID
+PspFreeCreateAttributes(IN PPSP_CREATE_ATTRIBUTES Attributes)
+{
+    if (Attributes->HandleList)
+        ExFreePoolWithTag(Attributes->HandleList, TAG_PS_ATTRIBUTE_LIST);
+    Attributes->HandleList = NULL;
+    Attributes->HandleCount = 0;
+}
+
+/* References the jobs of PS_ATTRIBUTE_JOB_LIST */
+static
+NTSTATUS
+PspCaptureJobList(IN PVOID Value,
+                  IN SIZE_T Size,
+                  IN KPROCESSOR_MODE PreviousMode,
+                  OUT PEJOB **Jobs,
+                  OUT PULONG JobCount)
+{
+    PSP_CREATE_ATTRIBUTES Captured = { NULL };
+    PEJOB *List;
+    NTSTATUS Status;
+    ULONG i;
+
+    Status = PspCaptureHandleList(Value, Size, PreviousMode, &Captured);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    /* The caller frees and dereferences what is there, also after a failure */
+    List = ExAllocatePoolZero(PagedPool, Size, TAG_PS_ATTRIBUTE_LIST);
+    if (!List)
+    {
+        PspFreeCreateAttributes(&Captured);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    *Jobs = List;
+    for (i = 0; i < Captured.HandleCount; i++)
+    {
+        Status = ObReferenceObjectByHandle(Captured.HandleList[i],
+                                           JOB_OBJECT_ASSIGN_PROCESS,
+                                           PsJobType,
+                                           PreviousMode,
+                                           (PVOID*)&List[i],
+                                           NULL);
+        if (!NT_SUCCESS(Status)) break;
+        (*JobCount)++;
+    }
+    PspFreeCreateAttributes(&Captured);
+    return Status;
+}
+
+/* Gives a new process, which has no thread yet, its token and its jobs */
+static
+NTSTATUS
+PspAssignTokenAndJobs(IN HANDLE ProcessHandle,
+                      IN BOOLEAN HaveToken,
+                      IN HANDLE TokenHandle,
+                      IN PEJOB *Jobs,
+                      IN ULONG JobCount)
+{
+    PEPROCESS Process;
+    NTSTATUS Status;
+    ULONG i;
+
+    Status = ObReferenceObjectByHandle(ProcessHandle, 0, PsProcessType, KernelMode, (PVOID*)&Process, NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (HaveToken) Status = PspSetPrimaryToken(Process, TokenHandle, NULL);
+
+    for (i = 0; NT_SUCCESS(Status) && i < JobCount; i++)
+    {
+        /* It may have inherited the job from its parent */
+        if (Process->Job == Jobs[i]) continue;
+
+        if (PsGetProcessSessionId(Process) != Jobs[i]->SessionId)
+            Status = STATUS_ACCESS_DENIED;
+        else
+            Status = PspAssignProcessToJob(Process, Jobs[i]);
+    }
+
+    ObDereferenceObject(Process);
+    return Status;
+}
+
 /* Captures the value of a PS_ATTRIBUTE_MITIGATION_OPTIONS */
 static
 NTSTATUS
@@ -1181,16 +1264,6 @@ PspCaptureMitigationOptions(IN PVOID Value,
     Attributes->MitigationOptions[0] = Options[0];
     Attributes->MitigationOptions[1] = Options[1];
     return STATUS_SUCCESS;
-}
-
-static
-VOID
-PspFreeCreateAttributes(IN PPSP_CREATE_ATTRIBUTES Attributes)
-{
-    if (Attributes->HandleList)
-        ExFreePoolWithTag(Attributes->HandleList, TAG_PS_ATTRIBUTE_LIST);
-    Attributes->HandleList = NULL;
-    Attributes->HandleCount = 0;
 }
 
 /*
@@ -2022,13 +2095,17 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     BOOLEAN HaveHandleList = FALSE;
     PVOID HandleListValue = NULL;
     SIZE_T HandleListSize = 0;
+    BOOLEAN HaveToken = FALSE;
+    BOOLEAN HaveJobList = FALSE;
+    PVOID JobListValue = NULL;
+    SIZE_T JobListSize = 0;
+    PEJOB *Jobs = NULL;
+    ULONG JobCount = 0;
     PRTL_USER_PROCESS_PARAMETERS CapturedParameters = NULL;
     SIZE_T EnvironmentSize = 0;
     PAGED_CODE();
     PSTRACE(PS_PROCESS_DEBUG,
             "ProcessFlags: %lx ThreadFlags: %lx\n", ProcessFlags, ThreadFlags);
-
-    (void)TokenHandle;
 
     RtlInitUnicodeString(&ImageName, NULL);
     RtlInitUnicodeString(&CapturedImageName, NULL);
@@ -2139,6 +2216,8 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
 
                 case PsAttributeToken:
                     /* Input: token handle */
+                    if (HaveToken) _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
+                    HaveToken = TRUE;
                     TokenHandle = (HANDLE)AttributeList->Attributes[i].Value;
                     break;
 
@@ -2171,6 +2250,14 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
                     HaveHandleList = TRUE;
                     HandleListValue = AttributeList->Attributes[i].ValuePtr;
                     HandleListSize = AttributeList->Attributes[i].Size;
+                    break;
+
+                case PsAttributeJobList:
+                    /* Input: the jobs the process runs in from the start */
+                    if (HaveJobList) _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
+                    HaveJobList = TRUE;
+                    JobListValue = AttributeList->Attributes[i].ValuePtr;
+                    JobListSize = AttributeList->Attributes[i].Size;
                     break;
 
                 default:
@@ -2364,6 +2451,11 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
                                              PreviousMode, &CreateAttributes);
         if (!NT_SUCCESS(Status)) goto Cleanup;
     }
+    if (HaveJobList)
+    {
+        Status = PspCaptureJobList(JobListValue, JobListSize, PreviousMode, &Jobs, &JobCount);
+        if (!NT_SUCCESS(Status)) goto Cleanup;
+    }
 
     Status = PspCreateProcess(&hProcess,
                               ProcessDesiredAccess,
@@ -2382,6 +2474,14 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
     }
 
     DPRINT("NtCreateUserProcess: Process created, handle=%p\n", hProcess);
+
+    /* Before anything can run in the process */
+    Status = PspAssignTokenAndJobs(hProcess, HaveToken, TokenHandle, Jobs, JobCount);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("NtCreateUserProcess: No token or job for the process, Status=0x%lx\n", Status);
+        goto Cleanup;
+    }
 
     /*
      * Step 5a: Query image information from the section AFTER process creation.
@@ -2833,6 +2933,8 @@ NtCreateUserProcess(OUT PHANDLE ProcessHandle,
 
 Cleanup:
     PspFreeCreateAttributes(&CreateAttributes);
+    while (JobCount) ObDereferenceObject(Jobs[--JobCount]);
+    if (Jobs) ExFreePoolWithTag(Jobs, TAG_PS_ATTRIBUTE_LIST);
     if (CapturedParameters) ExFreePoolWithTag(CapturedParameters, 'pPsP');
 
     /* Release captured image name */
@@ -2840,6 +2942,9 @@ Cleanup:
     {
         ReleaseCapturedUnicodeString(&CapturedImageName, PreviousMode);
     }
+
+    /* A process that the caller doesn't get must not run */
+    if (hProcess) ZwTerminateProcess(hProcess, Status);
 
     /* Close kernel handles on failure */
     if (hThread) ZwClose(hThread);

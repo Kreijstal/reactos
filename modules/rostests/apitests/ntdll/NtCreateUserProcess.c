@@ -16,11 +16,13 @@ typedef NTSTATUS (NTAPI *FN_NtCreateUserProcess)(PHANDLE, PHANDLE, ACCESS_MASK, 
 
 static FN_NtCreateUserProcess pNtCreateUserProcess;
 static UNICODE_STRING ImagePath;
+/* One more attribute for the next child */
+static PS_ATTRIBUTE Extra;
 
 typedef struct _ATTRIBUTE_BUFFER
 {
     PS_ATTRIBUTE_LIST List;
-    PS_ATTRIBUTE More[3];
+    PS_ATTRIBUTE More[4];
 } ATTRIBUTE_BUFFER;
 
 static
@@ -64,6 +66,8 @@ CreateSelf(
         Attribute->ValuePtr = ImageInfo;
         Attribute++;
     }
+    if (Extra.Attribute)
+        *Attribute++ = Extra;
     Buffer.List.TotalLength = (ULONG_PTR)Attribute - (ULONG_PTR)&Buffer;
 
     RtlZeroMemory(&CreateInfo, sizeof(CreateInfo));
@@ -96,6 +100,105 @@ KillAndClose(
     NtTerminateProcess(Process, 0);
     NtClose(Thread);
     NtClose(Process);
+}
+
+/* The child is in its jobs from the start, or it is not created */
+static
+VOID
+TestJobList(
+    _In_ PRTL_USER_PROCESS_PARAMETERS Params)
+{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION Info;
+    HANDLE Process, Thread, Jobs[2];
+    NTSTATUS Status;
+    BOOL InJob = FALSE;
+
+    Jobs[0] = CreateJobObjectW(NULL, NULL);
+    ok(Jobs[0] != NULL, "CreateJobObjectW failed: %lu\n", GetLastError());
+
+    Extra.Attribute = PS_ATTRIBUTE_JOB_LIST;
+    Extra.Size = sizeof(HANDLE);
+    Extra.ValuePtr = Jobs;
+    Status = CreateSelf(Params, &Process, &Thread, NULL, NULL, NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    ok(IsProcessInJob(Process, Jobs[0], &InJob), "IsProcessInJob failed: %lu\n", GetLastError());
+    ok(InJob, "The child is not in the job\n");
+    KillAndClose(Process, Thread);
+
+    /* The second one is no job */
+    Jobs[1] = GetCurrentProcess();
+    Extra.Size = 2 * sizeof(HANDLE);
+    Status = CreateSelf(Params, &Process, &Thread, NULL, NULL, NULL);
+    ok_ntstatus(Status, STATUS_OBJECT_TYPE_MISMATCH);
+    KillAndClose(Process, Thread);
+    Jobs[1] = NULL;
+    Status = CreateSelf(Params, &Process, &Thread, NULL, NULL, NULL);
+    ok_ntstatus(Status, STATUS_INVALID_HANDLE);
+    KillAndClose(Process, Thread);
+    Extra.Size = sizeof(HANDLE) - 1;
+    Status = CreateSelf(Params, &Process, &Thread, NULL, NULL, NULL);
+    ok_ntstatus(Status, STATUS_INVALID_PARAMETER);
+    KillAndClose(Process, Thread);
+    RtlZeroMemory(&Extra, sizeof(Extra));
+
+    ok(QueryInformationJobObject(Jobs[0], JobObjectBasicAccountingInformation, &Info, sizeof(Info), NULL),
+       "QueryInformationJobObject failed: %lu\n", GetLastError());
+    ok_long(Info.TotalProcesses, 1);
+    CloseHandle(Jobs[0]);
+}
+
+static
+ULONG
+CountPrivileges(
+    _In_ HANDLE Token)
+{
+    union { TOKEN_PRIVILEGES Privileges; UCHAR Bytes[1024]; } Buffer = { { 0 } };
+    DWORD Length;
+
+    ok(GetTokenInformation(Token, TokenPrivileges, &Buffer, sizeof(Buffer), &Length),
+       "GetTokenInformation failed: %lu\n", GetLastError());
+    return Buffer.Privileges.PrivilegeCount;
+}
+
+/* The child runs with the token it was given, not with that of its parent */
+static
+VOID
+TestToken(
+    _In_ PRTL_USER_PROCESS_PARAMETERS Params)
+{
+    HANDLE Process, Thread, Token, Restricted = NULL, ChildToken;
+    NTSTATUS Status;
+
+    ok(OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &Token), "Error %lu\n", GetLastError());
+    ok(CreateRestrictedToken(Token, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, 0, NULL, &Restricted),
+       "CreateRestrictedToken failed: %lu\n", GetLastError());
+    ok(CountPrivileges(Token) > CountPrivileges(Restricted), "The token is not restricted\n");
+
+    Extra.Attribute = PS_ATTRIBUTE_TOKEN;
+    Extra.Size = sizeof(HANDLE);
+    Extra.ValuePtr = Restricted;
+    Status = CreateSelf(Params, &Process, &Thread, NULL, NULL, NULL);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (OpenProcessToken(Process, TOKEN_QUERY, &ChildToken))
+    {
+        ok_long(CountPrivileges(ChildToken), CountPrivileges(Restricted));
+        CloseHandle(ChildToken);
+    }
+    else
+    {
+        ok(FALSE, "OpenProcessToken failed: %lu\n", GetLastError());
+    }
+    KillAndClose(Process, Thread);
+
+    /* No token */
+    Extra.ValuePtr = GetCurrentProcess();
+    Status = CreateSelf(Params, &Process, &Thread, NULL, NULL, NULL);
+    ok_ntstatus(Status, STATUS_OBJECT_TYPE_MISMATCH);
+    KillAndClose(Process, Thread);
+    RtlZeroMemory(&Extra, sizeof(Extra));
+
+    CloseHandle(Restricted);
+    CloseHandle(Token);
 }
 
 /* What the child finds: offsets in the parameters, and a copy of the environment */
@@ -237,6 +340,9 @@ START_TEST(NtCreateUserProcess)
     if (NT_SUCCESS(Status))
         ok_int(ImageInfo.SubSystemType, IMAGE_SUBSYSTEM_WINDOWS_CUI);
     KillAndClose(Process, Thread);
+
+    TestJobList(Params);
+    TestToken(Params);
 
     /* The parameters of the caller are only read */
     Copy = VirtualAlloc(NULL, Params->Length, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
