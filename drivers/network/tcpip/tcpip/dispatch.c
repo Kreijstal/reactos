@@ -1843,15 +1843,20 @@ NTSTATUS DispTdiSetIPAddress( PIRP Irp, PIO_STACK_LOCATION IrpSp ) {
 	TI_DbgPrint(MID_TRACE,("Looking at adapter %d\n", IF->Index));
 
         if( IF->Index == IpAddrChange->NteIndex ) {
-            if (ExAcquireRundownProtection(&IF->Rundown))
-                Interface = IF;
-            break;
-        }
-        if( IF->Unicast.Address.IPv4Address == IpAddrChange->Address ) {
+            Interface = IF;
+        } else if( IpAddrChange->Address != 0 &&
+                   IF->Unicast.Address.IPv4Address == IpAddrChange->Address ) {
+            /* It belongs to another adapter, before or after ours in the list */
             Status = STATUS_DUPLICATE_OBJECTID;
-            break;
         }
     } EndFor(IF);
+
+    if (Interface == NULL) {
+        Status = STATUS_DEVICE_DOES_NOT_EXIST;
+    } else if (Status == STATUS_DUPLICATE_OBJECTID ||
+               !ExAcquireRundownProtection(&Interface->Rundown)) {
+        Interface = NULL;
+    }
 
     TcpipReleaseSpinLock(&InterfaceListLock, OldIrql);
 

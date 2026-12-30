@@ -5,6 +5,7 @@ list(APPEND SOURCE
     AddressIndex.c
     ArpTool.c
     ConnectionName.c
+    DuplicateAddress.c
     GetAdaptersAddresses.c
     GetExtendedTcpTable.c
     GetExtendedUdpTable.c

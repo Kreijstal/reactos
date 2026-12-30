@@ -6,6 +6,7 @@ extern void func_AdapterDescription(void);
 extern void func_AddressIndex(void);
 extern void func_ArpTool(void);
 extern void func_ConnectionName(void);
+extern void func_DuplicateAddress(void);
 extern void func_GetAdaptersAddresses(void);
 extern void func_GetExtendedTcpTable(void);
 extern void func_GetExtendedUdpTable(void);
@@ -36,6 +37,7 @@ const struct test winetest_testlist[] =
     { "AddressIndex",               func_AddressIndex },
     { "ArpTool",                    func_ArpTool },
     { "ConnectionName",             func_ConnectionName },
+    { "DuplicateAddress",         func_DuplicateAddress },
     { "GetAdaptersAddresses",       func_GetAdaptersAddresses },
     { "GetExtendedTcpTable",        func_GetExtendedTcpTable },
     { "GetExtendedUdpTable",        func_GetExtendedUdpTable },
