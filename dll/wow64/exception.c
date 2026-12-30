@@ -110,35 +110,42 @@ wow64_NtRaiseException(UINT* pArgs)
 
 LONG
 Wow64UnhandledExceptionHandler(IN PEXCEPTION_POINTERS ExceptionInfo)
-{    
+{
+    /* The frame of the 32-bit KiUserExceptionDispatcher */
+    struct
+    {
+        ULONG ExceptionRecord;
+        ULONG ContextRecord;
+        EXCEPTION_RECORD32 Record32;
+        I386_CONTEXT Context32;
+    } *Frame;
     ULONG i;
-    EXCEPTION_RECORD32 Record32;
-    I386_CONTEXT Context32;
     PCONTEXT pContext;
     PEXCEPTION_RECORD pRecord;
     
-    ULONG DispatcherArgs[2];
-    
     pRecord = ExceptionInfo->ExceptionRecord;
     pContext = ExceptionInfo->ContextRecord;
-    
-    Record32.ExceptionCode = pRecord->ExceptionCode;
-    Record32.ExceptionFlags = pRecord->ExceptionFlags;
-    Record32.ExceptionRecord = PtrToUlong(pRecord->ExceptionRecord);
-    Record32.ExceptionAddress = PtrToUlong(pRecord->ExceptionAddress);
-    Record32.NumberParameters = pRecord->NumberParameters;
+
+    /* The 32-bit handlers run on the 32-bit stack, below the code that failed */
+    Frame = UlongToPtr(((ULONG)pContext->Rsp - sizeof(*Frame)) & ~15);
+
+    Frame->Record32.ExceptionCode = pRecord->ExceptionCode;
+    Frame->Record32.ExceptionFlags = pRecord->ExceptionFlags;
+    Frame->Record32.ExceptionRecord = PtrToUlong(pRecord->ExceptionRecord);
+    Frame->Record32.ExceptionAddress = PtrToUlong(pRecord->ExceptionAddress);
+    Frame->Record32.NumberParameters = pRecord->NumberParameters;
         
-    for (i = 0; i < Record32.NumberParameters; i++)
+    for (i = 0; i < Frame->Record32.NumberParameters; i++)
     {
-        Record32.ExceptionInformation[i] = pRecord->ExceptionInformation[i];
+        Frame->Record32.ExceptionInformation[i] = pRecord->ExceptionInformation[i];
     }
     
-    Wow64CopyContext64To32(&Context32, pContext);
-    
-    DispatcherArgs[0] = PtrToUlong(&Record32);
-    DispatcherArgs[1] = PtrToUlong(&Context32);
-    
-    Jump32(PtrToUlong(NtDll32KiUserExceptionDispatcher), 2, DispatcherArgs);
-    
+    Wow64CopyContext64To32(&Frame->Context32, pContext);
+
+    Frame->ExceptionRecord = PtrToUlong(&Frame->Record32);
+    Frame->ContextRecord = PtrToUlong(&Frame->Context32);
+
+    Wow64JumpTo32(PtrToUlong(NtDll32KiUserExceptionDispatcher), PtrToUlong(Frame));
+
     return EXCEPTION_EXECUTE_HANDLER;
 }

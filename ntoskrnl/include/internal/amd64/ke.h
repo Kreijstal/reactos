@@ -476,6 +476,12 @@ HalAllocateAdapterChannel(
   IN ULONG  NumberOfMapRegisters,
   IN PDRIVER_CONTROL  ExecutionRoutine);
 
+ULONG64
+NTAPI
+KiGetUserFrameStack(
+    _In_ USHORT SegCs,
+    _In_ ULONG64 Rsp);
+
 FORCEINLINE
 PULONG_PTR
 KiGetUserModeStackAddress(void)

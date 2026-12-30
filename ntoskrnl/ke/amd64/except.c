@@ -93,6 +93,44 @@ KeInitExceptions(VOID)
     __lidt(&KiIdtDescriptor.Limit);
 }
 
+/*
+ * Where a frame for the 64-bit code of the current thread goes that is entered
+ * from user mode at Rsp. The 64-bit code of a WoW64 thread has its own stack:
+ * while 32-bit code runs, wow64.dll keeps the stack pointer of that in the CPU
+ * area (TEB TlsSlots[1], WOW64_CPU_AREA in dll/wow64/ros_wow64_private.h).
+ * There is none yet when the thread starts.
+ *
+ * Reads user memory, the caller has to protect that with SEH.
+ */
+ULONG64
+NTAPI
+KiGetUserFrameStack(
+    _In_ USHORT SegCs,
+    _In_ ULONG64 Rsp)
+{
+#ifdef BUILD_WOW64_ENABLED
+    PETHREAD Thread = PsGetCurrentThread();
+    PTEB Teb = Thread->Tcb.Teb;
+    PUCHAR CpuArea;
+    ULONG64 ReturnFrame;
+
+    if ((SegCs == (KGDT64_R3_CMCODE | RPL_MASK)) &&
+        (PsGetCurrentProcess()->Wow64Process != NULL) &&
+        (Teb != NULL))
+    {
+        CpuArea = Teb->TlsSlots[1];
+        if (CpuArea != NULL)
+        {
+            ProbeForRead(CpuArea, 0x2D8, sizeof(ULONG64));
+            ReturnFrame = *(volatile ULONG64 *)(CpuArea + 0x2D0);
+            if (ReturnFrame != 0)
+                return ReturnFrame;
+        }
+    }
+#endif
+    return Rsp;
+}
+
 static
 BOOLEAN
 KiDispatchExceptionToUser(
@@ -101,7 +139,7 @@ KiDispatchExceptionToUser(
     IN PEXCEPTION_RECORD ExceptionRecord)
 {
     EXCEPTION_RECORD LocalExceptRecord;
-    ULONG64 UserRsp;
+    ULONG64 UserRsp, StackPointer;
     PKUSER_EXCEPTION_STACK UserStack;
     PXSAVE_AREA_HEADER UserXState = NULL;
     ULONG XStateLength, FrameSize;
@@ -116,16 +154,27 @@ KiDispatchExceptionToUser(
         ExceptionRecord = &LocalExceptRecord;
     }
 
+    StackPointer = Context->Rsp;
+    _SEH2_TRY
+    {
+        StackPointer = KiGetUserFrameStack(Context->SegCs, StackPointer);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* Stay on the stack the thread runs on */
+    }
+    _SEH2_END;
+
     /* Get new stack pointer and align it to 16 bytes */
     FrameSize = sizeof(KUSER_EXCEPTION_STACK);
-    UserRsp = (Context->Rsp - FrameSize) & ~15;
+    UserRsp = (StackPointer - FrameSize) & ~15;
 
     /* The extended state follows the frame, aligned to 64 bytes for XRSTOR */
     XStateLength = PspGetUserXStateLength();
     if (XStateLength != 0)
     {
         FrameSize = ALIGN_UP_BY(sizeof(KUSER_EXCEPTION_STACK), 64) + XStateLength;
-        UserRsp = (Context->Rsp - FrameSize) & ~63;
+        UserRsp = (StackPointer - FrameSize) & ~63;
         UserXState = (PXSAVE_AREA_HEADER)(UserRsp + FrameSize - XStateLength);
     }
 

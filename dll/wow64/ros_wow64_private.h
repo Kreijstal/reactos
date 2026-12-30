@@ -75,40 +75,6 @@ static USHORT native_machine = IMAGE_FILE_MACHINE_AMD64;
 #ifndef _M_ARM64
 unsigned long __readfsdword(unsigned long);
 
-/* These are raw machine-code thunks that get called as functions, so they must
- * live in an executable section.  MSVC honours __declspec(allocate(".text")),
- * but under GCC/Clang ReactOS expands __declspec(x) to __attribute__((x)) and
- * there is no "allocate" attribute, so the blobs silently fall back into the
- * non-executable .data section and faulting on instruction fetch when invoked.
- * Use the real section attribute on those toolchains. */
-#if defined(__GNUC__) || defined(__clang__)
-#define WOW64_EXEC_SECTION __attribute__((section(".text")))
-#else
-#pragma section(".text")
-#define WOW64_EXEC_SECTION __declspec(allocate(".text"))
-#endif
-
-WOW64_EXEC_SECTION
-static unsigned char FarReturn64Impl[] =
-{
-    0x48, /* REX.W */
-    0xCB  /* retf*/
-};
-
-WOW64_EXEC_SECTION
-static unsigned char FarReturn32Impl[] =
-{
-    0xCB  /* retf */
-};
-
-WOW64_EXEC_SECTION
-static unsigned char Enter32Impl[] =
-{
-    0x48, 0x89, 0xCC, /* mov rsp, rcx */
-    0x48,             /* REX.W */
-    0xCB              /* retf*/
-};
-
 #endif
 
 NTSTATUS 
@@ -135,74 +101,6 @@ VOID
 Wow64FreeTempData(VOID);
 
 #ifndef _M_ARM64
-/* TODO: Refactor, all of this could be done in a cleaner way */
-static
-ULONG_PTR
-CallOrJump32(ULONG Address, ULONG nArgc, PULONG Args, BOOL bJump)
-{    
-#define MAX_ARGS 32
-#pragma pack(push, 1)
-    struct Enter32
-    {
-        ULONG_PTR Rip32;
-        ULONG_PTR SegCs32;
-        ULONG     FarReturn32;
-        ULONG     Arguments[0];
-    };
-    
-    struct Leave32
-    {
-        ULONG Rip64;
-        ULONG SegCs64;
-    };        
-    
-    typedef ULONG_PTR(*Enter32ImplType)(struct Enter32* enter);
-    
-    Enter32ImplType pfnEnter32 = (Enter32ImplType)Enter32Impl;
-    struct Leave32* leave;
-    struct Enter32* enter;
-    
-    /* Skip the return address for jumps */
-    nArgc -= bJump;
-    
-    BYTE StackBuffer[sizeof(struct Enter32) + sizeof(struct Leave32) + MAX_ARGS * sizeof(ULONG)];
-    
-    leave = (struct Leave32*)(StackBuffer + sizeof(StackBuffer) - sizeof(*leave));
-    enter = (struct Enter32*)(StackBuffer + sizeof(StackBuffer) - sizeof(*leave) 
-                              - sizeof(*enter) - sizeof(ULONG) * nArgc);
-#pragma pack(pop)
-    
-    ASSERT(nArgc <= MAX_ARGS);
-    
-    if (!bJump)
-    {
-        enter->FarReturn32 = PtrToUlong(FarReturn32Impl);
-    }
-    
-    for (int i = 0; i < nArgc + bJump; i++)
-    {
-        (enter->Arguments - bJump)[i] = Args[i];
-    }
-    
-    enter->Rip32 = (ULONG_PTR) Address;
-    enter->SegCs32 = 0x23;
-    
-    leave->Rip64 = PtrToUlong(_ReturnAddress());
-    leave->SegCs64 = 0x33;
-    
-    pfnEnter32(enter);
-    
-    /* We should never get here. */
-    ASSERT(FALSE);
-    return 0;
-#undef MAX_ARGS
-}
-
-static inline int Jump32(ULONG Addr, ULONG nArgc, PULONG Args)
-{
-    return CallOrJump32(Addr, nArgc, Args, TRUE);
-}
-
 static inline PTEB32 NtCurrentTeb32()
 {
     return (PTEB32)(ULONG_PTR)__readfsdword(0x18);
@@ -304,9 +202,11 @@ typedef struct _WOW64_CPU_AREA
     USHORT Flags;
     USHORT Machine;
     I386_CONTEXT Context;
-    ULONG64 ReturnFrame; /* Where 32-bit code returns to, see srasm.S */
+    ULONG64 ReturnFrame; /* The 64-bit stack pointer while 32-bit code runs, see srasm.S */
+    ULONG FarJump[2];    /* Used by Wow64JumpTo32 */
 } WOW64_CPU_AREA, *PWOW64_CPU_AREA;
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, ReturnFrame) == 0x2D0);
+C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, FarJump) == 0x2D8);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context) == 4);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context.Edi) == 4 + 0x9C);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context.Esp) == 4 + 0xC4);
@@ -513,8 +413,9 @@ typedef IO_STATUS_BLOCK32 *PIO_STATUS_BLOCK32;
  * that the routine frees once it has run.
  */
 #ifndef _M_ARM64
-VOID NTAPI Wow64ApcRoutine(ULONG_PTR Arg1, ULONG_PTR Arg2, ULONG_PTR Arg3);
-VOID NTAPI Wow64IoApcRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBlock, ULONG Reserved);
+VOID NTAPI Wow64ApcRoutine(ULONG_PTR Arg1, ULONG_PTR Arg2, ULONG_PTR Arg3, PCONTEXT Context);
+VOID NTAPI Wow64IoApcRoutine(PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock, ULONG Reserved, PCONTEXT Context);
+VOID Wow64JumpTo32(ULONG Eip, ULONG Esp);
 #endif
 
 typedef struct _WOW64_IO_APC
@@ -548,7 +449,8 @@ static inline PIO_APC_ROUTINE
 io_apc_32to64(ULONG func)
 {
 #ifndef _M_ARM64
-    return func ? Wow64IoApcRoutine : NULL;
+    /* It gets the context to go on with as a fourth argument */
+    return func ? (PIO_APC_ROUTINE)(PVOID)Wow64IoApcRoutine : NULL;
 #else
     if (func)
         DPRINT1("Warning: WOW64 APCs are unimplemented\n");

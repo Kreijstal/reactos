@@ -3054,4 +3054,47 @@ MiRetakeWorkingSetLock(
     ASSERT(FALSE);
 }
 
+/*
+ * A WoW64 thread has a stack for its 32-bit code too, which its 32-bit TEB
+ * describes. Tells whether an address is in that one.
+ */
+FORCEINLINE
+BOOLEAN
+MiIsWow64StackAddress(IN PTEB Teb,
+                      IN ULONG_PTR Address)
+{
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    PTEB32 Teb32 = PS_GET_TEB32_FROM_TEB(Teb);
+
+    return (PsGetCurrentProcess()->Wow64Process != NULL) &&
+           (Teb32->DeallocationStack != 0) &&
+           (Address >= Teb32->DeallocationStack) &&
+           (Address < Teb32->NtTib.StackBase);
+#else
+    return FALSE;
+#endif
+}
+
+/* Set the stack limit of the stack an address is in */
+FORCEINLINE
+VOID
+MiSetUserStackLimit(IN PTEB Teb,
+                    IN ULONG_PTR Address,
+                    IN PVOID StackLimit)
+{
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if (MiIsWow64StackAddress(Teb, Address))
+    {
+        PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(StackLimit);
+        /* Until the thread gets its 64-bit stack, both TEBs describe this one */
+        if ((Address < (ULONG_PTR)Teb->DeallocationStack) ||
+            (Address >= (ULONG_PTR)Teb->NtTib.StackBase))
+        {
+            return;
+        }
+    }
+#endif
+    Teb->NtTib.StackLimit = StackLimit;
+}
+
 /* EOF */

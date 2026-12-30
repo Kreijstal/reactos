@@ -505,7 +505,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
     PTEB Teb;
     PEPROCESS CurrentProcess;
     PETHREAD Thread, OtherThread, PreviousThread = NULL;
-    PVOID DeallocationStack;
+    PVOID DeallocationStack, DeallocationStack32;
     SIZE_T Dummy;
     BOOLEAN Last = FALSE;
     PTERMINATION_PORT TerminationPort, NextPort;
@@ -853,6 +853,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
              * their stacks is in use, like the wait blocks of SRW locks.
              */
             DeallocationStack = NULL;
+            DeallocationStack32 = NULL;
             _SEH2_TRY
             {
 #if (NTDDI_VERSION < NTDDI_LONGHORN)
@@ -862,12 +863,13 @@ PspExitThread(IN NTSTATUS ExitStatus)
 #endif
                     DeallocationStack = Teb->DeallocationStack;
 #if defined(_M_AMD64) && defined(BUILD_WOW64_ENABLED)
-                /* 32-bit code runs on the same stack, and only the 32-bit
-                 * TEB follows a switch to another fiber */
-                if (DeallocationStack && CurrentProcess->Wow64Process &&
-                    PS_GET_TEB32_FROM_TEB(Teb)->DeallocationStack)
+                /* 32-bit code has its own stack. Both TEBs name the same one
+                 * if the thread did not get far enough for a second one. */
+                if (DeallocationStack && CurrentProcess->Wow64Process)
                 {
-                    DeallocationStack = UlongToPtr(PS_GET_TEB32_FROM_TEB(Teb)->DeallocationStack);
+                    DeallocationStack32 = UlongToPtr(PS_GET_TEB32_FROM_TEB(Teb)->DeallocationStack);
+                    if (DeallocationStack32 == DeallocationStack)
+                        DeallocationStack32 = NULL;
                 }
 #endif
             }
@@ -884,6 +886,15 @@ PspExitThread(IN NTSTATUS ExitStatus)
                 /* Free the Thread's Stack */
                 ZwFreeVirtualMemory(NtCurrentProcess(),
                                     &DeallocationStack,
+                                    &Dummy,
+                                    MEM_RELEASE);
+            }
+
+            if (DeallocationStack32)
+            {
+                Dummy = 0;
+                ZwFreeVirtualMemory(NtCurrentProcess(),
+                                    &DeallocationStack32,
                                     &Dummy,
                                     MEM_RELEASE);
             }

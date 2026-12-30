@@ -8,70 +8,54 @@ __readfsdword:
     ret
 
 /*
- * Both ways into 32-bit code keep the stack pointer of their 64-bit frame in
- * the CPU area of the thread (WOW64_CPU_AREA.ReturnFrame) and the one of the
- * frame before on the stack. No register does for this: an exception which the
- * 32-bit code handles goes through 64-bit code, and the context it goes on with
- * has no r8-r15.
+ * A WoW64 thread has two stacks, as on Windows: 32-bit code runs on the one the
+ * thread was created with, 64-bit code on another one (Wow64InitThread). While
+ * 32-bit code runs, the CPU area of the thread (WOW64_CPU_AREA) keeps where the
+ * 64-bit stack goes on: ReturnFrame. While 64-bit code runs, Context.Esp is
+ * where the 32-bit one does.
+ *
+ * No register does for this: an exception which the 32-bit code handles goes
+ * through 64-bit code, and the context it goes on with has no r8-r15.
  */
+#define CPU_AREA_ESP          (4 + HEX(C4))
 #define CPU_AREA_RETURN_FRAME HEX(2D0)
+#define CPU_AREA_FAR_JUMP     HEX(2D8)
 
-PUBLIC EnterApc32
-EnterApc32:
-    push r12
-    push r13
-    push r14
-    push r15
-    mov rax, qword ptr gs:[HEX(30)]             /* native TEB */
-    mov rax, qword ptr [rax + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
-    push qword ptr [rax + CPU_AREA_RETURN_FRAME]
-    push rax
-    mov qword ptr [rax + CPU_AREA_RETURN_FRAME], rsp
+/* Reg = the CPU area: TlsSlots[WOW64_TLS_CPURESERVED] of the native TEB */
+MACRO(GET_CPU_AREA, Reg)
+    mov &Reg, qword ptr gs:[HEX(30)]
+    mov &Reg, qword ptr [&Reg + HEX(1480) + 8]
+ENDM
 
-    /* Match the Windows WoW64 transition register contract. */
-    mov r15, rsp
-    mov r12, r8
-    mov r13, r9
-    mov r14, rsp
+/*
+ * VOID Wow64SwitchStack(PVOID Stack, VOID (*Function)(PVOID), PVOID Parameter)
+ *
+ * Calls a function that does not return on another stack.
+ */
+PUBLIC Wow64SwitchStack
+Wow64SwitchStack:
+    mov rsp, rcx
+    and rsp, -16
+    sub rsp, 32
+    xor ebp, ebp
+    mov rcx, r8
+    call rdx
+    int 3
 
-    sub rsp, rdx
-
-    push rdi
-    push rsi
-
-    mov rsi, rcx
-    mov rcx, rdx
-    lea rdi, [rsp + 16]
+/*
+ * VOID Wow64JumpTo32(ULONG Eip, ULONG Esp)
+ *
+ * Goes on in 32-bit code and gives up the 64-bit frames below ReturnFrame.
+ */
+PUBLIC Wow64JumpTo32
+Wow64JumpTo32:
+    GET_CPU_AREA r11
+    mov dword ptr [r11 + CPU_AREA_FAR_JUMP], ecx
+    mov dword ptr [r11 + CPU_AREA_FAR_JUMP + 4], HEX(23)
     cld
-    rep movsb
-
-    pop rsi
-    pop rdi
-
-    lea ecx, [return32]
-    mov [rsp + 16], ecx
-
-    .byte HEX(48)
-    retf
-return32:
-    call l
-l:
-    pop rax
-    add eax, return64 - l
-    push HEX(33)
-    push rax
-    retf
-return64:
-    mov rax, qword ptr gs:[HEX(30)]             /* native TEB */
-    mov rax, qword ptr [rax + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
-    mov rsp, qword ptr [rax + CPU_AREA_RETURN_FRAME]
-    pop rax
-    pop qword ptr [rax + CPU_AREA_RETURN_FRAME]
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    ret
+    mov esp, edx
+    .byte HEX(41), HEX(0FF), HEX(0AB)   /* jmp fword ptr [r11 + CPU_AREA_FAR_JUMP] */
+    .long CPU_AREA_FAR_JUMP
 
 PUBLIC SetupFs
 SetupFs:
@@ -81,10 +65,10 @@ SetupFs:
 /*
  * ULONG Wow64CallFunction32(ULONG Function, PULONG Arguments, ULONG Count)
  *
- * Calls 32-bit code that returns normally (an APC routine), on the current
- * stack, which is below 4 GB like every WoW64 thread stack. The 32-bit code
- * clobbers rbx/rbp/rsi/rdi (their upper halves too) and xmm6/xmm7, and
- * r12-r15 when it handles an exception.
+ * Calls 32-bit code that returns normally (LdrInitializeThunk, an APC routine),
+ * on the 32-bit stack of the thread. The 32-bit code clobbers rbx/rbp/rsi/rdi
+ * (their upper halves too) and xmm6/xmm7, and r12-r15 when it handles an
+ * exception.
  */
 PUBLIC Wow64CallFunction32
 Wow64CallFunction32:
@@ -99,31 +83,37 @@ Wow64CallFunction32:
     sub rsp, 40
     movdqu [rsp], xmm6
     movdqu [rsp + 16], xmm7
-    mov rax, qword ptr gs:[HEX(30)]             /* native TEB */
-    mov rax, qword ptr [rax + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
-    mov r10, qword ptr [rax + CPU_AREA_RETURN_FRAME]
+    GET_CPU_AREA r11
+    mov r10, qword ptr [r11 + CPU_AREA_RETURN_FRAME]
     mov qword ptr [rsp + 32], r10
-    mov qword ptr [rax + CPU_AREA_RETURN_FRAME], rsp
+    mov qword ptr [r11 + CPU_AREA_RETURN_FRAME], rsp
 
-    /* Copy the arguments to a 16-byte aligned 32-bit frame */
-    mov r12d, ecx
+    /* Copy the arguments to a 16-byte aligned frame on the 32-bit stack */
+    mov eax, ecx
     mov ecx, r8d
-    shl rcx, 2
-    sub rsp, rcx
-    and rsp, -16
+    shl ecx, 2
+    mov r10d, dword ptr [r11 + CPU_AREA_ESP]
+    sub r10d, ecx
+    and r10d, -16
     mov rsi, rdx
-    mov rdi, rsp
+    mov edi, r10d
     cld
     rep movsb
 
-    /* 32-bit return address, then the far return frame into the function */
-    lea rax, [rip + Wow64CallFunction32Return32]
-    sub rsp, 4
-    mov dword ptr [rsp], eax
-    sub rsp, 8
-    mov dword ptr [rsp], r12d
-    mov dword ptr [rsp + 4], HEX(23)
-    .byte HEX(0CB)                      /* retf -> CS=0x23, EIP=Function */
+    /* The 32-bit return address */
+    sub r10d, 4
+    lea rcx, [rip + Wow64CallFunction32Return32]
+    mov dword ptr [r10], ecx
+
+    /* What these hold while 32-bit code runs, as on Windows */
+    mov r12, qword ptr gs:[HEX(30)]     /* native TEB */
+    mov r13, r11
+    mov r14, rsp
+    mov r15, rsp
+
+    mov ecx, eax
+    mov edx, r10d
+    jmp Wow64JumpTo32
 
 Wow64CallFunction32Return32:
     /* 32-bit (CS=0x23): eax = return value */
@@ -136,8 +126,7 @@ Wow64CallFunction32Fixup:
 
 Wow64CallFunction32Return64:
     /* eax = the return value */
-    mov r11, qword ptr gs:[HEX(30)]             /* native TEB */
-    mov r11, qword ptr [r11 + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
+    GET_CPU_AREA r11
     mov rsp, qword ptr [r11 + CPU_AREA_RETURN_FRAME]
     mov r10, qword ptr [rsp + 32]
     mov qword ptr [r11 + CPU_AREA_RETURN_FRAME], r10
@@ -165,8 +154,9 @@ Wow64CallFunction32Return64:
  * On entry we are in compat mode (CS=0x23) with eax=ServiceNumber, edx=pArgs and
  * the guest near-call return address on top of the 32-bit stack.  We far-jump up
  * into 64-bit mode, dispatch through Wow64SystemServiceEx(ServiceNumber, pArgs),
- * then far-return back to compat mode and near-ret to the guest with the NTSTATUS
- * still in eax.  wow64.dll is mapped below 4 GB, so the 64-bit landing pad and the
+ * on the 64-bit stack, and go on in compat mode behind the call with the NTSTATUS in
+ * eax. Nothing below the 32-bit stack pointer is needed after that: it belongs to
+ * whoever changes the context of this thread meanwhile.  wow64.dll is mapped below 4 GB, so the 64-bit landing pad and the
  * 32-bit re-entry stub are reachable through 32-bit far-return offsets.
  */
 EXTERN Wow64SystemServiceEx:PROC
@@ -190,10 +180,8 @@ KiWow64ScLand64:
      * context GetThreadContext reports, as on Windows. Eip/Esp are those after
      * the guest's return: the system call stub in ntdll.
      */
-    mov r11, qword ptr gs:[HEX(30)]     /* native TEB */
-    mov r11, qword ptr [r11 + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
-    test r11, r11
-    jz KiWow64ScSaved
+    GET_CPU_AREA r11
+    mov rsp, qword ptr [r11 + CPU_AREA_RETURN_FRAME]    /* the 64-bit stack */
     mov dword ptr [r11 + 4 + HEX(9C)], edi
     mov dword ptr [r11 + 4 + HEX(A0)], esi
     mov dword ptr [r11 + 4 + HEX(A4)], ebx
@@ -216,15 +204,14 @@ KiWow64ScLand64:
     mov dword ptr [r11 + 4 + HEX(8C)], HEX(2B)  /* SegGs */
     /* CONTEXT_i386 | CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS */
     mov dword ptr [r11 + 4], HEX(10007)
-KiWow64ScSaved:
     mov ecx, eax                        /* rcx = ServiceNumber (zero-extended) */
-    and rsp, -16                        /* 16-byte align for the x64 ABI */
-    sub rsp, 48                         /* 32 home/shadow + 16 for our own save slot */
-    mov [rsp + 40], r10                 /* spill the 32-bit rsp ABOVE the shadow area;
-                                           a volatile reg would be clobbered by the call
-                                           (and by the syscall inside it, which uses r10) */
+    sub rsp, 48                         /* 32 home/shadow + 16 for our own save slots;
+                                           ReturnFrame is 16-byte aligned */
+    mov r9d, dword ptr [r10]
+    mov dword ptr [rsp + 32], r9d       /* where the 32-bit code goes on: Eip */
+    add r10d, 4
+    mov dword ptr [rsp + 40], r10d      /* ... and Esp */
     call Wow64SystemServiceEx           /* eax = NTSTATUS */
-    mov rsp, [rsp + 40]                 /* restore the 32-bit stack pointer */
 
     /*
      * A context set for this thread while it was in the call (SetThreadContext,
@@ -232,24 +219,15 @@ KiWow64ScSaved:
      * WOW64_CPURESERVED_FLAG_RESET_STATE: go on with that instead, as on
      * Windows.
      */
-    mov r11, qword ptr gs:[HEX(30)]     /* native TEB */
-    mov r11, qword ptr [r11 + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
-    test r11, r11
-    jz KiWow64ScReturn
+    GET_CPU_AREA r11
     test word ptr [r11], 1              /* Flags & RESET_STATE */
     jnz KiWow64ScReset
-KiWow64ScReturn:
-    lea r11, [rip + KiWow64ScBack32]
-    sub rsp, 8                          /* scratch far-return frame below guest ret */
-    mov dword ptr [rsp], r11d           /* offset: KiWow64ScBack32 (below 4 GB) */
-    mov dword ptr [rsp + 4], HEX(23)    /* selector: compat-mode code (CS=0x23) */
-    .byte HEX(0CB)                      /* retf -> CS=0x23, EIP=KiWow64ScBack32 */
-KiWow64ScBack32:
-    /* 32-bit (CS=0x23): eax=NTSTATUS, [esp]=guest return addr */
-    .byte HEX(0C3)                      /* ret -> back to the 32-bit caller */
+    mov ecx, dword ptr [rsp + 32]
+    mov edx, dword ptr [rsp + 40]
+    jmp Wow64JumpTo32
 
 KiWow64ScReset:
-    /* 64-bit, rsp = the 32-bit stack pointer, r11 = the CPU area */
+    /* 64-bit, r11 = the CPU area */
     test word ptr [r11], 2              /* were the integer registers set? */
     jnz KiWow64ScResetEax
     mov dword ptr [r11 + 4 + HEX(B0)], eax      /* no: Eax is the result of the call */

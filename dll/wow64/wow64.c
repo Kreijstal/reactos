@@ -48,10 +48,8 @@ PVOID NtDll32PopEntrySListResume = NULL;
 
 #ifndef _M_ARM64
 void SetupFs(ULONG_PTR segSelector);
-void EnterApc32(PVOID pEnterCtx,
-                SIZE_T cbCtxSize,
-                PTEB NativeTeb,
-                PVOID CpuArea);
+NTSYSAPI NTSTATUS NTAPI RtlCreateUserStack(SIZE_T, SIZE_T, ULONG, SIZE_T, SIZE_T, PINITIAL_TEB);
+void Wow64SwitchStack(PVOID Stack, VOID (*Function)(PVOID), PVOID Parameter);
 void KiWow64SystemCall32(void);
 ULONG Wow64CallFunction32(ULONG Function, PULONG Arguments, ULONG Count);
 __declspec(dllexport) void WINAPI Wow64LdrpInitialize(PCONTEXT pContext);
@@ -158,7 +156,7 @@ Wow64CopyContext32To64(PCONTEXT pContext,
     pContext->SegGs = pContext32->SegGs;
     pContext->SegSs = 0x2B;
 
-    /* What these hold while 32-bit code runs (EnterApc32), as on Windows */
+    /* What these hold while 32-bit code runs (Wow64CallFunction32), as on Windows */
     pContext->R12 = (ULONG_PTR)NtCurrentTeb();
     pContext->R13 = (ULONG_PTR)NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
 
@@ -1133,24 +1131,10 @@ Wow64DispatchSystemService(ULONG syscallNum,
 #ifdef _M_ARM64
             Fex.ThreadTerm(hThread ? hThread : NtCurrentThread(), uCode);
 #else
-            /* The thread ends here: free its CPU area, and what the 64-bit
-             * loader gave it. The 32-bit one only knows its own part. */
+            /* The thread ends here: free what the 64-bit loader gave it. The
+             * 32-bit one only knows its own part. The kernel frees the stacks. */
             if (!hThread || hThread == NtCurrentThread())
-            {
-                PVOID Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
-                PVOID EntryContext;
-
-                NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED] = NULL;
-                if (Cpu)
-                    RtlFreeHeap(RtlGetProcessHeap(), 0, Cpu);
-
-                /* Still there when the 32-bit loader has not finished */
-                EntryContext = NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO];
-                NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO] = NULL;
-                if (EntryContext)
-                    RtlFreeHeap(RtlGetProcessHeap(), 0, EntryContext);
                 LdrShutdownThread();
-            }
 #endif
             status = NtTerminateThread(hThread, uCode);
             break;
@@ -2143,13 +2127,20 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
  */
 static
 VOID
-Wow64CallApc32(ULONG Routine, ULONG Arg1, ULONG Arg2, ULONG Arg3)
+Wow64CallApc32(ULONG Routine, ULONG Arg1, ULONG Arg2, ULONG Arg3, PCONTEXT Context)
 {
+    PWOW64_CPU_AREA Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
     PVOID TempList = NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST];
     ULONG Args[3];
     I386_CONTEXT Saved32;
 
     Wow64SaveCpuContext(&Saved32);
+
+    /* The APC came while 32-bit code ran (NtContinue with an alert), not in a
+       system call: the stack pointer is the one of that code */
+    if (Context->SegCs == 0x23)
+        Cpu->Context.Esp = (ULONG)Context->Rsp;
+
     Args[0] = Arg1;
     Args[1] = Arg2;
     Args[2] = Arg3;
@@ -2164,22 +2155,22 @@ Wow64CallApc32(ULONG Routine, ULONG Arg1, ULONG Arg2, ULONG Arg3)
 /* The native routine of a plain 32-bit APC, see apc_32to64() */
 VOID
 NTAPI
-Wow64ApcRoutine(ULONG_PTR Arg1, ULONG_PTR Arg2, ULONG_PTR Arg3)
+Wow64ApcRoutine(ULONG_PTR Arg1, ULONG_PTR Arg2, ULONG_PTR Arg3, PCONTEXT Context)
 {
-    Wow64CallApc32((ULONG)(Arg1 >> 32), (ULONG)Arg1, (ULONG)Arg2, (ULONG)Arg3);
+    Wow64CallApc32((ULONG)(Arg1 >> 32), (ULONG)Arg1, (ULONG)Arg2, (ULONG)Arg3, Context);
 }
 
 /* The native routine of a 32-bit I/O APC, see io_apc_32to64() */
 VOID
 NTAPI
-Wow64IoApcRoutine(PVOID Context, PIO_STATUS_BLOCK IoStatusBlock, ULONG Reserved)
+Wow64IoApcRoutine(PVOID ApcContext, PIO_STATUS_BLOCK IoStatusBlock, ULONG Reserved, PCONTEXT Context)
 {
-    PWOW64_IO_APC Apc = Context;
+    PWOW64_IO_APC Apc = ApcContext;
     WOW64_IO_APC Copy = *Apc;
 
     UNREFERENCED_PARAMETER(IoStatusBlock);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Apc);
-    Wow64CallApc32(Copy.Routine, Copy.Context, Copy.IoStatusBlock, Reserved);
+    Wow64CallApc32(Copy.Routine, Copy.Context, Copy.IoStatusBlock, Reserved, Context);
 }
 #endif
 
@@ -2509,81 +2500,46 @@ Wow64InitProcess(PCONTEXT pContext)
 }
 
 #ifndef _M_ARM64
-LONG
-Wow64UnhandledExceptionHandler(IN PEXCEPTION_POINTERS ExceptionInfo);
-
+/*
+ * The first function on the 64-bit stack of a thread: run the 32-bit loader,
+ * then the thread itself. pStartContext is the context it was created with.
+ */
 static
-NTSTATUS
-Wow64Trampoline(PCONTEXT pContext)
+VOID
+Wow64StartThread(PVOID pStartContext)
 {
-    NTSTATUS Status;
-    PCONTEXT pSavedCtx;
+    PCONTEXT pContext = pStartContext;
+    PWOW64_CPU_AREA Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
+    PI386_CONTEXT pContext32;
     CONTEXT EntryContext;
+    ULONG Args[3];
+    NTSTATUS Status;
 
-#pragma pack(push, 1)
-    struct
+    /* The 32-bit loader gets the context on its stack */
+    pContext32 = UlongToPtr(((ULONG)pContext->Rsp - sizeof(*pContext32)) & ~15);
+    Wow64CopyContext64To32(pContext32, pContext);
+    Status = Wow64TranslateEntrypoint64To32(NtCurrentProcess(), pContext32, pContext);
+    if (NT_SUCCESS(Status))
     {
-        ULONG_PTR ApcRoutine;
-        ULONG_PTR SegCs;
-        ULONG RetAddress32;
-        ULONG ApcContext;
-        ULONG SystemArgument1;
-        ULONG SystemArgument2;
-        I386_CONTEXT Context32;
-    } EnterApc32Stack;
-#pragma pack(pop)
+        Cpu->Context.Esp = PtrToUlong(pContext32);
+        Args[0] = PtrToUlong(pContext32);
+        Args[1] = PtrToUlong(NtDll32);
+        Args[2] = 0;
+        Wow64CopyContext32To64(&EntryContext, pContext32);
 
-    Wow64CopyContext64To32(&EnterApc32Stack.Context32, pContext);
-    Status = Wow64TranslateEntrypoint64To32(NtCurrentProcess(),
-                                            &EnterApc32Stack.Context32,
-                                            pContext);
-    if (!NT_SUCCESS(Status))
-    {
-        return Status;
+        Wow64CallFunction32(PtrToUlong(NtDll32LdrpRoutine), Args, _countof(Args));
+
+        /* The 32-bit loader has loaded kernel32 now, perhaps not where the
+           translation found its start thunks */
+        EntryContext.Rip = Wow64RebaseEntrypoints32(NtCurrentPeb32(), (ULONG)EntryContext.Rip);
+
+        /* Transfer to the application entry point */
+        Status = NtContinue(&EntryContext, FALSE);
     }
 
-    /* Heap-allocate the app entry context and stash the pointer in a TEB
-       TLS slot.  The 32-bit code's heaven's gate calls reuse parts of our
-       stack frame, so every local variable is potentially corrupted by the
-       time EnterApc32 returns. The TEB itself lives in a separate page. */
-    pSavedCtx = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(CONTEXT));
-    if (!pSavedCtx)
-    {
-        return STATUS_NO_MEMORY;
-    }
-    Wow64CopyContext32To64(pSavedCtx, &EnterApc32Stack.Context32);
-    NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO] = pSavedCtx;
-
-    EnterApc32Stack.ApcRoutine = (ULONG_PTR)NtDll32LdrpRoutine;
-    EnterApc32Stack.SegCs = 0x23;
-    EnterApc32Stack.RetAddress32 = 0;
-    EnterApc32Stack.ApcContext = PtrToUlong(&EnterApc32Stack.Context32);
-    EnterApc32Stack.SystemArgument1 = PtrToUlong(NtDll32);
-    EnterApc32Stack.SystemArgument2 = 0;
-
-    EnterApc32(&EnterApc32Stack,
-               sizeof(EnterApc32Stack),
-               NtCurrentTeb(),
-               NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED]);
-
-    /* Retrieve the saved context pointer from TLS -- what the local variables
-       held is not reliable after the 32-bit code ran. The thread does not come
-       back from NtContinue: free the block before. */
-    pSavedCtx = (PCONTEXT)NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO];
-    NtCurrentTeb()->TlsSlots[WOW64_TLS_WOW64INFO] = NULL;
-    EntryContext = *pSavedCtx;
-    RtlFreeHeap(RtlGetProcessHeap(), 0, pSavedCtx);
-
-    /* The 32-bit loader has loaded kernel32 now, perhaps not where the
-       translation found its start thunks */
-    EntryContext.Rip = Wow64RebaseEntrypoints32(NtCurrentPeb32(), (ULONG)EntryContext.Rip);
-
-    /* LdrInitializeThunk returned after init -- transfer to the
-       application entry point via NtContinue. */
-    NtContinue(&EntryContext, FALSE);
-
-    /* NtContinue should never return */
-    return STATUS_UNSUCCESSFUL;
+    DPRINT1("WOW64: the thread could not be started: 0x%08lx\n", Status);
+    ASSERT(FALSE);
+    NtTerminateThread(NtCurrentThread(), Status);
 }
 
 static
@@ -2595,6 +2551,8 @@ Wow64InitThread(PCONTEXT pContext)
     PPEB32 WowPeb = NULL;
     PTEB Teb = NtCurrentTeb();
     PWOW64_CPU_AREA Cpu;
+    PCONTEXT StartContext;
+    INITIAL_TEB Stack;
 
     /* The kernel puts the TEB32 on the first page after the native TEB */
     WowTeb = PS_GET_TEB32_FROM_TEB(Teb);
@@ -2605,6 +2563,7 @@ Wow64InitThread(PCONTEXT pContext)
     
     WowTeb->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
     WowTeb->NtTib.StackBase = PtrToUlong(Teb->NtTib.StackBase);
+    WowTeb->DeallocationStack = PtrToUlong(Teb->DeallocationStack);
     DPRINT1("WOW64: 64-bit StackBase=%p StackLimit=%p (truncated to 0x%lx / 0x%lx)\n",
             Teb->NtTib.StackBase, Teb->NtTib.StackLimit,
             PtrToUlong(Teb->NtTib.StackBase), PtrToUlong(Teb->NtTib.StackLimit));
@@ -2639,14 +2598,28 @@ Wow64InitThread(PCONTEXT pContext)
     ASSERT(__readfsdword(FIELD_OFFSET(NT_TIB32, Self)) == PtrToUlong(WowTeb));
     DPRINT1("WOW64: FS loaded with selector 0x53, TEB32=%p\n", WowTeb);
 
-    /* The CPU area GetThreadContext reads the 32-bit state from */
-    Cpu = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Cpu));
-    ASSERT(Cpu);
-    if (Cpu)
-        Cpu->Machine = IMAGE_FILE_MACHINE_I386;
-    NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED] = Cpu;
+    /*
+     * The thread was created with the stack for its 32-bit code. 64-bit code
+     * gets its own, of the same size as on Windows: what the 32-bit code does
+     * with its stack must not touch the frames of a system call, a callback or
+     * an exception. It is below 4 GB too, as 32-bit code gets pointers to it.
+     */
+    Status = RtlCreateUserStack(0x10000, 0x40000, default_zero_bits, PAGE_SIZE, 0x10000, &Stack);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("WOW64: no memory for the 64-bit stack: 0x%08lx\n", Status);
+        NtTerminateThread(NtCurrentThread(), Status);
+    }
+    ASSERT((ULONG_PTR)Stack.StackBase <= MAXULONG);
+
+    /* At its top is the CPU area GetThreadContext reads the 32-bit state from */
+    Cpu = ALIGN_DOWN_POINTER_BY((PUCHAR)Stack.StackBase - sizeof(*Cpu), 16);
+    RtlZeroMemory(Cpu, sizeof(*Cpu));
+    Cpu->Machine = IMAGE_FILE_MACHINE_I386;
+    Cpu->ReturnFrame = (ULONG_PTR)Cpu;
 
     /* Initialize WOW64 TLS entries in the 64-bit TEB */
+    NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED] = Cpu;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = NULL;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_APCLIST] = NULL;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_USERCALLBACKDATA] = NULL;
@@ -2664,8 +2637,14 @@ Wow64InitThread(PCONTEXT pContext)
 
     DPRINT1("Wow64 thread client id: %X:%X\n", WowTeb->ClientId.UniqueProcess, WowTeb->ClientId.UniqueThread);
 
-    Status = Wow64Trampoline(pContext);
-    ASSERT(NT_SUCCESS(Status));
+    /* Move to the 64-bit stack. The context is on the other one, where the
+       32-bit code will write over it. */
+    StartContext = ALIGN_DOWN_POINTER_BY((PUCHAR)Cpu - sizeof(*StartContext), 16);
+    *StartContext = *pContext;
+    Teb->NtTib.StackBase = Stack.StackBase;
+    Teb->NtTib.StackLimit = Stack.StackLimit;
+    Teb->DeallocationStack = Stack.AllocatedStackBase;
+    Wow64SwitchStack(StartContext, Wow64StartThread, StartContext);
 }
 
 void 

@@ -73,12 +73,24 @@ KiInitializeUserApc(
     PUAPC_FRAME ApcFrame;
     PCONTEXT Context;
     EXCEPTION_RECORD ExceptionRecord;
+    ULONG64 UserRsp;
 
     /* Sanity check, that the trap frame is from user mode */
     ASSERT((TrapFrame->SegCs & MODE_MASK) != KernelMode);
 
+    UserRsp = TrapFrame->Rsp;
+    _SEH2_TRY
+    {
+        UserRsp = KiGetUserFrameStack(TrapFrame->SegCs, UserRsp);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* Stay on the stack the thread runs on */
+    }
+    _SEH2_END;
+
     /* Allocate a 16 byte aligned UAPC_FRAME structure on the user stack */
-    ApcFrame = (PUAPC_FRAME)ALIGN_DOWN_POINTER_BY(TrapFrame->Rsp - sizeof(*ApcFrame), 16);
+    ApcFrame = (PUAPC_FRAME)ALIGN_DOWN_POINTER_BY(UserRsp - sizeof(*ApcFrame), 16);
     Context = &ApcFrame->Context;
 
     /* Protect with SEH */

@@ -4242,17 +4242,12 @@ NtProtectVirtualMemory(IN HANDLE ProcessHandle,
         _SEH2_TRY
         {
             if (Teb &&
-                (StartingAddress >= (ULONG_PTR)Teb->DeallocationStack) &&
-                (EndingAddress < (ULONG_PTR)Teb->NtTib.StackBase))
+                (((StartingAddress >= (ULONG_PTR)Teb->DeallocationStack) &&
+                  (EndingAddress < (ULONG_PTR)Teb->NtTib.StackBase)) ||
+                 (MiIsWow64StackAddress(Teb, StartingAddress) &&
+                  MiIsWow64StackAddress(Teb, EndingAddress))))
             {
-                Teb->NtTib.StackLimit = (PVOID)(EndingAddress + 1);
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-                if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
-                {
-                    PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit =
-                        PtrToUlong(Teb->NtTib.StackLimit);
-                }
-#endif
+                MiSetUserStackLimit(Teb, StartingAddress, (PVOID)(EndingAddress + 1));
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -6508,17 +6503,12 @@ FailPath:
         _SEH2_TRY
         {
             if (Teb &&
-                (StartingAddress >= (ULONG_PTR)Teb->DeallocationStack) &&
-                (EndingAddress < (ULONG_PTR)Teb->NtTib.StackBase))
+                (((StartingAddress >= (ULONG_PTR)Teb->DeallocationStack) &&
+                  (EndingAddress < (ULONG_PTR)Teb->NtTib.StackBase)) ||
+                 (MiIsWow64StackAddress(Teb, StartingAddress) &&
+                  MiIsWow64StackAddress(Teb, EndingAddress))))
             {
-                Teb->NtTib.StackLimit = (PVOID)(EndingAddress + 1);
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-                if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
-                {
-                    PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit =
-                        PtrToUlong(Teb->NtTib.StackLimit);
-                }
-#endif
+                MiSetUserStackLimit(Teb, StartingAddress, (PVOID)(EndingAddress + 1));
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)

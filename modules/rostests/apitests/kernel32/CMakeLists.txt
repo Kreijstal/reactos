@@ -98,6 +98,7 @@ list(APPEND SOURCE
     ThreadProcessor.c
     SyscallStackSegment.c
     ThreadStackFree.c
+    ThreadStackUse.c
     ThreadpoolCallback.c
     Toolhelp.c
     TrapExitApc.c

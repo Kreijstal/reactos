@@ -99,6 +99,16 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     StackBase = Teb->NtTib.StackBase;
     DeallocationStack = PAGE_ALIGN(Teb->DeallocationStack);
     GuaranteedSize = ROUND_TO_PAGES(Teb->GuaranteedStackBytes);
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if (MiIsWow64StackAddress(Teb, (ULONG_PTR)Address))
+    {
+        PTEB32 Teb32 = PS_GET_TEB32_FROM_TEB(Teb);
+
+        StackBase = UlongToPtr(Teb32->NtTib.StackBase);
+        DeallocationStack = PAGE_ALIGN(UlongToPtr(Teb32->DeallocationStack));
+        GuaranteedSize = ROUND_TO_PAGES(Teb32->GuaranteedStackBytes);
+    }
+#endif
     DPRINT("Handling guard page fault with Stacks Addresses 0x%p and 0x%p, guarantee: %lx\n",
             StackBase, DeallocationStack, GuaranteedSize);
 
@@ -172,15 +182,7 @@ MiCheckForUserStackOverflow(IN PVOID Address,
     {
         /* The faulting page (already un-guarded by the caller) becomes the
          * lowest committed page of the stack */
-        Teb->NtTib.StackLimit = (PVOID)((ULONG_PTR)NextStackAddress + RegionSize);
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-        /* Update WOW64 32-bit TEB stack limit */
-        if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
-        {
-            PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-        }
-#endif
+        MiSetUserStackLimit(Teb, (ULONG_PTR)Address, (PVOID)((ULONG_PTR)NextStackAddress + RegionSize));
 
         DPRINT("Guard page handled successfully for %p\n", Address);
         return STATUS_PAGE_FAULT_GUARD_PAGE;
@@ -205,15 +207,7 @@ Overflow:
                            &RegionSize,
                            PAGE_READWRITE,
                            &OldProtect);
-    Teb->NtTib.StackLimit = NextStackAddress;
-
-#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-    /* Update WOW64 32-bit TEB stack limit */
-    if (THREAD_TO_PROCESS(CurrentThread)->Wow64Process != NULL)
-    {
-        PS_GET_TEB32_FROM_TEB(Teb)->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
-    }
-#endif
+    MiSetUserStackLimit(Teb, (ULONG_PTR)Address, NextStackAddress);
 
     return STATUS_STACK_OVERFLOW;
 }
