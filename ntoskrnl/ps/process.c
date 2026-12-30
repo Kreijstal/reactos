@@ -1161,79 +1161,6 @@ PspFreeCreateAttributes(IN PPSP_CREATE_ATTRIBUTES Attributes)
     Attributes->HandleCount = 0;
 }
 
-/* References the jobs of PS_ATTRIBUTE_JOB_LIST */
-static
-NTSTATUS
-PspCaptureJobList(IN PVOID Value,
-                  IN SIZE_T Size,
-                  IN KPROCESSOR_MODE PreviousMode,
-                  OUT PEJOB **Jobs,
-                  OUT PULONG JobCount)
-{
-    PSP_CREATE_ATTRIBUTES Captured = { NULL };
-    PEJOB *List;
-    NTSTATUS Status;
-    ULONG i;
-
-    Status = PspCaptureHandleList(Value, Size, PreviousMode, &Captured);
-    if (!NT_SUCCESS(Status)) return Status;
-
-    /* The caller frees and dereferences what is there, also after a failure */
-    List = ExAllocatePoolZero(PagedPool, Size, TAG_PS_ATTRIBUTE_LIST);
-    if (!List)
-    {
-        PspFreeCreateAttributes(&Captured);
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-    *Jobs = List;
-    for (i = 0; i < Captured.HandleCount; i++)
-    {
-        Status = ObReferenceObjectByHandle(Captured.HandleList[i],
-                                           JOB_OBJECT_ASSIGN_PROCESS,
-                                           PsJobType,
-                                           PreviousMode,
-                                           (PVOID*)&List[i],
-                                           NULL);
-        if (!NT_SUCCESS(Status)) break;
-        (*JobCount)++;
-    }
-    PspFreeCreateAttributes(&Captured);
-    return Status;
-}
-
-/* Gives a new process, which has no thread yet, its token and its jobs */
-static
-NTSTATUS
-PspAssignTokenAndJobs(IN HANDLE ProcessHandle,
-                      IN BOOLEAN HaveToken,
-                      IN HANDLE TokenHandle,
-                      IN PEJOB *Jobs,
-                      IN ULONG JobCount)
-{
-    PEPROCESS Process;
-    NTSTATUS Status;
-    ULONG i;
-
-    Status = ObReferenceObjectByHandle(ProcessHandle, 0, PsProcessType, KernelMode, (PVOID*)&Process, NULL);
-    if (!NT_SUCCESS(Status)) return Status;
-
-    if (HaveToken) Status = PspSetPrimaryToken(Process, TokenHandle, NULL);
-
-    for (i = 0; NT_SUCCESS(Status) && i < JobCount; i++)
-    {
-        /* It may have inherited the job from its parent */
-        if (Process->Job == Jobs[i]) continue;
-
-        if (PsGetProcessSessionId(Process) != Jobs[i]->SessionId)
-            Status = STATUS_ACCESS_DENIED;
-        else
-            Status = PspAssignProcessToJob(Process, Jobs[i]);
-    }
-
-    ObDereferenceObject(Process);
-    return Status;
-}
-
 /* Captures the value of a PS_ATTRIBUTE_MITIGATION_OPTIONS */
 static
 NTSTATUS
@@ -1910,6 +1837,79 @@ NtCreateProcess(OUT PHANDLE ProcessHandle,
 }
 
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
+/* References the jobs of PS_ATTRIBUTE_JOB_LIST */
+static
+NTSTATUS
+PspCaptureJobList(IN PVOID Value,
+                  IN SIZE_T Size,
+                  IN KPROCESSOR_MODE PreviousMode,
+                  OUT PEJOB **Jobs,
+                  OUT PULONG JobCount)
+{
+    PSP_CREATE_ATTRIBUTES Captured = { NULL };
+    PEJOB *List;
+    NTSTATUS Status;
+    ULONG i;
+
+    Status = PspCaptureHandleList(Value, Size, PreviousMode, &Captured);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    /* The caller frees and dereferences what is there, also after a failure */
+    List = ExAllocatePoolZero(PagedPool, Size, TAG_PS_ATTRIBUTE_LIST);
+    if (!List)
+    {
+        PspFreeCreateAttributes(&Captured);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    *Jobs = List;
+    for (i = 0; i < Captured.HandleCount; i++)
+    {
+        Status = ObReferenceObjectByHandle(Captured.HandleList[i],
+                                           JOB_OBJECT_ASSIGN_PROCESS,
+                                           PsJobType,
+                                           PreviousMode,
+                                           (PVOID*)&List[i],
+                                           NULL);
+        if (!NT_SUCCESS(Status)) break;
+        (*JobCount)++;
+    }
+    PspFreeCreateAttributes(&Captured);
+    return Status;
+}
+
+/* Gives a new process, which has no thread yet, its token and its jobs */
+static
+NTSTATUS
+PspAssignTokenAndJobs(IN HANDLE ProcessHandle,
+                      IN BOOLEAN HaveToken,
+                      IN HANDLE TokenHandle,
+                      IN PEJOB *Jobs,
+                      IN ULONG JobCount)
+{
+    PEPROCESS Process;
+    NTSTATUS Status;
+    ULONG i;
+
+    Status = ObReferenceObjectByHandle(ProcessHandle, 0, PsProcessType, KernelMode, (PVOID*)&Process, NULL);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    if (HaveToken) Status = PspSetPrimaryToken(Process, TokenHandle, NULL);
+
+    for (i = 0; NT_SUCCESS(Status) && i < JobCount; i++)
+    {
+        /* It may have inherited the job from its parent */
+        if (Process->Job == Jobs[i]) continue;
+
+        if (PsGetProcessSessionId(Process) != Jobs[i]->SessionId)
+            Status = STATUS_ACCESS_DENIED;
+        else
+            Status = PspAssignProcessToJob(Process, Jobs[i]);
+    }
+
+    ObDereferenceObject(Process);
+    return Status;
+}
+
 /*
  * Takes a copy of the process parameters of the caller, with the pointers in
  * it turned into offsets for the loader of the new process, and measures the
