@@ -52,6 +52,7 @@ extern void func_GetSystemWow64Directory(void);
 extern void func_GetVolumeInformation(void);
 extern void func_HeapValidate(void);
 extern void func_HighestAddress(void);
+extern void func_TlsFree(void);
 extern void func_ILOnlyImage(void);
 extern void func_InitOnce(void);
 extern void func_interlck(void);
@@ -165,6 +166,7 @@ const struct test winetest_testlist[] =
     { "GetVolumeInformation",        func_GetVolumeInformation },
     { "HeapValidate",                func_HeapValidate },
     { "HighestAddress",              func_HighestAddress },
+    { "TlsFree",                     func_TlsFree },
     { "ILOnlyImage",                 func_ILOnlyImage },
     { "InitOnce",                    func_InitOnce },
     { "interlck",                    func_interlck },

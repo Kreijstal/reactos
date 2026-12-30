@@ -3585,6 +3585,69 @@ PspContextToWow64Context(
 }
 #endif
 
+/* Clears a TLS cell of a thread. The TEB belongs to the program: it can hold
+   any address or can be gone. */
+static
+VOID
+PspZeroTlsCell(
+    _In_ PEPROCESS Process,
+    _In_ PTEB Teb,
+    _In_ ULONG TlsIndex)
+{
+    if (TlsIndex >= TLS_MINIMUM_AVAILABLE + TLS_EXPANSION_SLOTS)
+        return;
+
+    _SEH2_TRY
+    {
+#ifdef _WIN64
+        /* The cells of a 32-bit program are in the 32-bit TEB. WOW64 uses those
+           of the 64-bit TEB for itself. */
+        if (Process->Wow64Process)
+        {
+            PTEB32 Teb32 = PS_GET_TEB32_FROM_TEB(Teb);
+            PULONG Cell32 = NULL;
+
+            if (TlsIndex < TLS_MINIMUM_AVAILABLE)
+                Cell32 = (PULONG)&Teb32->TlsSlots[TlsIndex];
+            else if (Teb32->TlsExpansionSlots)
+                Cell32 = (PULONG)UlongToPtr(Teb32->TlsExpansionSlots) + (TlsIndex - TLS_MINIMUM_AVAILABLE);
+
+            if (Cell32)
+            {
+                ProbeForWriteUlong(Cell32);
+                *Cell32 = 0;
+            }
+        }
+        else
+#endif
+        {
+            PVOID *Cell = NULL, *ExpansionSlots;
+
+            if (TlsIndex < TLS_MINIMUM_AVAILABLE)
+            {
+                Cell = &Teb->TlsSlots[TlsIndex];
+            }
+            else
+            {
+                ExpansionSlots = Teb->TlsExpansionSlots;
+                if (ExpansionSlots)
+                    Cell = &ExpansionSlots[TlsIndex - TLS_MINIMUM_AVAILABLE];
+            }
+
+            if (Cell)
+            {
+                ProbeForWritePointer(Cell);
+                *Cell = NULL;
+            }
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* Nothing to clear there */
+    }
+    _SEH2_END;
+}
+
 /*
  * The TEB keeps a copy of the thread's ideal processor that user mode reads
  * directly. The TEB belongs to the thread's process, so attach to it when
@@ -4384,28 +4447,7 @@ NtSetInformationThread(
                     /* Get the TEB */
                     Teb = ProcThread->Tcb.Teb;
                     if (Teb)
-                    {
-                        /* Check if we're in the expansion range */
-                        if (TlsIndex > TLS_MINIMUM_AVAILABLE - 1)
-                        {
-                            if (TlsIndex < (TLS_MINIMUM_AVAILABLE +
-                                            TLS_EXPANSION_SLOTS) - 1)
-                            {
-                                /* Check if we have expansion slots */
-                                PVOID* ExpansionSlots = Teb->TlsExpansionSlots;
-                                if (ExpansionSlots)
-                                {
-                                    /* Clear the index */
-                                    ExpansionSlots[TlsIndex - TLS_MINIMUM_AVAILABLE] = 0;
-                                }
-                            }
-                        }
-                        else
-                        {
-                            /* Clear the index */
-                            Teb->TlsSlots[TlsIndex] = NULL;
-                        }
-                    }
+                        PspZeroTlsCell(Process, Teb, (ULONG)TlsIndex);
 
                     /* Release rundown */
                     ExReleaseRundownProtection(&ProcThread->RundownProtect);

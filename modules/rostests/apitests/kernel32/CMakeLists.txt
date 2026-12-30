@@ -120,6 +120,7 @@ if(DLL_EXPORT_VERSION GREATER_EQUAL 0x0A00)
 endif()
 
 list(APPEND PCH_SKIP_SOURCE
+    TlsFree.c
     testlist.c)
 
 add_executable(kernel32_apitest

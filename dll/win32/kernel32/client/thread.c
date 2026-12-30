@@ -1440,6 +1440,7 @@ TlsFree(IN DWORD Index)
     PPEB Peb;
     ULONG TlsIndex;
     PVOID TlsBitmap;
+    ULONG CellIndex = Index;
     NTSTATUS Status;
 
     /* Acquire the PEB lock and grab the PEB */
@@ -1475,11 +1476,12 @@ TlsFree(IN DWORD Index)
     BitSet = RtlAreBitsSet(TlsBitmap, Index, 1);
     if (BitSet)
     {
-        /* Tell the kernel to free the TLS cells */
+        /* Tell the kernel to free the TLS cells. It wants the index of the
+           program, not the one in the expansion bitmap. */
         Status = NtSetInformationThread(NtCurrentThread(),
                                         ThreadZeroTlsCell,
-                                        &Index,
-                                        sizeof(DWORD));
+                                        &CellIndex,
+                                        sizeof(CellIndex));
         if (!NT_SUCCESS(Status))
         {
             BaseSetLastNTError(STATUS_INVALID_PARAMETER);
