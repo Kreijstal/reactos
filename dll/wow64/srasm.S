@@ -7,12 +7,26 @@ __readfsdword:
     mov eax, fs:[rcx]
     ret
 
+/*
+ * Both ways into 32-bit code keep the stack pointer of their 64-bit frame in
+ * the CPU area of the thread (WOW64_CPU_AREA.ReturnFrame) and the one of the
+ * frame before on the stack. No register does for this: an exception which the
+ * 32-bit code handles goes through 64-bit code, and the context it goes on with
+ * has no r8-r15.
+ */
+#define CPU_AREA_RETURN_FRAME HEX(2D0)
+
 PUBLIC EnterApc32
 EnterApc32:
     push r12
     push r13
     push r14
     push r15
+    mov rax, qword ptr gs:[HEX(30)]             /* native TEB */
+    mov rax, qword ptr [rax + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
+    push qword ptr [rax + CPU_AREA_RETURN_FRAME]
+    push rax
+    mov qword ptr [rax + CPU_AREA_RETURN_FRAME], rsp
 
     /* Match the Windows WoW64 transition register contract. */
     mov r15, rsp
@@ -48,7 +62,11 @@ l:
     push rax
     retf
 return64:
-    mov rsp, r15
+    mov rax, qword ptr gs:[HEX(30)]             /* native TEB */
+    mov rax, qword ptr [rax + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
+    mov rsp, qword ptr [rax + CPU_AREA_RETURN_FRAME]
+    pop rax
+    pop qword ptr [rax + CPU_AREA_RETURN_FRAME]
     pop r15
     pop r14
     pop r13
@@ -65,8 +83,8 @@ SetupFs:
  *
  * Calls 32-bit code that returns normally (an APC routine), on the current
  * stack, which is below 4 GB like every WoW64 thread stack. The 32-bit code
- * clobbers rbx/rbp/rsi/rdi (their upper halves too) and xmm6/xmm7; r12-r15
- * survive compat mode, so r14 keeps the 64-bit frame.
+ * clobbers rbx/rbp/rsi/rdi (their upper halves too) and xmm6/xmm7, and
+ * r12-r15 when it handles an exception.
  */
 PUBLIC Wow64CallFunction32
 Wow64CallFunction32:
@@ -81,7 +99,11 @@ Wow64CallFunction32:
     sub rsp, 40
     movdqu [rsp], xmm6
     movdqu [rsp + 16], xmm7
-    mov r14, rsp
+    mov rax, qword ptr gs:[HEX(30)]             /* native TEB */
+    mov rax, qword ptr [rax + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
+    mov r10, qword ptr [rax + CPU_AREA_RETURN_FRAME]
+    mov qword ptr [rsp + 32], r10
+    mov qword ptr [rax + CPU_AREA_RETURN_FRAME], rsp
 
     /* Copy the arguments to a 16-byte aligned 32-bit frame */
     mov r12d, ecx
@@ -113,7 +135,12 @@ Wow64CallFunction32Fixup:
     .byte HEX(0CB)                      /* retf -> CS=0x33 */
 
 Wow64CallFunction32Return64:
-    mov rsp, r14
+    /* eax = the return value */
+    mov r11, qword ptr gs:[HEX(30)]             /* native TEB */
+    mov r11, qword ptr [r11 + HEX(1480) + 8]    /* TlsSlots[WOW64_TLS_CPURESERVED] */
+    mov rsp, qword ptr [r11 + CPU_AREA_RETURN_FRAME]
+    mov r10, qword ptr [rsp + 32]
+    mov qword ptr [r11 + CPU_AREA_RETURN_FRAME], r10
     movdqu xmm6, [rsp]
     movdqu xmm7, [rsp + 16]
     add rsp, 40

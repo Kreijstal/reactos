@@ -159,6 +159,10 @@ Wow64CopyContext32To64(PCONTEXT pContext,
     pContext->SegGs = pContext32->SegGs;
     pContext->SegSs = 0x2B;
 
+    /* What these hold while 32-bit code runs (EnterApc32), as on Windows */
+    pContext->R12 = (ULONG_PTR)NtCurrentTeb();
+    pContext->R13 = (ULONG_PTR)NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
+
     /* The initial state: x87 extended precision with all exceptions masked */
     pContext->FltSave.ControlWord = 0x27F;
     pContext->FltSave.MxCsr = INITIAL_MXCSR;
@@ -2070,6 +2074,8 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
     USER_CALLBACK_FRAME frame;
     ULONG Args64[2];
     I386_CONTEXT Saved32;
+    PWOW64_CPU_AREA Cpu = NtCurrentTeb()->TlsSlots[WOW64_TLS_CPURESERVED];
+    ULONG64 ReturnFrame = Cpu ? Cpu->ReturnFrame : 0;
     
     /* The callback's own system calls overwrite the 32-bit state this
        thread's system call left; it is still in that call afterwards */
@@ -2117,6 +2123,9 @@ Wow64KiUserCallbackDispatcher(ULONG nCallback,
     NtCurrentTeb()->LastErrorValue = NtCurrentTeb32()->LastErrorValue;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_USERCALLBACKDATA] = frame.prev_frame;
     NtCurrentTeb()->TlsSlots[WOW64_TLS_TEMPLIST] = frame.temp_list;
+    /* NtCallbackReturn does not come back through Wow64CallFunction32 */
+    if (Cpu)
+        Cpu->ReturnFrame = ReturnFrame;
     Wow64RestoreCpuContext(&Saved32);
     return frame.status;
 }

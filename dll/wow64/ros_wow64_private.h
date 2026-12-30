@@ -303,7 +303,9 @@ typedef struct _WOW64_CPU_AREA
     USHORT Flags;
     USHORT Machine;
     I386_CONTEXT Context;
+    ULONG64 ReturnFrame; /* Where 32-bit code returns to, see srasm.S */
 } WOW64_CPU_AREA, *PWOW64_CPU_AREA;
+C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, ReturnFrame) == 0x2D0);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context) == 4);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context.Edi) == 4 + 0x9C);
 C_ASSERT(FIELD_OFFSET(WOW64_CPU_AREA, Context.Esp) == 4 + 0xC4);

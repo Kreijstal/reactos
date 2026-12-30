@@ -10,6 +10,7 @@ list(APPEND SOURCE
     ConsoleCtrlHandler.c
     CreateProcess.c
     CreateProcessDos.c
+    CallbackException.c
     CreateProcessWow64.c
     CreateRemoteThreadEx.c
     AppContainerPath.c
