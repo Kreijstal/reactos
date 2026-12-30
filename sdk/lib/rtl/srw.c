@@ -24,13 +24,11 @@
 #define InterlockedBitTestAndSetPointer(ptr,val) InterlockedBitTestAndSet64((PLONGLONG)ptr,(LONGLONG)val)
 #define InterlockedAddPointer(ptr,val) InterlockedAdd64((PLONGLONG)ptr,(LONGLONG)val)
 #define InterlockedAndPointer(ptr,val) InterlockedAnd64((PLONGLONG)ptr,(LONGLONG)val)
-#define InterlockedOrPointer(ptr,val) InterlockedOr64((PLONGLONG)ptr,(LONGLONG)val)
 #define _ONE 1LL
 #else
 #define InterlockedBitTestAndSetPointer(ptr,val) InterlockedBitTestAndSet((PLONG)ptr,(LONG)val)
 #define InterlockedAddPointer(ptr,val) InterlockedAdd((PLONG)ptr,(LONG)val)
 #define InterlockedAndPointer(ptr,val) InterlockedAnd((PLONG)ptr,(LONG)val)
-#define InterlockedOrPointer(ptr,val) InterlockedOr((PLONG)ptr,(LONG)val)
 #define _ONE 1L
 #endif
 
@@ -488,32 +486,30 @@ static PRTLP_SRWLOCK_WAITBLOCK
 NTAPI
 RtlpAcquireWaitBlockLock(IN OUT PRTL_SRWLOCK SRWLock)
 {
-    LONG_PTR PrevValue;
-    PRTLP_SRWLOCK_WAITBLOCK WaitBlock;
+    LONG_PTR CurrentValue;
 
     while (1)
     {
-        PrevValue = InterlockedOrPointer(&SRWLock->Ptr,
-                                         RTL_SRWLOCK_CONTENTION_LOCK);
+        CurrentValue = *(volatile LONG_PTR *)&SRWLock->Ptr;
 
-        if (!(PrevValue & RTL_SRWLOCK_CONTENTION_LOCK))
-            break;
+        /* Too bad, looks like the wait block was removed in the meanwhile.
+           Never set the bit then: the acquire and release paths of a lock
+           without waiters replace the whole value. They would drop the bit,
+           and clearing it afterwards could take the wait block lock away from
+           a thread that got it in between. */
+        if (!(CurrentValue & RTL_SRWLOCK_CONTENDED))
+            return NULL;
+
+        if (!(CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK) &&
+            (LONG_PTR)InterlockedCompareExchangePointer(&SRWLock->Ptr,
+                                                        (PVOID)(CurrentValue | RTL_SRWLOCK_CONTENTION_LOCK),
+                                                        (PVOID)CurrentValue) == CurrentValue)
+        {
+            return (PRTLP_SRWLOCK_WAITBLOCK)(CurrentValue & ~RTL_SRWLOCK_MASK);
+        }
 
         YieldProcessor();
     }
-
-    if (!(PrevValue & RTL_SRWLOCK_CONTENDED) ||
-        (PrevValue & ~RTL_SRWLOCK_MASK) == 0)
-    {
-        /* Too bad, looks like the wait block was removed in the
-           meanwhile, unlock again */
-        RtlpReleaseWaitBlockLock(SRWLock);
-        return NULL;
-    }
-
-    WaitBlock = (PRTLP_SRWLOCK_WAITBLOCK)(PrevValue & ~RTL_SRWLOCK_MASK);
-
-    return WaitBlock;
 }
 
 
@@ -575,11 +571,15 @@ NTAPI
 RtlpSRWLockSharedWakeSatisfied(IN PVOID Context1,
                                IN PVOID Context2)
 {
+    PRTL_SRWLOCK SRWLock = (PRTL_SRWLOCK)Context1;
     PRTLP_SRWLOCK_SHARED_WAKE WakeChain = (PRTLP_SRWLOCK_SHARED_WAKE)Context2;
 
-    UNREFERENCED_PARAMETER(Context1);
+    if (WakeChain->Wake == 0)
+        return FALSE;
 
-    return (WakeChain->Wake != 0);
+    /* We are woken before the lock value is written. Until then it is still
+       the one of the exclusive owner, and releasing the lock would fail. */
+    return (*(volatile LONG_PTR *)&SRWLock->Ptr & RTL_SRWLOCK_SHARED) != 0;
 }
 
 
@@ -622,8 +622,8 @@ RtlpAcquireSRWLockSharedWait(IN OUT PRTL_SRWLOCK SRWLock,
     PRTLP_SRWLOCK_SATISFIED Satisfied;
     ULONG SpinCount = RTLP_SRWLOCK_SPIN_COUNT;
 
-    /* When we queued a wait block of our own the lock value tells us nothing
-       about our own turn, so the wake node is the only thing to watch. */
+    /* When we queued a wait block of our own the lock value alone tells us
+       nothing about our own turn, so the wake node has to be set too. */
     Satisfied = (FirstWait != NULL) ? RtlpSRWLockSharedWakeSatisfied
                                     : RtlpSRWLockSharedSatisfied;
 
@@ -1104,18 +1104,6 @@ RtlReleaseSRWLockExclusive(IN OUT PRTL_SRWLOCK SRWLock)
                     break;
                 }
             }
-            else if (CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK)
-            {
-                /* Somebody else is holding the wait block lock. It is only ever
-                   held for a few instructions, so spin rather than act on this
-                   value: RtlpAcquireWaitBlockLock() sets the bit with an
-                   unconditional InterlockedOr *before* it can know whether there
-                   is a wait block at all, so a lock with no waiter is briefly
-                   observable as OWNED | CONTENTION_LOCK. Taking the fast path
-                   on that would write a value with the bit cleared, i.e. steal a
-                   lock this thread does not own -- and would trip the assert
-                   below on a perfectly healthy lock. */
-            }
             else
             {
                 /* This is a fast path, we can simply clear the RTL_SRWLOCK_OWNED
@@ -1162,15 +1150,7 @@ RtlTryAcquireSRWLockShared(PRTL_SRWLOCK SRWLock)
         }
         else if ((CurrentValue & (RTL_SRWLOCK_SHARED | RTL_SRWLOCK_CONTENDED)) == RTL_SRWLOCK_SHARED)
         {
-            /* Shared and nobody waiting: count one more shared owner. The
-               wait block lock bit is only ever set briefly here, by a thread
-               that finds no wait block and drops it again. */
-            if (CurrentValue & RTL_SRWLOCK_CONTENTION_LOCK)
-            {
-                YieldProcessor();
-                continue;
-            }
-
+            /* Shared and nobody waiting: count one more shared owner */
             ASSERT(CurrentValue & RTL_SRWLOCK_OWNED);
             NewValue = CurrentValue + ((LONG_PTR)1 << RTL_SRWLOCK_BITS);
         }

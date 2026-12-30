@@ -146,6 +146,7 @@ list(APPEND SOURCE
     RtlGetProductInfo.c
     RtlGetUnloadEventTrace.c
     RtlHandle.c
+    RtlSRWLock.c
     RtlImageDirectoryEntryToData.c
     RtlImageRvaToVa.c
     RtlInitializeContext.c
