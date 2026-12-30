@@ -111,6 +111,7 @@ bool degraded_wait = true;
 KEVENT mountmgr_thread_event;
 bool shutting_down = false;
 ERESOURCE boot_lock;
+FAST_MUTEX share_access_lock;
 bool is_windows_8;
 extern uint64_t boot_subvol;
 
@@ -2500,7 +2501,9 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
 
         ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
 
+        ExAcquireFastMutex(&share_access_lock);
         IoRemoveShareAccess(FileObject, &fcb->share_access);
+        ExReleaseFastMutex(&share_access_lock);
 
         FsRtlFastUnlockAll(&fcb->lock, FileObject, IoGetRequestorProcess(Irp), NULL);
 
@@ -6535,6 +6538,7 @@ NTSTATUS __stdcall DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_S
         WARN("PsCreateSystemThread returned %08lx\n", Status);
 
     ExInitializeResourceLite(&boot_lock);
+    ExInitializeFastMutex(&share_access_lock);
 
     Status = IoRegisterPlugPlayNotification(EventCategoryDeviceInterfaceChange, PNPNOTIFY_DEVICE_INTERFACE_INCLUDE_EXISTING_INTERFACES,
                                             (PVOID)&GUID_DEVINTERFACE_VOLUME, DriverObject, volume_notification, NULL, &notification_entry2);

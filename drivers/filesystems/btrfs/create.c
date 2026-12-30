@@ -22,6 +22,7 @@
 #include "crc32c.h"
 #include <ntddstor.h>
 
+extern FAST_MUTEX share_access_lock;
 extern PDEVICE_OBJECT master_devobj;
 extern tFsRtlGetEcpListFromIrp fFsRtlGetEcpListFromIrp;
 extern tFsRtlGetNextExtraCreateParameter fFsRtlGetNextExtraCreateParameter;
@@ -84,8 +85,6 @@ typedef struct {
     device_extension* Vcb;
     ACCESS_MASK granted_access;
     file_ref* fileref;
-    NTSTATUS Status;
-    KEVENT event;
 } oplock_context;
 
 fcb* create_fcb(device_extension* Vcb, POOL_TYPE pool_type) {
@@ -3004,6 +3003,33 @@ static __inline bool called_from_lxss() {
 #define called_from_lxss() false
 #endif
 
+// The share access belongs to the file and not to one of its links, so the number of
+// opens of a fileref says nothing about it.
+static NTSTATUS check_share_access(fcb* fcb, ACCESS_MASK access, ULONG share, PFILE_OBJECT FileObject, bool update) {
+    NTSTATUS Status;
+
+    ExAcquireFastMutex(&share_access_lock);
+    Status = IoCheckShareAccess(access, share, FileObject, &fcb->share_access, update);
+    ExReleaseFastMutex(&share_access_lock);
+
+    return Status;
+}
+
+static void remove_share_access(fcb* fcb, PFILE_OBJECT FileObject) {
+    ExAcquireFastMutex(&share_access_lock);
+    IoRemoveShareAccess(FileObject, &fcb->share_access);
+    ExReleaseFastMutex(&share_access_lock);
+}
+
+// For a file that this open has just created. Another open may have found it already;
+// then this one is counted along with it.
+static void set_share_access(fcb* fcb, ACCESS_MASK access, ULONG share, PFILE_OBJECT FileObject) {
+    ExAcquireFastMutex(&share_access_lock);
+    if (!NT_SUCCESS(IoCheckShareAccess(access, share, FileObject, &fcb->share_access, true)))
+        IoUpdateShareAccess(FileObject, &fcb->share_access);
+    ExReleaseFastMutex(&share_access_lock);
+}
+
 static NTSTATUS file_create(PIRP Irp, _Requires_lock_held_(_Curr_->tree_lock) _Requires_exclusive_lock_held_(_Curr_->fcb_lock) device_extension* Vcb,
                             PFILE_OBJECT FileObject, file_ref* related, bool loaded_related, PUNICODE_STRING fnus, ULONG disposition, ULONG options,
                             file_ref** existing_fileref, LIST_ENTRY* rollback) {
@@ -3143,8 +3169,7 @@ static NTSTATUS file_create(PIRP Irp, _Requires_lock_held_(_Curr_->tree_lock) _R
             goto end;
         }
 
-        IoSetShareAccess(IrpSp->Parameters.Create.SecurityContext->DesiredAccess, IrpSp->Parameters.Create.ShareAccess,
-                         FileObject, &fileref->fcb->share_access);
+        set_share_access(fileref->fcb, IrpSp->Parameters.Create.SecurityContext->DesiredAccess, IrpSp->Parameters.Create.ShareAccess, FileObject);
     } else {
         ACCESS_MASK granted_access;
 
@@ -3185,7 +3210,7 @@ static NTSTATUS file_create(PIRP Irp, _Requires_lock_held_(_Curr_->tree_lock) _R
             goto end;
         }
 
-        IoSetShareAccess(IrpSp->Parameters.Create.SecurityContext->DesiredAccess, IrpSp->Parameters.Create.ShareAccess, FileObject, &fileref->fcb->share_access);
+        set_share_access(fileref->fcb, IrpSp->Parameters.Create.SecurityContext->DesiredAccess, IrpSp->Parameters.Create.ShareAccess, FileObject);
 
         send_notification_fileref(fileref, options & FILE_DIRECTORY_FILE ? FILE_NOTIFY_CHANGE_DIR_NAME : FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_ADDED, NULL);
         queue_notification_fcb(fileref->parent, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_ACTION_MODIFIED, NULL);
@@ -3860,6 +3885,24 @@ static NTSTATUS open_file3(device_extension* Vcb, PIRP Irp, ACCESS_MASK granted_
     return STATUS_SUCCESS;
 }
 
+// Count the open and finish it
+static NTSTATUS open_file_shared(device_extension* Vcb, PIRP Irp, ACCESS_MASK granted_access, file_ref* fileref, LIST_ENTRY* rollback) {
+    NTSTATUS Status;
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+
+    Status = check_share_access(fileref->fcb, granted_access, IrpSp->Parameters.Create.ShareAccess, IrpSp->FileObject, true);
+    if (!NT_SUCCESS(Status)) {
+        TRACE("IoCheckShareAccess failed, returning %08lx\n", Status);
+        return Status;
+    }
+
+    Status = open_file3(Vcb, Irp, granted_access, fileref, rollback);
+    if (!NT_SUCCESS(Status))
+        remove_share_access(fileref->fcb, IrpSp->FileObject);
+
+    return Status;
+}
+
 static void __stdcall oplock_complete(PVOID Context, PIRP Irp) {
     NTSTATUS Status;
     LIST_ENTRY rollback;
@@ -3868,6 +3911,10 @@ static void __stdcall oplock_complete(PVOID Context, PIRP Irp) {
     device_extension* Vcb = ctx->Vcb;
 
     TRACE("(%p, %p)\n", Context, Irp);
+
+    // We can be called from any thread, e.g. the one that cancels the IRP
+
+    FsRtlEnterFileSystem();
 
     InitializeListHead(&rollback);
 
@@ -3879,7 +3926,23 @@ static void __stdcall oplock_complete(PVOID Context, PIRP Irp) {
     ExAcquireResourceSharedLite(&Vcb->fileref_lock, true);
 
     // FIXME - trans
-    Status = open_file3(Vcb, Irp, ctx->granted_access, ctx->fileref, &rollback);
+    Status = Irp->IoStatus.Status;
+
+    // The file might have been deleted while we were waiting
+    if (NT_SUCCESS(Status)) {
+        file_ref* sf = ctx->fileref;
+
+        while (sf) {
+            if (sf->delete_on_close) {
+                Status = STATUS_DELETE_PENDING;
+                break;
+            }
+            sf = sf->parent;
+        }
+    }
+
+    if (NT_SUCCESS(Status))
+        Status = open_file_shared(Vcb, Irp, ctx->granted_access, ctx->fileref, &rollback);
 
     if (!NT_SUCCESS(Status)) {
         free_fileref(ctx->fileref);
@@ -3928,14 +3991,13 @@ static void __stdcall oplock_complete(PVOID Context, PIRP Irp) {
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, NT_SUCCESS(Status) ? IO_DISK_INCREMENT : IO_NO_INCREMENT);
 
-    ctx->Status = Status;
+    ExFreePool(ctx);
 
-    KeSetEvent(&ctx->event, 0, false);
+    FsRtlExitFileSystem();
 }
 
 static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, file_ref* fileref, ACCESS_MASK* granted_access,
-                           PFILE_OBJECT FileObject, UNICODE_STRING* fn, ULONG options, PIRP Irp, LIST_ENTRY* rollback,
-                           oplock_context** opctx) {
+                           PFILE_OBJECT FileObject, UNICODE_STRING* fn, ULONG options, PIRP Irp, LIST_ENTRY* rollback) {
     NTSTATUS Status;
     file_ref* sf;
     bool readonly;
@@ -4075,10 +4137,10 @@ static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, fi
         goto end;
     }
 
-    if (fileref->open_count > 0) {
+    {
         oplock_context* ctx;
 
-        Status = IoCheckShareAccess(*granted_access, IrpSp->Parameters.Create.ShareAccess, FileObject, &fileref->fcb->share_access, false);
+        Status = check_share_access(fileref->fcb, *granted_access, IrpSp->Parameters.Create.ShareAccess, FileObject, false);
 
         if (!NT_SUCCESS(Status)) {
             if (Status == STATUS_SHARING_VIOLATION)
@@ -4099,16 +4161,13 @@ static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, fi
         ctx->Vcb = Vcb;
         ctx->granted_access = *granted_access;
         ctx->fileref = fileref;
-        KeInitializeEvent(&ctx->event, NotificationEvent, false);
 #ifdef __REACTOS__
         Status = FsRtlCheckOplock(fcb_oplock(fileref->fcb), Irp, ctx, (POPLOCK_WAIT_COMPLETE_ROUTINE) oplock_complete, NULL);
 #else
         Status = FsRtlCheckOplock(fcb_oplock(fileref->fcb), Irp, ctx, oplock_complete, NULL);
 #endif /* __REACTOS__ */
-        if (Status == STATUS_PENDING) {
-            *opctx = ctx;
+        if (Status == STATUS_PENDING) // oplock_complete owns the IRP, the fileref and ctx now
             return Status;
-        }
 
         ExFreePool(ctx);
 
@@ -4116,15 +4175,9 @@ static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, fi
             WARN("FsRtlCheckOplock returned %08lx\n", Status);
             goto end;
         }
+    }
 
-        IoUpdateShareAccess(FileObject, &fileref->fcb->share_access);
-    } else
-        IoSetShareAccess(*granted_access, IrpSp->Parameters.Create.ShareAccess, FileObject, &fileref->fcb->share_access);
-
-    Status = open_file3(Vcb, Irp, *granted_access, fileref, rollback);
-
-    if (!NT_SUCCESS(Status))
-        IoRemoveShareAccess(FileObject, &fileref->fcb->share_access);
+    Status = open_file_shared(Vcb, Irp, *granted_access, fileref, rollback);
 
 end:
     if (!NT_SUCCESS(Status))
@@ -4464,7 +4517,7 @@ NTSTATUS open_fileref_by_inode(_Requires_exclusive_lock_held_(_Curr_->fcb_lock) 
 }
 
 static NTSTATUS open_file(PDEVICE_OBJECT DeviceObject, _Requires_lock_held_(_Curr_->tree_lock) device_extension* Vcb, PIRP Irp,
-                          LIST_ENTRY* rollback, oplock_context** opctx) {
+                          LIST_ENTRY* rollback) {
     PFILE_OBJECT FileObject = NULL;
     ULONG RequestedDisposition;
     ULONG options;
@@ -4708,7 +4761,7 @@ loaded:
 
     if (NT_SUCCESS(Status)) { // file already exists
         Status = open_file2(Vcb, RequestedDisposition, fileref, &granted_access, FileObject, &fn,
-                            options, Irp, rollback, opctx);
+                            options, Irp, rollback);
     } else {
         file_ref* existing_file = NULL;
 
@@ -4718,7 +4771,7 @@ loaded:
             fileref = existing_file;
 
             Status = open_file2(Vcb, RequestedDisposition, fileref, &granted_access, FileObject, &fn,
-                                options, Irp, rollback, opctx);
+                                options, Irp, rollback);
         } else {
             Irp->IoStatus.Information = NT_SUCCESS(Status) ? FILE_CREATED : 0;
             granted_access = IrpSp->Parameters.Create.SecurityContext->DesiredAccess;
@@ -4838,7 +4891,6 @@ NTSTATUS __stdcall drv_create(IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp) {
     PIO_STACK_LOCATION IrpSp;
     device_extension* Vcb = DeviceObject->DeviceExtension;
     bool top_level, locked = false;
-    oplock_context* opctx = NULL;
 
     FsRtlEnterFileSystem();
 
@@ -5017,7 +5069,7 @@ NTSTATUS __stdcall drv_create(IN PDEVICE_OBJECT DeviceObject, IN PIRP Irp) {
 
         ExAcquireResourceSharedLite(&Vcb->fileref_lock, true);
 
-        Status = open_file(DeviceObject, Vcb, Irp, &rollback, &opctx);
+        Status = open_file(DeviceObject, Vcb, Irp, &rollback);
 
         if (!NT_SUCCESS(Status))
             do_rollback(Vcb, &rollback);
@@ -5038,12 +5090,6 @@ exit:
 
     if (locked)
         ExReleaseResourceLite(&Vcb->load_lock);
-
-    if (Status == STATUS_PENDING) {
-        KeWaitForSingleObject(&opctx->event, Executive, KernelMode, false, NULL);
-        Status = opctx->Status;
-        ExFreePool(opctx);
-    }
 
     TRACE("create returning %08lx\n", Status);
 
