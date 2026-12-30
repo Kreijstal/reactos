@@ -288,7 +288,7 @@ NtUserGetThreadState(
                 ret = ISMEX_SEND;
              else
              {
-                if (Message->CompletionCallback)
+                if (Message->CompletionCallback || (Message->flags & SMF_CALLBACKDIED))
                    ret = ISMEX_CALLBACK;
                 else
                    ret = ISMEX_NOTIFY;

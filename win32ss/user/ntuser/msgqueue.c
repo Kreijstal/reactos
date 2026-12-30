@@ -834,7 +834,12 @@ MsqForgetCallBackSender(PTHREADINFO pti)
       {
          RemoveEntryList(&Message->CallBackEntry);
          Message->ptiCallBackSender = NULL;
-         Message->CompletionCallback = NULL;
+         if (Message->CompletionCallback)
+         {
+            /* InSendMessageEx still tells it from a notification */
+            Message->flags |= SMF_CALLBACKDIED;
+            Message->CompletionCallback = NULL;
+         }
       }
    }
 }
@@ -965,8 +970,10 @@ co_MsqDispatchOneSentMessage(
    pti->pusmCurrent = Message;
 
    // Processing a message sent to it from another thread.
+   // The sender of a message that nobody waits for may be gone by now.
    if ( ( Message->ptiSender && pti != Message->ptiSender) ||
-        ( Message->ptiCallBackSender && pti != Message->ptiCallBackSender ))
+        ( Message->ptiCallBackSender && pti != Message->ptiCallBackSender ) ||
+        ( !Message->ptiSender && !Message->ptiCallBackSender ))
    {  // most likely, but, to be sure.
       pti->pcti->CTI_flags |= CTI_INSENDMESSAGE; // Let the user know...
    }
@@ -2723,7 +2730,7 @@ co_MsqReplyMessage( LRESULT lResult )
    if (Message->QS_Flags & QS_SMRESULT) return FALSE;
 
    //     SendMessageXxx  || Callback msg and not a notify msg
-   if (Message->ptiSender || Message->CompletionCallback)
+   if (Message->ptiSender || Message->CompletionCallback || (Message->flags & SMF_CALLBACKDIED))
    {
       Message->lResult = lResult;
       Message->QS_Flags |= QS_SMRESULT;

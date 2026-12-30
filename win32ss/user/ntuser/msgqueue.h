@@ -40,6 +40,7 @@ typedef struct _USER_SENT_MESSAGE
 #define SMF_SENDERDIED      0x00000004
 #define SMF_RECEIVERFREE    0x00000008
 #define SMF_RECEIVEDMESSAGE 0x00000010
+#define SMF_CALLBACKDIED    0x00000020 /* Sent with a callback, but its sender is gone */
 #define SMF_RECEIVERBUSY    0x00004000
 
 typedef struct _USER_MESSAGE_QUEUE

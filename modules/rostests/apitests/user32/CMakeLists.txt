@@ -69,6 +69,7 @@ list(APPEND SOURCE
     ScrollWindowEx.c
     SendMessageDestroy.c
     SendMessageTimeout.c
+    InSendMessageEx.c
     SetActiveWindow.c
     SetClassLongPtr.c
     SetCursorPos.c
