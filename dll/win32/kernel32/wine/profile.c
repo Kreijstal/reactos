@@ -148,6 +148,10 @@ static LSTATUS profile_RegOpenKeyExW( HKEY parent, LPCWSTR path, DWORD options, 
 
     UNREFERENCED_PARAMETER(options);
 
+    /* The mapping is a native key. Only the machine keys have two views. */
+    if (parent != HKEY_LOCAL_MACHINE)
+        access &= ~(KEY_WOW64_64KEY | KEY_WOW64_32KEY);
+
     if (profile_is_predefined( parent ))
     {
         status = profile_open_root( parent, &root );
@@ -157,7 +161,7 @@ static LSTATUS profile_RegOpenKeyExW( HKEY parent, LPCWSTR path, DWORD options, 
 
     RtlInitUnicodeString( &name, path );
     InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, parent, NULL );
-    status = NtOpenKey( &handle, access & ~(KEY_WOW64_64KEY | KEY_WOW64_32KEY), &attr );
+    status = NtOpenKey( &handle, access, &attr );
     if (root) NtClose( root );
     if (!NT_SUCCESS(status)) return RtlNtStatusToDosError( status );
     *ret = handle;
