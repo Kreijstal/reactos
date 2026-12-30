@@ -263,6 +263,7 @@ typedef struct _FDO_DEVICE_EXTENSION
     PHYSICAL_ADDRESS UncachedExtensionPhysicalBase;
     ULONG UncachedExtensionSize;
     PDMA_ADAPTER DmaAdapter;
+    ULONG NumberOfMapRegisters;
     PHW_PASSIVE_INITIALIZE_ROUTINE HwPassiveInitRoutine;
     PKINTERRUPT Interrupt;
     ULONG InterruptIrql;
@@ -311,6 +312,11 @@ typedef struct _FDO_DEVICE_EXTENSION
     PVOID ReservedSrbExtension;
     LONG ReserveInUse;
     STARVED_REQUEST_QUEUE StarvedRequests;
+
+    /* Buffers for the answers of a miniport without 64-bit DMA, see PortAllocateLowBuffers */
+    PUCHAR LowBuffers;
+    PHYSICAL_ADDRESS LowBuffersPhysical;
+    volatile LONG LowBuffersInUse;
 
     /*
      * FIXME: It REALLY should be cached here. The function pointers inside are extremely frequently
@@ -383,6 +389,11 @@ typedef struct _QUEUED_REQUEST_REFERENCE
     PIRP Irp;
     PSTOR_SCATTER_GATHER_LIST ScatterGatherList;
     PVOID MappedSystemVa;
+    /* The buffer below 4 GB that stands in for the one of the request, if LowBuffer is set */
+    PUCHAR LowBuffer;
+    PVOID CallerSystemVa;
+    PVOID CallerDataBuffer;
+    ULONG LowBufferLength;
     /* TODO: Nothing counts this down yet, a timer should call HwResetBus when it expires */
     ULONG TimeoutCounter;
     /*
@@ -434,6 +445,27 @@ VOID
 PortQueueStarvedRequest(
     _In_ PFDO_DEVICE_EXTENSION FdoExtension,
     _In_ PIRP Irp);
+
+VOID
+PortFreeLowBuffer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PUCHAR LowBuffer);
+
+BOOLEAN
+PortNeedsLowBuffer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PSCSI_REQUEST_BLOCK Srb,
+    _In_ PIRP Irp);
+
+PUCHAR
+PortAllocateLowBuffer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension);
+
+PSCATTER_GATHER_LIST
+PortBuildLowBufferList(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PUCHAR LowBuffer,
+    _In_ ULONG Length);
 
 VOID
 PortRetryStarvedRequest(

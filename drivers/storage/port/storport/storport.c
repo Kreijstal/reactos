@@ -975,6 +975,14 @@ StorPortExtendedFunction(
                 break;
             }
 
+            /* The buffer is another one for a miniport without 64-bit DMA */
+            if (RequestReference->CallerSystemVa != NULL)
+            {
+                *SystemAddress = RequestReference->LowBuffer;
+                Status = STOR_STATUS_SUCCESS;
+                break;
+            }
+
             Address = MmGetSystemAddressForMdlSafe(RequestReference->Irp->MdlAddress,
                                                    NormalPagePriority);
             if (Address == NULL)
@@ -1389,6 +1397,7 @@ StorPortGetUncachedExtension(
         IoGetDmaAdapter(DeviceExtension->PhysicalDevice, &DeviceDescription, &NumberOfMapRegisters);
 
     NT_ASSERT(DeviceExtension->DmaAdapter);
+    DeviceExtension->NumberOfMapRegisters = NumberOfMapRegisters;
 
     /* FIXME: AdapterInterfaceType is exposed here and I think it's convenient to initialize
        HwInitData in FDO extension right here. Needs review. */

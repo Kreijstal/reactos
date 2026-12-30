@@ -119,6 +119,11 @@ StorpSrbFreeRequestReference(
     Srb->OriginalRequest = RequestReference->Irp;
     FdoExtension = RequestReference->PdoExtension->FdoExtension;
 
+    if (RequestReference->LowBuffer != NULL)
+    {
+        PortFreeLowBuffer(FdoExtension, RequestReference->LowBuffer);
+    }
+
     if (RequestReference->FromReserve)
     {
         InterlockedExchange(&FdoExtension->ReserveInUse, 0);
@@ -277,6 +282,24 @@ PortPdoSrbAllocatePrivateContexts(
         }
     }
 
+    if (PortNeedsLowBuffer(FdoExtension, Srb, Irp))
+    {
+        RequestReference->LowBuffer = PortAllocateLowBuffer(FdoExtension);
+        if (RequestReference->LowBuffer == NULL)
+        {
+            NTSTATUS Status;
+
+            StorpSrbFreeRequestReference(Srb);
+            Status = PortPdoStarveRequest(FdoExtension, Srb, Irp);
+
+            /* The request that would retry this one may have completed in between */
+            if (FdoExtension->LowBuffersInUse == 0)
+                PortRetryStarvedRequest(FdoExtension);
+
+            return Status;
+        }
+    }
+
     /* Allocate SRB extension */
     if (SrbExtensionSize == 0)
     {
@@ -304,6 +327,28 @@ PortPdoSrbAllocatePrivateContexts(
     RtlZeroMemory(Srb->SrbExtension, SrbExtensionSize);
 
     return STATUS_SUCCESS;
+}
+
+
+/**
+ * @brief Completes a request whose buffer can't be mapped, which the miniport never sees.
+ * The caller may hold the flow control lock, so this goes the way of the miniport's completions.
+ */
+static
+VOID
+PortPdoFailUnmappedRequest(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PQUEUED_REQUEST_REFERENCE RequestReference,
+    _In_ NTSTATUS Status)
+{
+    PSCSI_REQUEST_BLOCK Srb = RequestReference->Srb;
+
+    DPRINT1("Can't map a transfer of 0x%lx bytes (Status 0x%lx)\n", Srb->DataTransferLength, Status);
+    Srb->SrbStatus = SRB_STATUS_INTERNAL_ERROR;
+    Srb->InternalStatus = Status;
+    Srb->DataTransferLength = 0;
+    InterlockedPushEntrySList(&FdoExtension->CompletionList, &RequestReference->CompletionEntry);
+    KeInsertQueueDpc(&FdoExtension->Device->Dpc, NULL, NULL);
 }
 
 
@@ -369,6 +414,35 @@ PortPdoIssueRequest(
             return STATUS_PENDING;
         }
 
+        if (RequestReference->LowBuffer != NULL)
+        {
+            RequestReference->CallerSystemVa = MmGetSystemAddressForMdlSafe(Irp->MdlAddress,
+                                                                            NormalPagePriority);
+            if (RequestReference->CallerSystemVa == NULL)
+            {
+                PortPdoFailUnmappedRequest(FdoExtension,
+                                           RequestReference,
+                                           STATUS_INSUFFICIENT_RESOURCES);
+                return STATUS_PENDING;
+            }
+
+            /* What the miniport does not write to stays as it is */
+            RequestReference->LowBufferLength = RequestReference->Srb->DataTransferLength;
+            RtlCopyMemory(RequestReference->LowBuffer,
+                          RequestReference->CallerSystemVa,
+                          RequestReference->LowBufferLength);
+            RequestReference->CallerDataBuffer = RequestReference->Srb->DataBuffer;
+            RequestReference->Srb->DataBuffer = RequestReference->LowBuffer;
+
+            PortPdoAfterBuildingScatterGatherList(FdoExtension->Device,
+                                                  RequestReference->Irp,
+                                                  PortBuildLowBufferList(FdoExtension,
+                                                                         RequestReference->LowBuffer,
+                                                                         RequestReference->LowBufferLength),
+                                                  RequestReference);
+            return STATUS_PENDING;
+        }
+
         /* Following call requires DISPATCH_LEVEL. */
         OldIrql = KfRaiseIrql(DISPATCH_LEVEL);
 
@@ -377,7 +451,7 @@ PortPdoIssueRequest(
         NT_ASSERT((RequestReference->Srb->SrbFlags & SRB_FLAGS_UNSPECIFIED_DIRECTION) !=
                   SRB_FLAGS_UNSPECIFIED_DIRECTION);
 
-        FdoExtension->DmaAdapter->DmaOperations->
+        Status = FdoExtension->DmaAdapter->DmaOperations->
             GetScatterGatherList(FdoExtension->DmaAdapter,
                                  FdoExtension->Device,
                                  RequestReference->Irp->MdlAddress,
@@ -386,6 +460,10 @@ PortPdoIssueRequest(
                                  PortPdoAfterBuildingScatterGatherList,
                                  (PVOID)RequestReference,
                                  RequestReference->WriteToDevice);
+        if (!NT_SUCCESS(Status))
+        {
+            PortPdoFailUnmappedRequest(FdoExtension, RequestReference, Status);
+        }
 
         /* Restore IRQL */
         KeLowerIrql(OldIrql);
@@ -802,7 +880,18 @@ PortCompleteRequest(
             Srb->PathId, Srb->TargetId, Srb->Lun, RequestReference, Srb, RequestReference->Irp, Srb->QueueTag);
 
     /* Return SG list resources back to system */
-    if (RequestReference->ScatterGatherList)
+    if (RequestReference->CallerSystemVa)
+    {
+        RtlCopyMemory(RequestReference->CallerSystemVa,
+                      RequestReference->LowBuffer,
+                      RequestReference->LowBufferLength);
+        Srb->DataBuffer = RequestReference->CallerDataBuffer;
+        RequestReference->ScatterGatherList = NULL;
+        PortFreeLowBuffer(FdoExtension, RequestReference->LowBuffer);
+        RequestReference->LowBuffer = NULL;
+        RequestReference->CallerSystemVa = NULL;
+    }
+    else if (RequestReference->ScatterGatherList)
     {
         FdoExtension->DmaAdapter->DmaOperations->
             PutScatterGatherList(FdoExtension->DmaAdapter,

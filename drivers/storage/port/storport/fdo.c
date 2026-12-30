@@ -161,6 +161,154 @@ PortFlushStarvedRequests(
     }
 }
 
+#define LOW_BUFFER_COUNT 8
+#define LOW_BUFFER_SIZE (64 * 1024)
+#define LOW_BUFFER_LIST_SIZE (PAGE_SIZE / LOW_BUFFER_COUNT)
+
+/**
+ * @brief Sets buffers below 4 GB aside for a miniport without 64-bit DMA.
+ *
+ * The HAL maps a buffer above 4 GB through another one and copies that back in the end. But a
+ * miniport writes many answers (INQUIRY, REPORT LUNS, READ CAPACITY) with the processor, into the
+ * buffer of the request, and the copy would overwrite them. Such requests get one of these
+ * buffers instead, which both the processor and the device can write to.
+ */
+static
+VOID
+PortAllocateLowBuffers(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
+{
+    PPHYSICAL_MEMORY_RANGE Ranges;
+    PHYSICAL_ADDRESS Highest, Zero;
+    BOOLEAN HighMemory = FALSE;
+    ULONG i;
+
+    if (FdoExtension->LowBuffers != NULL ||
+        FdoExtension->Miniport.IsVirtual ||
+        FdoExtension->DmaAdapter == NULL ||
+        FdoExtension->Miniport.PortConfig.MapBuffers == STOR_MAP_NO_BUFFERS ||
+        (FdoExtension->Miniport.PortConfig.Dma64BitAddresses &
+         (SCSI_DMA64_MINIPORT_SUPPORTED | SCSI_DMA64_MINIPORT_FULL64BIT_SUPPORTED)))
+    {
+        return;
+    }
+
+    Highest.QuadPart = 0xFFFFFFFF;
+    Ranges = MmGetPhysicalMemoryRanges();
+    if (Ranges == NULL)
+    {
+        return;
+    }
+    for (i = 0; Ranges[i].NumberOfBytes.QuadPart != 0; i++)
+    {
+        if (Ranges[i].BaseAddress.QuadPart + Ranges[i].NumberOfBytes.QuadPart - 1 > Highest.QuadPart)
+        {
+            HighMemory = TRUE;
+        }
+    }
+    ExFreePool(Ranges);
+    if (!HighMemory)
+    {
+        return;
+    }
+
+    /* The scatter/gather lists follow the buffers */
+    Zero.QuadPart = 0;
+    FdoExtension->LowBuffers =
+        MmAllocateContiguousMemorySpecifyCache(LOW_BUFFER_COUNT * LOW_BUFFER_SIZE + PAGE_SIZE,
+                                               Zero,
+                                               Highest,
+                                               Zero,
+                                               MmCached);
+    if (FdoExtension->LowBuffers == NULL)
+    {
+        DPRINT1("No memory below 4 GB for a miniport without 64-bit DMA\n");
+        return;
+    }
+    FdoExtension->LowBuffersPhysical = MmGetPhysicalAddress(FdoExtension->LowBuffers);
+    FdoExtension->LowBuffersInUse = 0;
+}
+
+/**
+ * @brief Whether the miniport may write to the buffer of the request with the processor.
+ */
+BOOLEAN
+PortNeedsLowBuffer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PSCSI_REQUEST_BLOCK Srb,
+    _In_ PIRP Irp)
+{
+    if (FdoExtension->LowBuffers == NULL ||
+        Irp->MdlAddress == NULL ||
+        !(Srb->SrbFlags & SRB_FLAGS_DATA_IN) ||
+        Srb->DataTransferLength == 0 ||
+        Srb->DataTransferLength > LOW_BUFFER_SIZE ||
+        Srb->DataTransferLength > MmGetMdlByteCount(Irp->MdlAddress))
+    {
+        return FALSE;
+    }
+
+    if (FdoExtension->Miniport.PortConfig.MapBuffers == STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE ||
+        Srb->Function != SRB_FUNCTION_EXECUTE_SCSI)
+    {
+        return TRUE;
+    }
+
+    switch (Srb->Cdb[0])
+    {
+        case SCSIOP_READ6:
+        case SCSIOP_READ:
+        case SCSIOP_READ12:
+        case SCSIOP_READ16:
+            return FALSE;
+    }
+    return TRUE;
+}
+
+PUCHAR
+PortAllocateLowBuffer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
+{
+    ULONG i;
+
+    for (i = 0; i < LOW_BUFFER_COUNT; i++)
+    {
+        if (!InterlockedBitTestAndSet(&FdoExtension->LowBuffersInUse, i))
+        {
+            return FdoExtension->LowBuffers + i * LOW_BUFFER_SIZE;
+        }
+    }
+    return NULL;
+}
+
+VOID
+PortFreeLowBuffer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PUCHAR LowBuffer)
+{
+    InterlockedBitTestAndReset(&FdoExtension->LowBuffersInUse,
+                               (ULONG)(LowBuffer - FdoExtension->LowBuffers) / LOW_BUFFER_SIZE);
+}
+
+PSCATTER_GATHER_LIST
+PortBuildLowBufferList(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PUCHAR LowBuffer,
+    _In_ ULONG Length)
+{
+    ULONG Offset = (ULONG)(LowBuffer - FdoExtension->LowBuffers);
+    PSCATTER_GATHER_LIST List;
+
+    List = (PSCATTER_GATHER_LIST)(FdoExtension->LowBuffers + LOW_BUFFER_COUNT * LOW_BUFFER_SIZE +
+                                  Offset / LOW_BUFFER_SIZE * LOW_BUFFER_LIST_SIZE);
+    List->NumberOfElements = 1;
+    List->Reserved = 0;
+    List->Elements[0].Address.QuadPart = FdoExtension->LowBuffersPhysical.QuadPart + Offset;
+    List->Elements[0].Length = Length;
+    List->Elements[0].Reserved = 0;
+    return List;
+}
+
 /**
  * @brief Reserves the memory a single request needs, so IO can still be issued out of pool.
  */
@@ -169,6 +317,8 @@ PortAllocateRequestReserve(
     _In_ PFDO_DEVICE_EXTENSION FdoExtension)
 {
     ULONG SrbExtensionSize = FdoExtension->Miniport.PortConfig.SrbExtensionSize;
+
+    PortAllocateLowBuffers(FdoExtension);
 
     FdoExtension->ReservedRequestReference =
         ExAllocatePoolWithTag(NonPagedPool,
@@ -205,6 +355,14 @@ VOID
 PortFreeRequestReserve(
     _In_ PFDO_DEVICE_EXTENSION FdoExtension)
 {
+    if (FdoExtension->LowBuffers != NULL)
+    {
+        MmFreeContiguousMemorySpecifyCache(FdoExtension->LowBuffers,
+                                           LOW_BUFFER_COUNT * LOW_BUFFER_SIZE + PAGE_SIZE,
+                                           MmCached);
+        FdoExtension->LowBuffers = NULL;
+    }
+
     if (FdoExtension->ReservedSrbExtension != NULL)
     {
         ExFreePoolWithTag(FdoExtension->ReservedSrbExtension, TAG_SRB_EXTENSION);
@@ -667,6 +825,13 @@ PortFdoStartDevice(
     }
     else
     {
+        /* The HAL refuses to map a transfer with more pages than it has map registers for */
+        if (DeviceExtension->DmaAdapter != NULL &&
+            DeviceExtension->Miniport.PortConfig.NumberOfPhysicalBreaks > DeviceExtension->NumberOfMapRegisters)
+        {
+            DeviceExtension->Miniport.PortConfig.NumberOfPhysicalBreaks = DeviceExtension->NumberOfMapRegisters;
+        }
+
         /* SrbExtensionSize is only known once the miniport is up */
         PortAllocateRequestReserve(DeviceExtension);
     }
