@@ -100,6 +100,7 @@ typedef struct _NTFS_CHK_OPTIONS {
     int CheckOnlyIfDirty;    /* skip full scan if the volume is not dirty    */
     NTFS_CHK_MSGFN Message;   /* user-facing message sink (may be NULL)       */
     void *MessageCtx;         /* opaque context passed to Message             */
+    ULONGLONG CurrentTime;    /* NT time for created directories, 0 = unknown */
 } NTFS_CHK_OPTIONS;
 
 typedef struct _NTFS_CHK_RESULT {

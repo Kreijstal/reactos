@@ -690,6 +690,7 @@ static int chk_volume_pass(const MKNTFS_IO *io, const NTFS_CHK_OPTIONS *opt,
         { res->ExitStatus = 1; return -1; }
     memset(c, 0, sizeof(*c));
     c->Io = io;
+    c->CurrentTime = opt->CurrentTime;
 
 #if !defined(NTOS_MODE_USER)
     chk_verbose = opt->Verbose;

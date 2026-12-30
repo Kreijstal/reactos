@@ -4,6 +4,7 @@
  * PURPOSE:     Native I/O adapter for the offline consistency checker
  */
 #include <ndk/umtypes.h>
+#include <ndk/kefuncs.h>
 #include <ndk/iofuncs.h>
 #include <ndk/obfuncs.h>
 #include <ndk/rtlfuncs.h>
@@ -230,6 +231,7 @@ NtfsChkdsk(PUNICODE_STRING DriveRoot, PFMIFSCALLBACK Callback,
     NTFS_CHK_RESULT *Result;
     NTSTATUS Status, UnlockStatus;
     ACCESS_MASK Access;
+    LARGE_INTEGER SystemTime;
     BOOLEAN Locked = FALSE;
     int Rc = -1;
 
@@ -294,6 +296,8 @@ NtfsChkdsk(PUNICODE_STRING DriveRoot, PFMIFSCALLBACK Callback,
     Options.FixErrors = FixErrors;
     Options.Verbose = Verbose;
     Options.CheckOnlyIfDirty = CheckOnlyIfDirty;
+    NtQuerySystemTime(&SystemTime);
+    Options.CurrentTime = SystemTime.QuadPart;
     if (Callback != NULL)
     {
         ULONG Percent = 0;

@@ -134,6 +134,7 @@ typedef struct _CHK_CTX {
      * CRF_INDEX_BAD on a directory that verified clean, would corrupt the
      * state the remaining repair stages run on. */
     int        WalkVerifyOnly;
+    ULONGLONG  CurrentTime;            /* NT time, 0 if the caller has none  */
 } CHK_CTX;
 
 /* ---- bitmap bit accessors on a byte buffer ---- */

@@ -2779,6 +2779,8 @@ int chk_recover_orphans(CHK_CTX *c, NTFS_CHK_RESULT *res)
         rootRef = NtfsChkMftReference(FILE_Root, rootSeq ? rootSeq : 1);
     }
     chk_orphan_root_si(c, &rootSecId, &rootTime);
+    if (c->CurrentTime != 0)
+        rootTime = c->CurrentTime;
 
     /* 3. Build the found.NNN directory record and write it FIRST (so the later
      *    root rebuild sees its $FILE_NAME on disk). */
