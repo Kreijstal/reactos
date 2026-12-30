@@ -653,9 +653,10 @@ MMixerSetGetVolumeControlDetails(
     LPMIXERLINE_EXT MixerLine)
 {
     LPMIXERCONTROLDETAILS_UNSIGNED Input;
-    LONG MaxRange, Value;
-    ULONG Channel;
-    MIXER_STATUS Status;
+    LONG MaxRange, Value = 0;
+    ULONG Channel, Channels;
+    BOOLEAN Uniform;
+    MIXER_STATUS Status = MM_STATUS_INVALID_PARAMETER;
     LPMIXERVOLUME_DATA VolumeData;
 
     if (MixerControlDetails->cbDetails != sizeof(MIXERCONTROLDETAILS_UNSIGNED))
@@ -673,19 +674,32 @@ MMixerSetGetVolumeControlDetails(
     /* Get maximum available range */
     MaxRange = VolumeData->SignedMaximum - VolumeData->SignedMinimum;
 
+    /* A single value sets all channels of the line */
+    Uniform = (bSet && MixerControlDetails->cChannels == 1);
+    Channels = Uniform ? max(MixerLine->Line.cChannels, 1) : MixerControlDetails->cChannels;
+
     /* Loop for each channel */
-    for (Channel = 0; Channel < MixerControlDetails->cChannels; Channel++)
+    for (Channel = 0; Channel < Channels; Channel++)
     {
         if (bSet)
         {
             /* FIXME SEH */
             /* Convert from logical units (0 - 0xFFFF) to hardware range (DB) */
-            Value = (LONG)(((INT64)min(Input[Channel].dwValue, 0xFFFF) * MaxRange + 0x7FFF) / 0xFFFF +
+            Value = (LONG)(((INT64)min(Input[Uniform ? 0 : Channel].dwValue, 0xFFFF) * MaxRange + 0x7FFF) / 0xFFFF +
                            VolumeData->SignedMinimum);
         }
 
         /* Get/set control details */
         Status = MMixerSetGetControlDetails(MixerContext, MixerControl->hDevice, NodeId, bSet, KSPROPERTY_AUDIO_VOLUMELEVEL, Channel, &Value);
+        if (Status != MM_STATUS_SUCCESS)
+        {
+            if (!Uniform || Channel == 0)
+                return Status;
+
+            /* The node has fewer channels than the line: all of them are set */
+            Status = MM_STATUS_SUCCESS;
+            break;
+        }
 
         if (!bSet)
         {

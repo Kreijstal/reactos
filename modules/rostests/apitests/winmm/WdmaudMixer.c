@@ -167,6 +167,27 @@ static ULONG CountEvents(HANDLE Handle)
 
 #define IsSet(Event) (WaitForSingleObject(Event, 0) == WAIT_OBJECT_0)
 
+static void TestChannels(void)
+{
+    DWORD Values[2] = { 0x4000, 0xC000 };
+    DWORD Single;
+
+    ok(AccessVolume(IOCTL_SETCONTROLDETAILS, 2, sizeof(DWORD), Values), "Setting two channels failed: %lu\n", GetLastError());
+    ZeroMemory(Values, sizeof(Values));
+    ok(AccessVolume(IOCTL_GETCONTROLDETAILS, 2, sizeof(DWORD), Values), "Getting two channels failed: %lu\n", GetLastError());
+    ok(Values[0] < Values[1], "Got 0x%lx and 0x%lx\n", Values[0], Values[1]);
+
+    /* One value is for all channels */
+    ok(SetVolume(0x8000), "Setting the volume failed: %lu\n", GetLastError());
+    Values[0] = Values[1] = 0;
+    ok(AccessVolume(IOCTL_GETCONTROLDETAILS, 2, sizeof(DWORD), Values), "Getting two channels failed: %lu\n", GetLastError());
+    ok(Values[0] > 0x4000 && Values[0] < 0xC000, "Got 0x%lx\n", Values[0]);
+    ok(Values[0] == Values[1], "Got 0x%lx and 0x%lx\n", Values[0], Values[1]);
+
+    ok(AccessVolume(IOCTL_GETCONTROLDETAILS, 1, sizeof(Single), &Single), "Getting one channel failed: %lu\n", GetLastError());
+    ok(Single == Values[0], "Got 0x%lx, expected 0x%lx\n", Single, Values[0]);
+}
+
 static void TestEvents(void)
 {
     HANDLE Event[2], Handle[2];
@@ -302,6 +323,7 @@ START_TEST(WdmaudMixer)
     }
 
     ok(AccessVolume(IOCTL_GETCONTROLDETAILS, 1, sizeof(Original), &Original), "Getting the volume failed: %lu\n", GetLastError());
+    TestChannels();
     TestEvents();
     TestBadBuffers(LineId);
     TestBadOpen();
