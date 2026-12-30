@@ -10,6 +10,7 @@ list(APPEND SOURCE
     ConsoleCtrlHandler.c
     CreateProcess.c
     CreateProcessDos.c
+    BindIoCompletionCallback.c
     CallbackException.c
     ChildProcess.c
     CreateProcessWow64.c

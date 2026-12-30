@@ -679,8 +679,9 @@ RtlpWorkerThreadProc(IN PVOID Parameter)
 
             _SEH2_TRY
             {
-                /* Call the APC routine */
-                ApcRoutine(NULL,
+                /* Call the APC routine, or the completion callback of a file
+                   (NTSTATUS, transferred bytes, overlapped) */
+                ApcRoutine(UlongToPtr(IoStatusBlock.Status),
                            (PVOID)IoStatusBlock.Information,
                            SystemArgument2);
             }
@@ -796,6 +797,35 @@ Failure:
     return Status;
 }
 
+/* Called with ThreadPoolLock held */
+static NTSTATUS
+RtlpGrowWorkerThreads(VOID)
+{
+    LONG FreeWorkers;
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    /* FIXME - We should optimize the algorithm used to determine whether to grow the thread pool! */
+
+    FreeWorkers = ThreadPoolWorkerThreads - ThreadPoolWorkerThreadsLongRequests;
+
+    /* See if it's a good idea to grow the pool */
+    if (ThreadPoolWorkerThreads < MAX_WORKERTHREADS &&
+        (FreeWorkers <= 0 || ThreadPoolWorkerThreads - ThreadPoolWorkerThreadsRequests < WORKERTHREAD_CREATION_THRESHOLD))
+    {
+        /* Grow the thread pool */
+        Status = RtlpStartWorkerThread(FALSE);
+
+        if (!NT_SUCCESS(Status) && *((volatile LONG*)&ThreadPoolWorkerThreads) != 0)
+        {
+            /* We failed to create the thread, but there's at least one there so
+               we can at least queue the request */
+            Status = STATUS_SUCCESS;
+        }
+    }
+
+    return Status;
+}
+
 /*
  * @implemented
  */
@@ -883,24 +913,7 @@ RtlQueueWorkItem(IN WORKERCALLBACKFUNC Function,
         }
         else
         {
-            /* FIXME - We should optimize the algorithm used to determine whether to grow the thread pool! */
-
-            FreeWorkers = ThreadPoolWorkerThreads - ThreadPoolWorkerThreadsLongRequests;
-
-            /* See if it's a good idea to grow the pool */
-            if (ThreadPoolWorkerThreads < MAX_WORKERTHREADS &&
-                (FreeWorkers <= 0 || ThreadPoolWorkerThreads - ThreadPoolWorkerThreadsRequests < WORKERTHREAD_CREATION_THRESHOLD))
-            {
-                /* Grow the thread pool */
-                Status = RtlpStartWorkerThread(FALSE);
-
-                if (!NT_SUCCESS(Status) && *((volatile LONG*)&ThreadPoolWorkerThreads) != 0)
-                {
-                    /* We failed to create the thread, but there's at least one there so
-                       we can at least queue the request */
-                    Status = STATUS_SUCCESS;
-                }
-            }
+            Status = RtlpGrowWorkerThreads();
 
             if (NT_SUCCESS(Status))
             {
@@ -929,7 +942,7 @@ Cleanup:
 }
 
 /*
- * @unimplemented
+ * @implemented
  */
 NTSTATUS
 NTAPI
@@ -943,6 +956,9 @@ RtlSetIoCompletionCallback(IN HANDLE FileHandle,
 
     DPRINT("RtlSetIoCompletionCallback(0x%p, 0x%p, 0x%x)\n", FileHandle, Callback, Flags);
 
+    if (!FileHandle || Flags)
+        return STATUS_INVALID_PARAMETER;
+
     /* Initialize the thread pool if not already initialized */
     if (!IsThreadPoolInitialized())
     {
@@ -950,6 +966,16 @@ RtlSetIoCompletionCallback(IN HANDLE FileHandle,
         if (!NT_SUCCESS(Status))
             return Status;
     }
+
+    /* The worker threads call the callback, there must be one */
+    Status = RtlEnterCriticalSection(&ThreadPoolLock);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = RtlpGrowWorkerThreads();
+    RtlLeaveCriticalSection(&ThreadPoolLock);
+    if (!NT_SUCCESS(Status))
+        return Status;
 
     FileCompletionInfo.Port = ThreadPoolCompletionPort;
     FileCompletionInfo.Key = (PVOID)Callback;

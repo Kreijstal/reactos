@@ -15,6 +15,7 @@ extern void func_PseudoConsole(void);
 #endif
 extern void func_CreateProcess(void);
 extern void func_CreateProcessDos(void);
+extern void func_BindIoCompletionCallback(void);
 extern void func_CallbackException(void);
 extern void func_ChildProcess(void);
 extern void func_CreateProcessWow64(void);
@@ -131,6 +132,7 @@ const struct test winetest_testlist[] =
 #endif
     { "CreateProcess",               func_CreateProcess },
     { "CreateProcessDos",            func_CreateProcessDos },
+    { "BindIoCompletionCallback",    func_BindIoCompletionCallback },
     { "CallbackException",           func_CallbackException },
     { "ChildProcess",                func_ChildProcess },
     { "CreateProcessWow64",          func_CreateProcessWow64 },
