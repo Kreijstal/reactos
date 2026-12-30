@@ -5174,8 +5174,8 @@ MmMapViewOfSection(
     /* A non-zero ZeroBits constrains a blind placement to the low part of the
      * address space. NtMapViewOfSection has already validated the value, so a
      * failed translation here simply leaves the placement unconstrained. */
-    if (ZeroBits != 0)
-        (VOID)MiZeroBitsToHighestAddress(ZeroBits, &HighestAddress);
+    if ((ZeroBits != 0) && MiZeroBitsToHighestAddress(ZeroBits, &HighestAddress))
+        HighestAddress = MiLimitHighestAddress(Process, HighestAddress);
 
     if (PsGetCurrentProcess() != Process)
     {

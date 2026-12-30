@@ -700,6 +700,26 @@ MiZeroBitsToHighestAddress(
     _Out_ PULONG_PTR HighestAddress
 );
 
+/* The last 64 KB below 2 GB (4 GB) are not usable by a 32-bit program, but
+   zero bits can't express that limit */
+FORCEINLINE
+ULONG_PTR
+MiLimitHighestAddress(
+    _In_ PEPROCESS Process,
+    _In_ ULONG_PTR HighestAddress)
+{
+#ifdef _WIN64
+    if ((Process->Wow64Process != NULL) &&
+        ((HighestAddress == 0x7FFFFFFF) || (HighestAddress == 0xFFFFFFFF)))
+    {
+        HighestAddress -= MM_VIRTMEM_GRANULARITY;
+    }
+#else
+    UNREFERENCED_PARAMETER(Process);
+#endif
+    return HighestAddress;
+}
+
 /* npool.c *******************************************************************/
 
 CODE_SEG("INIT")

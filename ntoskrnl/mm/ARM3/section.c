@@ -1647,6 +1647,8 @@ MiMapViewOfDataSection(
      * NtMapViewOfSection would have rejected falls back to the legacy shift. */
     if (ZeroBits == 0 || !MiZeroBitsToHighestAddress(ZeroBits, &HighestVadAddress))
         HighestVadAddress = MAXULONG_PTR >> ZeroBits;
+    else
+        HighestVadAddress = MiLimitHighestAddress(Process, HighestVadAddress);
 
     /* Insert the VAD */
     Status = MiInsertVadEx((PMMVAD)Vad,

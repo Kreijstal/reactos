@@ -5947,6 +5947,7 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
                     Status = STATUS_INVALID_PARAMETER_3;
                     goto FailPathNoLock;
                 }
+                HighestAddress = MiLimitHighestAddress(Process, HighestAddress);
                 if ((Requirements != NULL) && (Requirements->HighestEndingAddress != NULL))
                     HighestAddress = min(HighestAddress, (ULONG_PTR)Requirements->HighestEndingAddress);
             }
