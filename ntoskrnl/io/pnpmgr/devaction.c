@@ -276,8 +276,9 @@ IopCreateDeviceInstancePath(
         {
             DPRINT1("IopQueryDeviceCapabilities() failed (Status 0x%08lx)\n", Status);
         }
-        RtlFreeUnicodeString(&DeviceId);
-        return Status;
+
+        /* A bus driver need not know them: then the device has no special ones */
+        RtlZeroMemory(&DeviceCapabilities, sizeof(DeviceCapabilities));
     }
 
     /* This bit is only check after enumeration */
