@@ -178,6 +178,7 @@ INT CommandDelete (LPTSTR);
 INT CommandDelay (LPTSTR);
 
 /* Prototypes for DIR.C */
+VOID FileTimeToDisplayTime(const FILETIME *, LPSYSTEMTIME);
 INT FormatDate (TCHAR *, LPSYSTEMTIME, BOOL);
 INT FormatTime (TCHAR *, LPSYSTEMTIME);
 INT CommandDir (LPTSTR);

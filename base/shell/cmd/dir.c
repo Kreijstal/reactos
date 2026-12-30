@@ -669,34 +669,43 @@ DirValidateVolumeRoot(LPCTSTR szPath)
 }
 
 
+/* Converts the time of a file for the output. A time that cannot be converted,
+ * like none at all to the west of Greenwich, becomes the first valid one. */
+VOID
+FileTimeToDisplayTime(const FILETIME *lpFileTime, LPSYSTEMTIME lpSystemTime)
+{
+    FILETIME ft;
+
+    if (!FileTimeToLocalFileTime(lpFileTime, &ft) ||
+        !FileTimeToSystemTime(&ft, lpSystemTime))
+    {
+        ZeroMemory(&ft, sizeof(ft));
+        FileTimeToSystemTime(&ft, lpSystemTime);
+    }
+}
+
 static VOID
 DirPrintFileDateTime(TCHAR *lpDate,
                      TCHAR *lpTime,
                      LPWIN32_FIND_DATA lpFile,
                      LPDIRSWITCHFLAGS lpFlags)
 {
-    FILETIME ft;
     SYSTEMTIME dt;
 
     /* Select the right time field */
     switch (lpFlags->stTimeField.eTimeField)
     {
         case TF_CREATIONDATE:
-            if (!FileTimeToLocalFileTime(&lpFile->ftCreationTime, &ft))
-                return;
-            FileTimeToSystemTime(&ft, &dt);
+            FileTimeToDisplayTime(&lpFile->ftCreationTime, &dt);
             break;
 
         case TF_LASTACCESSEDDATE :
-            if (!FileTimeToLocalFileTime(&lpFile->ftLastAccessTime, &ft))
-                return;
-            FileTimeToSystemTime(&ft, &dt);
+            FileTimeToDisplayTime(&lpFile->ftLastAccessTime, &dt);
             break;
 
         case TF_MODIFIEDDATE:
-            if (!FileTimeToLocalFileTime(&lpFile->ftLastWriteTime, &ft))
-                return;
-            FileTimeToSystemTime(&ft, &dt);
+        default:
+            FileTimeToDisplayTime(&lpFile->ftLastWriteTime, &dt);
             break;
     }
 

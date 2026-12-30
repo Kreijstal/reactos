@@ -1212,10 +1212,8 @@ GetEnhancedVar(
         }
         if (Modifiers & M_TIME)
         {
-            FILETIME ft;
             SYSTEMTIME st;
-            FileTimeToLocalFileTime(&w32fd.ftLastWriteTime, &ft);
-            FileTimeToSystemTime(&ft, &st);
+            FileTimeToDisplayTime(&w32fd.ftLastWriteTime, &st);
 
             Out += FormatDate(Out, &st, TRUE);
             *Out++ = _T(' ');
