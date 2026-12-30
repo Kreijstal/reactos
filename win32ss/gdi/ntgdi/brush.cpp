@@ -451,6 +451,14 @@ NtGdiCreateDIBBrush(
         return NULL;
     }
 
+    /* There is no DIB without a header */
+    if (cj < sizeof(BITMAPINFOHEADER))
+    {
+        ERR("Invalid size: %u\n", cj);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+
     /* Allocate a buffer for the packed DIB */
     pvPackedDIB = ExAllocatePoolWithTag(PagedPool, cj, GDITAG_TEMP);
     if (pvPackedDIB == NULL)

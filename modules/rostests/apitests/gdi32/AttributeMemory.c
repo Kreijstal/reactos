@@ -11,6 +11,8 @@ typedef HRGN (APIENTRY *FN_NtGdiExtCreateRegion)(LPXFORM, DWORD, LPRGNDATA);
 
 PGDI_TABLE_ENTRY WINAPI GdiQueryTable(VOID);
 
+typedef HBRUSH (APIENTRY *FN_NtGdiCreateDIBBrush)(PVOID, FLONG, UINT, BOOL, BOOL, PVOID);
+
 static HRGN Regions[4000];
 
 static
@@ -149,9 +151,34 @@ TestExtCreateRegion(VOID)
     DeleteObject(hRgn);
 }
 
+static
+VOID
+TestCreateDIBBrush(VOID)
+{
+    FN_NtGdiCreateDIBBrush pNtGdiCreateDIBBrush;
+    BITMAPINFOHEADER Header = { sizeof(Header), 1, 1, 1, 32, BI_RGB };
+    HBRUSH hBrush;
+    UINT Size;
+
+    pNtGdiCreateDIBBrush = (FN_NtGdiCreateDIBBrush)GetProcAddress(LoadLibraryW(L"win32u.dll"),
+                                                                 "NtGdiCreateDIBBrush");
+    if (!pNtGdiCreateDIBBrush)
+    {
+        skip("NtGdiCreateDIBBrush is not available\n");
+        return;
+    }
+
+    for (Size = 0; Size <= sizeof(Header); Size += 4)
+    {
+        hBrush = pNtGdiCreateDIBBrush(&Header, DIB_RGB_COLORS, Size, FALSE, FALSE, &Header);
+        ok(hBrush == NULL, "%u: accepted\n", Size);
+    }
+}
+
 START_TEST(AttributeMemory)
 {
     TestExtCreateRegion();
+    TestCreateDIBBrush();
     TestNoMemory();
     TestProtection();
 }
