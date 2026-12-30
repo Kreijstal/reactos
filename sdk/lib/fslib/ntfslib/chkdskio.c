@@ -12,12 +12,30 @@
 #define NDEBUG
 #include <debug.h>
 
+/*
+ * The checker asks for one file record at a time. For the repair the volume is
+ * locked and dismounted, so every request goes to the disk. Keep the blocks
+ * around the last requests here.
+ */
+#define NTFS_CHECK_CACHE_BLOCK 0x10000
+#define NTFS_CHECK_CACHE_SLOTS 16
+
+typedef struct _NTFS_CHECK_CACHE_SLOT
+{
+    ULONGLONG Offset;
+    ULONG LastUse;
+    BOOLEAN Valid;
+} NTFS_CHECK_CACHE_SLOT;
+
 typedef struct _NTFS_CHECK_CONTEXT
 {
     HANDLE Handle;
     ULONG SectorSize;
     NTSTATUS FailureStatus;
     PFMIFSCALLBACK Callback;
+    PUCHAR CacheData;           /* Optional, one block for every slot */
+    ULONG CacheClock;
+    NTFS_CHECK_CACHE_SLOT Cache[NTFS_CHECK_CACHE_SLOTS];
 } NTFS_CHECK_CONTEXT;
 
 static int
@@ -80,15 +98,96 @@ Failure:
     return -1;
 }
 
+/* Returns the data of a block, or NULL if it cannot be read as a whole */
+static PUCHAR
+NtfsCheckGetBlock(NTFS_CHECK_CONTEXT *Context, ULONGLONG Offset)
+{
+    IO_STATUS_BLOCK Iosb;
+    LARGE_INTEGER Position;
+    NTSTATUS Status;
+    PUCHAR Data;
+    ULONG i, Slot = 0;
+
+    for (i = 0; i < NTFS_CHECK_CACHE_SLOTS; i++)
+    {
+        if (Context->Cache[i].Valid && Context->Cache[i].Offset == Offset)
+        {
+            Context->Cache[i].LastUse = ++Context->CacheClock;
+            return Context->CacheData + i * NTFS_CHECK_CACHE_BLOCK;
+        }
+
+        /* Replace an empty slot, or the one that was not used for the longest time */
+        if (Context->Cache[Slot].Valid &&
+            (!Context->Cache[i].Valid ||
+             Context->CacheClock - Context->Cache[i].LastUse >
+             Context->CacheClock - Context->Cache[Slot].LastUse))
+        {
+            Slot = i;
+        }
+    }
+
+    Data = Context->CacheData + Slot * NTFS_CHECK_CACHE_BLOCK;
+    Context->Cache[Slot].Valid = FALSE;
+    Position.QuadPart = (LONGLONG)Offset;
+    Status = NtReadFile(Context->Handle, NULL, NULL, NULL, &Iosb,
+                        Data, NTFS_CHECK_CACHE_BLOCK, &Position, NULL);
+    if (!NT_SUCCESS(Status) || Iosb.Information != NTFS_CHECK_CACHE_BLOCK)
+        return NULL;
+
+    Context->Cache[Slot].Offset = Offset;
+    Context->Cache[Slot].LastUse = ++Context->CacheClock;
+    Context->Cache[Slot].Valid = TRUE;
+    return Data;
+}
+
+static VOID
+NtfsCheckForgetBlocks(NTFS_CHECK_CONTEXT *Context, ULONGLONG Offset, ULONG Length)
+{
+    ULONG i;
+
+    /* An unaligned write rewrites whole sectors, they are in the same blocks */
+    for (i = 0; i < NTFS_CHECK_CACHE_SLOTS; i++)
+    {
+        if (Context->Cache[i].Valid &&
+            Context->Cache[i].Offset < Offset + Length &&
+            Offset < Context->Cache[i].Offset + NTFS_CHECK_CACHE_BLOCK)
+        {
+            Context->Cache[i].Valid = FALSE;
+        }
+    }
+}
+
 static int
 NtfsCheckRead(void *Context, ULONGLONG Offset, void *Buffer, ULONG Length)
 {
+    NTFS_CHECK_CONTEXT *Io = Context;
+    ULONG Done, Start, Part;
+    PUCHAR Data;
+
+    if (Io->CacheData != NULL && Length < NTFS_CHECK_CACHE_BLOCK)
+    {
+        for (Done = 0; Done < Length; Done += Part)
+        {
+            Start = (ULONG)((Offset + Done) % NTFS_CHECK_CACHE_BLOCK);
+            Part = min(Length - Done, NTFS_CHECK_CACHE_BLOCK - Start);
+            Data = NtfsCheckGetBlock(Io, Offset + Done - Start);
+            if (Data == NULL)
+                break;
+            RtlCopyMemory((PUCHAR)Buffer + Done, Data + Start, Part);
+        }
+        if (Done >= Length)
+            return 0;
+
+        /* The end of the volume or a bad sector: read just what is needed */
+    }
+
     return NtfsCheckTransfer(Context, Offset, Buffer, Length, FALSE);
 }
 
 static int
 NtfsCheckWrite(void *Context, ULONGLONG Offset, const void *Buffer, ULONG Length)
 {
+    NtfsCheckForgetBlocks(Context, Offset, Length);
     return NtfsCheckTransfer(Context, Offset, (PVOID)Buffer, Length, TRUE);
 }
 
@@ -145,7 +244,7 @@ NtfsChkdsk(PUNICODE_STRING DriveRoot, PFMIFSCALLBACK Callback,
         *ExitStatus = STATUS_INSUFFICIENT_RESOURCES;
         return FALSE;
     }
-    Context.Handle = NULL;
+    RtlZeroMemory(&Context, sizeof(Context));
     Context.FailureStatus = STATUS_SUCCESS;
     Context.Callback = Callback;
     Access = FILE_GENERIC_READ | SYNCHRONIZE;
@@ -184,6 +283,9 @@ NtfsChkdsk(PUNICODE_STRING DriveRoot, PFMIFSCALLBACK Callback,
         if (!NT_SUCCESS(Status))
             goto Cleanup;
     }
+    /* Works without the cache as well */
+    Context.CacheData = RtlAllocateHeap(RtlGetProcessHeap(), 0,
+                                        NTFS_CHECK_CACHE_SLOTS * NTFS_CHECK_CACHE_BLOCK);
     Io.context = &Context;
     Io.read = NtfsCheckRead;
     Io.write = NtfsCheckWrite;
@@ -228,6 +330,8 @@ Cleanup:
     }
     if (Context.Handle != NULL)
         NtClose(Context.Handle);
+    if (Context.CacheData != NULL)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Context.CacheData);
     NtfsChkFreeResult(Result);
     RtlFreeHeap(RtlGetProcessHeap(), 0, Result);
     *ExitStatus = Status;
