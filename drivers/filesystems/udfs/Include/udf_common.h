@@ -215,6 +215,8 @@ typedef struct _UDFVolumeControlBlock {
     ERESOURCE                           DlocResource;
     ERESOURCE                           DlocResource2;
     ERESOURCE                           PreallocResource;
+    // protects FCBShareAccess of all files of the volume
+    FAST_MUTEX                          ShareAccessMutex;
     ERESOURCE                           IoResource;
 
     //---------------

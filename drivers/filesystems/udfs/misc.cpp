@@ -1443,6 +1443,8 @@ UDFInitializeVCB(
     Vcb->NodeIdentifier.NodeSize = sizeof(VCB);
 
     // Initialize the ERESOURCE object.
+    ExInitializeFastMutex(&(Vcb->ShareAccessMutex));
+
     RC = UDFInitializeResourceLite(&(Vcb->VCBResource));
     if(!NT_SUCCESS(RC))
         try_return(RC);

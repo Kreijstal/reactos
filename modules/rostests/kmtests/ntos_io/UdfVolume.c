@@ -1195,6 +1195,9 @@ TestBadFile(
 }
 
 /* Opens and closes a file relative to its directory, in both orders */
+/* The status of the last file that could not be opened */
+static volatile NTSTATUS OpenStatus;
+
 static
 VOID
 NTAPI
@@ -1214,6 +1217,7 @@ CloseThread(
         Status = OpenFile(&DirHandle, L"\\Device\\KmtestUdfDisc\\DIR", FILE_LIST_DIRECTORY, FILE_OPEN);
         if (!NT_SUCCESS(Status))
         {
+            OpenStatus = Status;
             InterlockedIncrement(Failures);
             continue;
         }
@@ -1232,6 +1236,7 @@ CloseThread(
                               0);
         if (!NT_SUCCESS(Status))
         {
+            OpenStatus = Status;
             InterlockedIncrement(Failures);
             ZwClose(DirHandle);
             continue;
@@ -1267,7 +1272,10 @@ CloseOtherThread(
         if (NT_SUCCESS(Status))
             ZwClose(FileHandle);
         else
+        {
+            OpenStatus = Status;
             InterlockedIncrement(Failures);
+        }
     }
 }
 
@@ -1288,7 +1296,7 @@ TestCloseTwoDirectories(VOID)
         Threads[i] = KmtStartThread((i & 1) ? CloseOtherThread : CloseThread, &Failures);
     for (i = 0; i < CLOSE_THREADS; i++)
         KmtFinishThread(Threads[i], NULL);
-    ok(Failures == 0, "%ld files could not be opened\n", Failures);
+    ok(Failures == 0, "%ld files could not be opened, 0x%lx\n", Failures, OpenStatus);
     DismountVolume();
 }
 
@@ -1306,10 +1314,79 @@ TestCloseRace(VOID)
         Threads[i] = KmtStartThread(CloseThread, &Failures);
     for (i = 0; i < CLOSE_THREADS; i++)
         KmtFinishThread(Threads[i], NULL);
-    ok(Failures == 0, "%ld files could not be opened\n", Failures);
+    ok(Failures == 0, "%ld files could not be opened, 0x%lx\n", Failures, OpenStatus);
 
     Count = CountFiles(L"\\Device\\KmtestUdfDisc\\DIR", "Close race");
     ok(Count == 1, "%ld files\n", Count);
+    DismountVolume();
+}
+
+static
+NTSTATUS
+OpenShared(
+    _Out_ PHANDLE FileHandle,
+    _In_ PCWSTR Name,
+    _In_ ULONG ShareAccess)
+{
+    UNICODE_STRING FileName;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+
+    RtlInitUnicodeString(&FileName, Name);
+    InitializeObjectAttributes(&ObjectAttributes, &FileName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
+    return ZwCreateFile(FileHandle, FILE_READ_DATA | SYNCHRONIZE, &ObjectAttributes, &IoStatusBlock, NULL, 0,
+                        ShareAccess, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+}
+
+static
+VOID
+TestShareAccess(VOID)
+{
+    static const PCWSTR One = L"\\Device\\KmtestUdfDisc\\ONE.TXT";
+    static const PCWSTR Link = L"\\Device\\KmtestUdfDisc\\DIR\\LINK.TXT";
+    HANDLE Handle1, Handle2;
+    NTSTATUS Status;
+    ULONG i;
+
+    BuildVolume();
+
+    /* An open that fails leaves nothing behind */
+    Status = OpenShared(&Handle1, One, FILE_SHARE_READ);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        for (i = 0; i < 2; i++)
+        {
+            Status = OpenShared(&Handle2, One, 0);
+            ok_eq_hex(Status, STATUS_SHARING_VIOLATION);
+            if (NT_SUCCESS(Status))
+                ZwClose(Handle2);
+
+            Status = OpenShared(&Handle2, One, FILE_SHARE_READ);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            if (NT_SUCCESS(Status))
+                ZwClose(Handle2);
+        }
+        ZwClose(Handle1);
+    }
+
+    /* Another link is the same file */
+    Status = OpenShared(&Handle1, One, 0);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Status = OpenShared(&Handle2, Link, FILE_SHARE_READ);
+        ok_eq_hex(Status, STATUS_SHARING_VIOLATION);
+        if (NT_SUCCESS(Status))
+            ZwClose(Handle2);
+        ZwClose(Handle1);
+    }
+
+    /* Everything is closed */
+    Status = OpenShared(&Handle1, Link, 0);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+        ZwClose(Handle1);
     DismountVolume();
 }
 
@@ -1342,6 +1419,7 @@ START_TEST(UdfVolume)
     }
 
     TestGoodVolume();
+    TestShareAccess();
     TestCloseRace();
     TestCloseTwoDirectories();
     TestLongLabel();

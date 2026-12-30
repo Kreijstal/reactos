@@ -1019,25 +1019,18 @@ treat_as_ro:
     }
 #endif //UDF_ENABLE_SECURITY
     if(FileObject) {
-        if (Fcb->OpenHandleCount) {
-            // The FCB is currently in use by some thread.
-            // We must check whether the requested access/share access
-            // conflicts with the existing open operations.
-            RC = IoCheckShareAccess(DesiredAccess, ShareAccess, FileObject,
-                                            &(Fcb->NTRequiredFCB->FCBShareAccess), TRUE);
+        PtrUDFNTRequiredFCB NtReqFcb = Fcb->NTRequiredFCB;
+
+        // All links to a file use the same share access. It is empty when there is
+        // no handle.
+        ExAcquireFastMutex(&(Fcb->Vcb->ShareAccessMutex));
+        RC = IoCheckShareAccess(DesiredAccess, ShareAccess, FileObject,
+                                &(NtReqFcb->FCBShareAccess), TRUE);
+        ExReleaseFastMutex(&(Fcb->Vcb->ShareAccessMutex));
 #ifndef UDF_ENABLE_SECURITY
-            if(Ccb)
-                Ccb->PreviouslyGrantedAccess |= DesiredAccess;
-            IoUpdateShareAccess(FileObject, &(Fcb->NTRequiredFCB->FCBShareAccess));
+        if(Ccb)
+            Ccb->PreviouslyGrantedAccess |= DesiredAccess;
 #endif //UDF_ENABLE_SECURITY
-        } else {
-            IoSetShareAccess(DesiredAccess, ShareAccess, FileObject, &(Fcb->NTRequiredFCB->FCBShareAccess));
-#ifndef UDF_ENABLE_SECURITY
-            if(Ccb)
-                Ccb->PreviouslyGrantedAccess = DesiredAccess;
-#endif //UDF_ENABLE_SECURITY
-            RC = STATUS_SUCCESS;
-        }
     } else {
         // we get here if given file was opened for internal purposes
         RC = STATUS_SUCCESS;

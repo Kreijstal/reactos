@@ -238,7 +238,9 @@ UDFCommonCleanup(
             //  We must clean up the share access at this time, since we may not
             //  get a Close call for awhile if the file was mapped through this
             //  File Object.
+            ExAcquireFastMutex(&(Vcb->ShareAccessMutex));
             IoRemoveShareAccess( FileObject, &(NtReqFcb->FCBShareAccess) );
+            ExReleaseFastMutex(&(Vcb->ShareAccessMutex));
 
             try_return(RC = STATUS_SUCCESS);
         }
@@ -621,6 +623,13 @@ DiscardDelete:
             CcUninitializeCacheMap(FileObject, NULL, NULL);
         }
 
+        //  We must clean up the share access at this time, since we may not
+        //  get a Close call for awhile if the file was mapped through this
+        //  File Object. Another open must not come in between.
+        ExAcquireFastMutex(&(Vcb->ShareAccessMutex));
+        IoRemoveShareAccess( FileObject, &(NtReqFcb->FCBShareAccess) );
+        ExReleaseFastMutex(&(Vcb->ShareAccessMutex));
+
         // release resources now.
         // they'll be acquired in UDFCloseFileInfoChain()
         UDF_CHECK_PAGING_IO_RESOURCE(NtReqFcb);
@@ -641,11 +650,6 @@ DiscardDelete:
             RC = RC2;
 
         Ccb->CCBFlags |= UDF_CCB_CLEANED;
-
-        //  We must clean up the share access at this time, since we may not
-        //  get a Close call for awhile if the file was mapped through this
-        //  File Object.
-        IoRemoveShareAccess( FileObject, &(NtReqFcb->FCBShareAccess) );
 
         NtReqFcb->CommonFCBHeader.IsFastIoPossible = UDFIsFastIoPossible(Fcb);
 

@@ -2204,7 +2204,9 @@ try_exit:   NOTHING;
             } else if(!NT_SUCCESS(RC)) {
                 // Perform failure related post-processing now
                 if(RestoreShareAccess && NtReqFcb && PtrNewFileObject) {
+                    ExAcquireFastMutex(&(Vcb->ShareAccessMutex));
                     IoRemoveShareAccess(PtrNewFileObject, &(NtReqFcb->FCBShareAccess));
+                    ExReleaseFastMutex(&(Vcb->ShareAccessMutex));
                 }
                 UDFCleanUpCCB(PtrNewCcb);
                 if(PtrNewFileObject) {
