@@ -157,7 +157,9 @@ MmAlterRegion(PMMSUPPORT AddressSpace, PVOID BaseAddress,
     CurrentEntry = NewRegion->RegionListEntry.Flink;
     CurrentRegion = CONTAINING_RECORD(CurrentEntry, MM_REGION,
                                       RegionListEntry);
-    CurrentBaseAddress = (char*)StartAddress + NewRegion->Length;
+    /* A region that had the new protection before may start in front of the range */
+    CurrentBaseAddress = (char*)((NewRegion == InitialRegion) ? InitialBaseAddress : StartAddress) +
+                         NewRegion->Length;
     while (RemainingLength > 0 && CurrentRegion->Length <= RemainingLength &&
             CurrentEntry != RegionListHead)
     {
