@@ -1638,6 +1638,13 @@ PFILE_RECORD_HEADER
 NtfsCreateEmptyFileRecord(PDEVICE_EXTENSION DeviceExt);
 
 NTSTATUS
+NtfsGenerateDosName(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG ParentIndex,
+    _In_ PCUNICODE_STRING Name,
+    _Inout_ PUNICODE_STRING DosName);
+
+NTSTATUS
 NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
                      ULONGLONG ParentReference,
                      PCUNICODE_STRING Name,

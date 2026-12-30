@@ -2196,6 +2196,48 @@ NtfsAddEmptyIndex(
 }
 
 /**
+* @name NtfsGenerateDosName
+*
+* Generates an 8.3 name for Name that is free in a directory. The caller holds
+* DirResource, and DosName has room for 12 characters.
+*/
+NTSTATUS
+NtfsGenerateDosName(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ ULONGLONG ParentIndex,
+    _In_ PCUNICODE_STRING Name,
+    _Inout_ PUNICODE_STRING DosName)
+{
+    GENERATE_NAME_CONTEXT NameContext = {0};
+    UNICODE_STRING AliasSource = *Name;
+    ULONGLONG Existing;
+    ULONG FirstEntry;
+    NTSTATUS Status;
+
+    /* Leading periods are not the extension separator of an NTFS
+     * short name (for example, ".config" has a base, not an extension). */
+    while (AliasSource.Length > sizeof(WCHAR) && AliasSource.Buffer[0] == L'.')
+    {
+        AliasSource.Buffer++;
+        AliasSource.Length -= sizeof(WCHAR);
+    }
+    AliasSource.MaximumLength = AliasSource.Length;
+
+    do
+    {
+        RtlGenerate8dot3Name(&AliasSource, FALSE, &NameContext, DosName);
+        FirstEntry = 0;
+        Status = NtfsFindMftRecord(DeviceExt, ParentIndex, DosName, &FirstEntry,
+                                   FALSE, FALSE, &Existing, NULL);
+    } while (NT_SUCCESS(Status));
+
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
+        return STATUS_SUCCESS;
+
+    return Status;
+}
+
+/**
 * @name NtfsCreateFileRecord()
 * @implemented
 *
@@ -2256,7 +2298,6 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
     ULONGLONG FileReference;
     WCHAR DosBuffer[13];
     UNICODE_STRING DosName = {0, sizeof(DosBuffer), DosBuffer};
-    GENERATE_NAME_CONTEXT NameContext = {0};
 
     DPRINT("NtfsCreateFileRecord(%p, 0x%I64x, '%wZ', 0x%lx, %s, %s, %s)\n",
            DeviceExt,
@@ -2306,29 +2347,12 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
      * $DATA, as the attributes of a file record are sorted by type. */
     if (FilenameAttribute->NameType == NTFS_FILE_NAME_WIN32)
     {
-        ULONG FirstEntry, AttributeLength;
-        ULONGLONG Existing;
-        UNICODE_STRING AliasSource = *Name;
-
-        /* Leading periods are not the extension separator of an NTFS
-         * short name (for example, ".config" has a base, not an extension). */
-        while (AliasSource.Length > sizeof(WCHAR) && AliasSource.Buffer[0] == L'.')
-        {
-            AliasSource.Buffer++;
-            AliasSource.Length -= sizeof(WCHAR);
-        }
-        AliasSource.MaximumLength = AliasSource.Length;
+        ULONG AttributeLength;
 
         /* The parent is protected by DirResource across name generation
          * and both index insertions, so an alias cannot be stolen between them. */
-        do
-        {
-            RtlGenerate8dot3Name(&AliasSource, FALSE, &NameContext, &DosName);
-            FirstEntry = 0;
-            Status = NtfsFindMftRecord(DeviceExt, ParentReference & NTFS_MFT_MASK,
-                                       &DosName, &FirstEntry, FALSE, FALSE, &Existing, NULL);
-        } while (NT_SUCCESS(Status));
-        if (Status != STATUS_OBJECT_NAME_NOT_FOUND && Status != STATUS_OBJECT_PATH_NOT_FOUND)
+        Status = NtfsGenerateDosName(DeviceExt, ParentReference & NTFS_MFT_MASK, Name, &DosName);
+        if (!NT_SUCCESS(Status))
             goto FreeRecord;
 
         AttributeLength = ALIGN_UP_BY(FIELD_OFFSET(NTFS_ATTR_RECORD, Resident.Reserved) + sizeof(UCHAR) +

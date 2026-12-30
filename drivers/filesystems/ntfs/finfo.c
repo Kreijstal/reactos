@@ -3052,6 +3052,92 @@ Cleanup:
     return Status;
 }
 
+/* Gives a file whose link NewValue has just been written the 8.3 name that goes with a
+ * long name. The rename is done already: without memory or disk space for it, the file
+ * is left with the long name only. */
+static VOID
+NtfsAddRenamedDosName(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, PFILENAME_ATTRIBUTE NewValue)
+{
+    ULONGLONG Parent = NewValue->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
+    ULONG ValueLength = FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + 12 * sizeof(WCHAR);
+    PFILENAME_ATTRIBUTE Value, Existing;
+    PFILE_RECORD_HEADER Record;
+    PNTFS_ATTR_RECORD Attribute = NULL;
+    UNICODE_STRING LongName, DosName;
+    NTSTATUS Status;
+
+    Record = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
+    if (Record == NULL)
+        return;
+    Value = ExAllocatePoolWithTag(NonPagedPool, ValueLength, TAG_NTFS);
+    if (Value == NULL)
+    {
+        ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Record);
+        return;
+    }
+
+    LongName.Buffer = NewValue->Name;
+    LongName.Length = LongName.MaximumLength = NewValue->NameLength * sizeof(WCHAR);
+    RtlCopyMemory(Value, NewValue, FIELD_OFFSET(FILENAME_ATTRIBUTE, Name));
+    DosName.Buffer = Value->Name;
+    DosName.Length = 0;
+    DosName.MaximumLength = 12 * sizeof(WCHAR);
+
+    /* One transaction: the record and the index get the name together */
+    KeEnterCriticalRegion();
+    NtfsAcquireIndexExclusive(Vcb);
+
+    Status = ReadFileRecord(Vcb, Fcb->MFTIndex, Record);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+
+    /* A file has one 8.3 name, whatever the number of its links */
+    Existing = GetFileNameFromRecord(Vcb, Record, NTFS_FILE_NAME_DOS);
+    if (Existing != NULL && Existing->NameType == NTFS_FILE_NAME_DOS)
+        goto Cleanup;
+
+    Status = NtfsGenerateDosName(Vcb, Parent, &LongName, &DosName);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    Value->NameLength = (UCHAR)(DosName.Length / sizeof(WCHAR));
+    Value->NameType = NTFS_FILE_NAME_DOS;
+
+    Attribute = NtfsBuildFileNameAttribute(Value, FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + DosName.Length);
+    if (Attribute == NULL)
+        goto Cleanup;
+
+    Status = NtfsAddAttributeToFile(Vcb, Record, Attribute);
+    if (NT_SUCCESS(Status))
+        Status = NtfsRecountLinks(Vcb, Record, NULL);
+    if (NT_SUCCESS(Status))
+        Status = UpdateFileRecord(Vcb, Fcb->MFTIndex, Record);
+    if (NT_SUCCESS(Status))
+        Status = NtfsAddFilenameToDirectory(Vcb, Parent, NtfsFileReference(Fcb), Value, FALSE);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("No 8.3 name for '%wZ': %lx\n", &LongName, Status);
+
+        /* The name never reached the index: the record doesn't keep it */
+        Status = ReadFileRecord(Vcb, Fcb->MFTIndex, Record);
+        if (NT_SUCCESS(Status))
+            Status = NtfsRemoveFileNameAttribute(Vcb, Record, Parent, &DosName);
+        if (NT_SUCCESS(Status))
+            Status = NtfsRecountLinks(Vcb, Record, NULL);
+        if (NT_SUCCESS(Status))
+            Status = UpdateFileRecord(Vcb, Fcb->MFTIndex, Record);
+        if (!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_NOT_FOUND)
+            NtfsMarkVolumeCorrupt(Vcb);
+    }
+
+Cleanup:
+    NtfsReleaseIndexExclusive(Vcb);
+    KeLeaveCriticalRegion();
+    if (Attribute != NULL)
+        ExFreePoolWithTag(Attribute, TAG_NTFS);
+    ExFreePoolWithTag(Value, TAG_NTFS);
+    ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Record);
+}
+
 /* NTFS defers the change timestamp until cleanup (MS-FSA Appendix A
  * <187>). Archive is visible as soon as the namespace operation completes. */
 static VOID
@@ -3331,6 +3417,9 @@ NtfsSetRenameInformation(
                                   RemoveDos);
     if (!NT_SUCCESS(Status))
         goto Quit;
+
+    if (NewValue->NameType == NTFS_FILE_NAME_WIN32)
+        NtfsAddRenamedDosName(DeviceExt, Fcb, NewValue);
 
     if (ReplacementMft != 0 && !ExactCaseMatch)
         NtfsReportPathChange(DeviceExt, PreviousTargetPath, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_REMOVED);

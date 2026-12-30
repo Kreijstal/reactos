@@ -76,6 +76,7 @@ list(APPEND SOURCE
     QueryPerformanceCounter.c
     QueueUserAPC.c
     ReadFile.c
+    RenameShortName.c
     ScsiAdapter.c
     ScsiConcurrentInquiry.c
     SetComputerNameExW.c
