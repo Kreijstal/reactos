@@ -127,7 +127,7 @@ TestRegisterClass(VOID)
     ZeroMemory(&MenuName, sizeof(MenuName));
     MenuName.pusMenuName = &Menu;
     Name.Buffer = L"BadArguments class";
-    Name.Length = wcslen(Name.Buffer) * sizeof(WCHAR);
+    Name.Length = (USHORT)(wcslen(Name.Buffer) * sizeof(WCHAR));
     Name.MaximumLength = Name.Length + sizeof(WCHAR);
     ZeroMemory(&Bad, sizeof(Bad));
 
