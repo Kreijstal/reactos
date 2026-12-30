@@ -2200,12 +2200,16 @@ NtfsAddEmptyIndex(
 *
 * Generates an 8.3 name for Name that is free in a directory. The caller holds
 * DirResource, and DosName has room for 12 characters.
+*
+* @param Preferred
+* 8.3 name to take instead when it is free.
 */
 NTSTATUS
 NtfsGenerateDosName(
     _In_ PDEVICE_EXTENSION DeviceExt,
     _In_ ULONGLONG ParentIndex,
     _In_ PCUNICODE_STRING Name,
+    _In_opt_ PCUNICODE_STRING Preferred,
     _Inout_ PUNICODE_STRING DosName)
 {
     GENERATE_NAME_CONTEXT NameContext = {0};
@@ -2225,7 +2229,15 @@ NtfsGenerateDosName(
 
     do
     {
-        RtlGenerate8dot3Name(&AliasSource, FALSE, &NameContext, DosName);
+        if (Preferred != NULL && Preferred->Length != 0)
+        {
+            RtlCopyUnicodeString(DosName, Preferred);
+            Preferred = NULL;
+        }
+        else
+        {
+            RtlGenerate8dot3Name(&AliasSource, FALSE, &NameContext, DosName);
+        }
         FirstEntry = 0;
         Status = NtfsFindMftRecord(DeviceExt, ParentIndex, DosName, &FirstEntry,
                                    FALSE, FALSE, &Existing, NULL);
@@ -2279,10 +2291,12 @@ NtfsGenerateDosName(
 * STATUS_CANT_WAIT if CanWait was FALSE and the function needed to resize the MFT but
 * couldn't get immediate, exclusive access to it.
 */
+static
 NTSTATUS
-NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
+NtfsCreateNamedFileRecord(PDEVICE_EXTENSION DeviceExt,
                      ULONGLONG ParentReference,
                      PCUNICODE_STRING Name,
+                     PNTFS_TUNNELED_NAME Tunneled,
                      ULONG FileAttributes,
                      BOOLEAN IsDirectory,
                      ULONG SecurityId,
@@ -2324,6 +2338,8 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
     // add first attribute, $STANDARD_INFORMATION
     AddStandardInformation(FileRecord, NextAttribute, FileAttributes);
     ((PSTANDARD_INFORMATION)((ULONG_PTR)NextAttribute + NextAttribute->Resident.ValueOffset))->SecurityId = SecurityId;
+    if (Tunneled != NULL)
+        ((PSTANDARD_INFORMATION)((ULONG_PTR)NextAttribute + NextAttribute->Resident.ValueOffset))->CreationTime = Tunneled->CreationTime.QuadPart;
 
     // advance NextAttribute pointer to the next attribute
     NextAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)NextAttribute + (ULONG_PTR)NextAttribute->Length);
@@ -2339,6 +2355,8 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
 
     // save a pointer to the filename attribute
     FilenameAttribute = (PFILENAME_ATTRIBUTE)((ULONG_PTR)NextAttribute + NextAttribute->Resident.ValueOffset);
+    if (Tunneled != NULL)
+        FilenameAttribute->CreationTime = Tunneled->CreationTime.QuadPart;
 
     // advance NextAttribute pointer to the next attribute
     NextAttribute = (PNTFS_ATTR_RECORD)((ULONG_PTR)NextAttribute + (ULONG_PTR)NextAttribute->Length);
@@ -2351,7 +2369,8 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
 
         /* The parent is protected by DirResource across name generation
          * and both index insertions, so an alias cannot be stolen between them. */
-        Status = NtfsGenerateDosName(DeviceExt, ParentReference & NTFS_MFT_MASK, Name, &DosName);
+        Status = NtfsGenerateDosName(DeviceExt, ParentReference & NTFS_MFT_MASK, Name,
+                                     Tunneled ? &Tunneled->ShortName : NULL, &DosName);
         if (!NT_SUCCESS(Status))
             goto FreeRecord;
 
@@ -2483,6 +2502,56 @@ NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
 
 FreeRecord:
     ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+
+    return Status;
+}
+
+/* Creates the file or directory Name in a directory (see above). A file that gets the name of
+ * one that was there a moment ago takes over its creation time and its other name. */
+NTSTATUS
+NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,
+                     ULONGLONG ParentReference,
+                     PCUNICODE_STRING Name,
+                     ULONG FileAttributes,
+                     BOOLEAN IsDirectory,
+                     ULONG SecurityId,
+                     BOOLEAN CaseSensitive,
+                     BOOLEAN CanWait,
+                     PULONGLONG NewFileReference)
+{
+    NTFS_TUNNELED_NAME Tunneled;
+    BOOLEAN HaveTunneled = FALSE;
+    NTSTATUS Status;
+
+    if (!IsDirectory && !CaseSensitive)
+        HaveTunneled = NtfsFindTunneledName(DeviceExt, ParentReference, Name, &Tunneled);
+
+    /* Created by the 8.3 name: the long one comes back with it, unless it was taken */
+    if (HaveTunneled && Tunneled.LongName.Length != 0 &&
+        RtlEqualUnicodeString(Name, &Tunneled.ShortName, TRUE))
+    {
+        ULONGLONG Existing;
+        ULONG FirstEntry = 0;
+
+        Status = NtfsFindMftRecord(DeviceExt, ParentReference & NTFS_MFT_MASK, &Tunneled.LongName,
+                                   &FirstEntry, FALSE, FALSE, &Existing, NULL);
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
+            Name = &Tunneled.LongName;
+    }
+
+    Status = NtfsCreateNamedFileRecord(DeviceExt,
+                                       ParentReference,
+                                       Name,
+                                       HaveTunneled ? &Tunneled : NULL,
+                                       FileAttributes,
+                                       IsDirectory,
+                                       SecurityId,
+                                       CaseSensitive,
+                                       CanWait,
+                                       NewFileReference);
+
+    if (HaveTunneled)
+        NtfsFreeTunneledName(&Tunneled);
 
     return Status;
 }

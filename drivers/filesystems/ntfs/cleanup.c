@@ -144,6 +144,8 @@ NtfsApplyPosixDelete(
 
     RtlInitUnicodeString(&Name, Fcb->ObjectName + 1);
 
+    NtfsTunnelFileName(DeviceExt, Fcb, FileObject);
+
     /* One transaction: a file without a name left moves to $Extend\$Deleted */
     KeEnterCriticalRegion();
     NtfsAcquireIndexExclusive(DeviceExt);
@@ -433,6 +435,12 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
                 {
                     UNICODE_STRING Name;
                     USHORT LinksLeft;
+
+                    /* Nothing comes back into a directory that is gone */
+                    if (NtfsFCBIsDirectory(Fcb))
+                        FsRtlDeleteKeyFromTunnelCache(&DeviceExt->Tunnel, NtfsFileReference(Fcb));
+                    else
+                        NtfsTunnelFileName(DeviceExt, Fcb, FileObject);
 
                     RtlInitUnicodeString(&Name, Fcb->ObjectName + 1);
                     Status = NtfsDeleteUserFileLink(DeviceExt,

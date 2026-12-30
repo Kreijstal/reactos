@@ -37,6 +37,7 @@ list(APPEND SOURCE
     secure.c
     shutdown.c
     sparse.c
+    tunnel.c
     usnjrnl.c
     volinfo.c
     ntfs.h)

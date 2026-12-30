@@ -3056,7 +3056,10 @@ Cleanup:
  * long name. The rename is done already: without memory or disk space for it, the file
  * is left with the long name only. */
 static VOID
-NtfsAddRenamedDosName(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, PFILENAME_ATTRIBUTE NewValue)
+NtfsAddRenamedDosName(PDEVICE_EXTENSION Vcb,
+                      PNTFS_FCB Fcb,
+                      PFILENAME_ATTRIBUTE NewValue,
+                      PCUNICODE_STRING Preferred)
 {
     ULONGLONG Parent = NewValue->DirectoryFileReferenceNumber & NTFS_MFT_MASK;
     ULONG ValueLength = FIELD_OFFSET(FILENAME_ATTRIBUTE, Name) + 12 * sizeof(WCHAR);
@@ -3096,7 +3099,7 @@ NtfsAddRenamedDosName(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, PFILENAME_ATTRIBUTE 
     if (Existing != NULL && Existing->NameType == NTFS_FILE_NAME_DOS)
         goto Cleanup;
 
-    Status = NtfsGenerateDosName(Vcb, Parent, &LongName, &DosName);
+    Status = NtfsGenerateDosName(Vcb, Parent, &LongName, Preferred, &DosName);
     if (!NT_SUCCESS(Status))
         goto Cleanup;
     Value->NameLength = (UCHAR)(DosName.Length / sizeof(WCHAR));
@@ -3141,10 +3144,11 @@ Cleanup:
 /* NTFS defers the change timestamp until cleanup (MS-FSA Appendix A
  * <187>). Archive is visible as soon as the namespace operation completes. */
 static VOID
-NtfsCompleteRename(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, PNTFS_CCB Ccb)
+NtfsCompleteRename(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, PNTFS_CCB Ccb, PLARGE_INTEGER CreationTime)
 {
     PFILE_RECORD_HEADER Record;
     PSTANDARD_INFORMATION Info;
+    ULONG Update = NTFS_FILENAME_UPDATE_ATTRS;
     NTSTATUS Status;
 
     Ccb->Flags |= CCB_UPDATE_CHANGE_TIME;
@@ -3159,8 +3163,13 @@ NtfsCompleteRename(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, PNTFS_CCB Ccb)
         Info = GetStandardInformationFromRecord(Vcb, Record);
         ASSERT(Info != NULL);
         Info->FileAttribute |= FILE_ATTRIBUTE_ARCHIVE;
-        Status = NtfsUpdateDuplicatedInformation(Vcb, Record, Fcb->MFTIndex,
-                                                 NTFS_FILENAME_UPDATE_ATTRS, FALSE);
+        if (CreationTime != NULL)
+        {
+            Info->CreationTime = CreationTime->QuadPart;
+            Fcb->Entry.CreationTime = CreationTime->QuadPart;
+            Update |= NTFS_FILENAME_UPDATE_TIMES;
+        }
+        Status = NtfsUpdateDuplicatedInformation(Vcb, Record, Fcb->MFTIndex, Update, FALSE);
         Fcb->Entry.FileAttributes |= FILE_ATTRIBUTE_ARCHIVE;
     }
     if (!NT_SUCCESS(Status))
@@ -3231,7 +3240,8 @@ NtfsSetRenameInformation(
     ULONG NameOffset, FirstEntry = 0;
     ULONGLONG ExistingMft, ReplacementMft = 0;
     USHORT Instance;
-    BOOLEAN RemoveDos, Expanded = FALSE, ExactCaseMatch = FALSE;
+    BOOLEAN RemoveDos, Expanded = FALSE, ExactCaseMatch = FALSE, HaveTunneled = FALSE;
+    NTFS_TUNNELED_NAME Tunneled;
     USHORT LinksLeft;
     PFILENAME_ATTRIBUTE *Names = NULL, OldValue = NULL, DosValue = NULL;
     ULONG NameCount = 0, i;
@@ -3312,7 +3322,7 @@ NtfsSetRenameInformation(
             NtfsReportPathChange(DeviceExt, Fcb->PathName, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_REMOVED);
             NtfsRenameFcbs(DeviceExt, RenamedFcbs, Fcb->MFTIndex, TargetDirMft);
             RenamedFcbs = NULL;
-            NtfsCompleteRename(DeviceExt, Fcb, Ccb);
+            NtfsCompleteRename(DeviceExt, Fcb, Ccb, NULL);
             NtfsPostUsnChange(DeviceExt, Fcb, USN_REASON_RENAME_NEW_NAME);
         }
         goto Quit;
@@ -3339,7 +3349,17 @@ NtfsSetRenameInformation(
     if (OldName->NameType == NTFS_FILE_NAME_POSIX)
         NewValue->NameType = NTFS_FILE_NAME_POSIX;
     if (!NtfsFCBIsDirectory(Fcb))
+    {
         NewValue->FileAttributes |= FILE_ATTRIBUTE_ARCHIVE;
+
+        /* The new name may belong to a file that was here a moment ago. Look
+         * before the old name is remembered: it can be the same but for its case. */
+        HaveTunneled = NtfsFindTunneledName(DeviceExt, NewValue->DirectoryFileReferenceNumber,
+                                            &NewName, &Tunneled);
+        if (HaveTunneled)
+            NewValue->CreationTime = Tunneled.CreationTime.QuadPart;
+        NtfsTunnelFileName(DeviceExt, Fcb, IoGetCurrentIrpStackLocation(Irp)->FileObject);
+    }
     Status = NtfsGetFileNames(DeviceExt, FileRecord, &Names, &NameCount);
     if (!NT_SUCCESS(Status))
         goto Quit;
@@ -3419,7 +3439,7 @@ NtfsSetRenameInformation(
         goto Quit;
 
     if (NewValue->NameType == NTFS_FILE_NAME_WIN32)
-        NtfsAddRenamedDosName(DeviceExt, Fcb, NewValue);
+        NtfsAddRenamedDosName(DeviceExt, Fcb, NewValue, HaveTunneled ? &Tunneled.ShortName : NULL);
 
     if (ReplacementMft != 0 && !ExactCaseMatch)
         NtfsReportPathChange(DeviceExt, PreviousTargetPath, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_REMOVED);
@@ -3435,7 +3455,7 @@ NtfsSetRenameInformation(
     RtlCopyMemory(&Fcb->Entry, NewValue, FIELD_OFFSET(FILENAME_ATTRIBUTE, NameLength));
     Fcb->Entry.NameType = NewValue->NameType;
 
-    NtfsCompleteRename(DeviceExt, Fcb, Ccb);
+    NtfsCompleteRename(DeviceExt, Fcb, Ccb, HaveTunneled ? &Tunneled.CreationTime : NULL);
     NtfsPostUsnChange(DeviceExt, Fcb, USN_REASON_RENAME_NEW_NAME);
     if (ReplacementMft != 0 && ExactCaseMatch)
         NtfsReportPathChange(DeviceExt, Fcb->PathName,
@@ -3449,6 +3469,8 @@ NtfsSetRenameInformation(
                               OldParentMft == TargetDirMft ? FILE_ACTION_RENAMED_NEW_NAME : FILE_ACTION_ADDED);
 
 Quit:
+    if (HaveTunneled)
+        NtfsFreeTunneledName(&Tunneled);
     if (PreviousTargetPath != NULL)
         ExFreePoolWithTag(PreviousTargetPath, TAG_NTFS);
     if (Names != NULL)

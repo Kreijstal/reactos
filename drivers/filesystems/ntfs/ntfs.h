@@ -191,6 +191,7 @@ typedef struct
     PLIST_ENTRY FcbHashBuckets;
     PNOTIFY_SYNC NotifySync;
     LIST_ENTRY NotifyList;
+    TUNNEL Tunnel;      /* names that left a directory a moment ago */
 
     PVPB Vpb;
     PVPB SpareVpb;      /* given to the device at dismount, so the next mount gets a fresh VPB */
@@ -1642,7 +1643,36 @@ NtfsGenerateDosName(
     _In_ PDEVICE_EXTENSION DeviceExt,
     _In_ ULONGLONG ParentIndex,
     _In_ PCUNICODE_STRING Name,
+    _In_opt_ PCUNICODE_STRING Preferred,
     _Inout_ PUNICODE_STRING DosName);
+
+/* tunnel.c */
+
+typedef struct _NTFS_TUNNELED_NAME
+{
+    LARGE_INTEGER CreationTime;
+    UNICODE_STRING ShortName;
+    UNICODE_STRING LongName;
+    WCHAR ShortBuffer[12];
+    WCHAR LongBuffer[32];
+} NTFS_TUNNELED_NAME, *PNTFS_TUNNELED_NAME;
+
+VOID
+NtfsTunnelFileName(
+    _In_ PNTFS_VCB Vcb,
+    _In_ PNTFS_FCB Fcb,
+    _In_ PFILE_OBJECT FileObject);
+
+BOOLEAN
+NtfsFindTunneledName(
+    _In_ PNTFS_VCB Vcb,
+    _In_ ULONGLONG ParentReference,
+    _In_ PCUNICODE_STRING Name,
+    _Out_ PNTFS_TUNNELED_NAME Tunneled);
+
+VOID
+NtfsFreeTunneledName(
+    _In_ PNTFS_TUNNELED_NAME Tunneled);
 
 NTSTATUS
 NtfsCreateFileRecord(PDEVICE_EXTENSION DeviceExt,

@@ -735,6 +735,7 @@ NtfsMountVolume(PDEVICE_OBJECT DeviceObject,
     ExInitializeResourceLite(&Vcb->BitmapResource);
     ExInitializeResourceLite(&Vcb->QuotaResource);
 
+    FsRtlInitializeTunnelCache(&Vcb->Tunnel);
     InitializeListHead(&Vcb->NotifyList);
     _SEH2_TRY
     {
@@ -933,6 +934,7 @@ ByeBye:
         }
         if (VolumeData)
         {
+            FsRtlDeleteTunnelCache(&Vcb->Tunnel);
             ExDeleteResourceLite(&Vcb->BitmapResource);
             ExDeleteResourceLite(&Vcb->QuotaResource);
             ExDeleteResourceLite(&Vcb->IndexResource);
@@ -966,6 +968,7 @@ NtfsFreeVolume(PNTFS_VCB Vcb)
     NtfsUninitializeFcbHash(Vcb);
 
     FsRtlNotifyUninitializeSync(&Vcb->NotifySync);
+    FsRtlDeleteTunnelCache(&Vcb->Tunnel);
     NtfsFreeVolumeBitmap(Vcb);
     NtfsUninitializeSecurity(Vcb);
 
