@@ -42,8 +42,8 @@ DsRolepGetBasicInfo(
     LSAPR_OBJECT_ATTRIBUTES ObjectAttributes;
     PDSROLER_PRIMARY_DOMAIN_INFO_BASIC Buffer;
     PLSAPR_POLICY_INFORMATION PolicyInfo;
+    PRPC_UNICODE_STRING DomainName;
     LSA_HANDLE PolicyHandle;
-    ULONG Size;
     NTSTATUS Status;
 
     RtlZeroMemory(&ObjectAttributes, sizeof(ObjectAttributes));
@@ -59,7 +59,7 @@ DsRolepGetBasicInfo(
     }
 
     Status = LsarQueryInformationPolicy(PolicyHandle,
-                                        PolicyAccountDomainInformation,
+                                        PolicyPrimaryDomainInformation,
                                         &PolicyInfo);
     LsarClose(&PolicyHandle);
     if (!NT_SUCCESS(Status))
@@ -69,23 +69,32 @@ DsRolepGetBasicInfo(
         return ERROR_OUTOFMEMORY;
     }
 
-    Size = sizeof(DSROLER_PRIMARY_DOMAIN_INFO_BASIC) +
-           PolicyInfo->PolicyAccountDomainInfo.DomainName.Length + sizeof(WCHAR);
+    DomainName = (PRPC_UNICODE_STRING)&PolicyInfo->PolicyPrimaryDomInfo.Name;
 
-    Buffer = midl_user_allocate(Size);
+    Buffer = midl_user_allocate(sizeof(DSROLER_PRIMARY_DOMAIN_INFO_BASIC));
+    if (Buffer != NULL)
+    {
+        /* The server stub frees every pointer on its own */
+        Buffer->DomainNameFlat = midl_user_allocate(DomainName->Length + sizeof(WCHAR));
+        if (Buffer->DomainNameFlat == NULL)
+        {
+            midl_user_free(Buffer);
+            Buffer = NULL;
+        }
+    }
+
     if (Buffer == NULL)
     {
-        LsaIFree_LSAPR_POLICY_INFORMATION(PolicyAccountDomainInformation,
+        LsaIFree_LSAPR_POLICY_INFORMATION(PolicyPrimaryDomainInformation,
                                           PolicyInfo);
         return ERROR_OUTOFMEMORY;
     }
 
     Buffer->MachineRole = DsRole_RoleStandaloneWorkstation;
-    Buffer->DomainNameFlat = (LPWSTR)((LPBYTE)Buffer +
-                                      sizeof(DSROLER_PRIMARY_DOMAIN_INFO_BASIC));
-    wcscpy(Buffer->DomainNameFlat, PolicyInfo->PolicyAccountDomainInfo.DomainName.Buffer);
+    RtlCopyMemory(Buffer->DomainNameFlat, DomainName->Buffer, DomainName->Length);
+    Buffer->DomainNameFlat[DomainName->Length / sizeof(WCHAR)] = UNICODE_NULL;
 
-    LsaIFree_LSAPR_POLICY_INFORMATION(PolicyAccountDomainInformation,
+    LsaIFree_LSAPR_POLICY_INFORMATION(PolicyPrimaryDomainInformation,
                                       PolicyInfo);
 
     *DomainInfo = (PDSROLER_PRIMARY_DOMAIN_INFORMATION)Buffer;
