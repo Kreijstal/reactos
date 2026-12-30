@@ -885,6 +885,7 @@ USBPORT_OpenPipe(IN PDEVICE_OBJECT FdoDevice,
     KeInitializeSpinLock(&Endpoint->StateChangeSpinLock);
 
     InitializeListHead(&Endpoint->PendingTransferList);
+    InitializeListHead(&Endpoint->MappingList);
     InitializeListHead(&Endpoint->TransferList);
     InitializeListHead(&Endpoint->CancelList);
     InitializeListHead(&Endpoint->AbortList);
@@ -1604,6 +1605,13 @@ USBPORT_DmaEndpointActive(IN PDEVICE_OBJECT FdoDevice,
         Transfer = CONTAINING_RECORD(Entry,
                                      USBPORT_TRANSFER,
                                      TransferLink);
+
+        /* Canceled before the controller has seen it: it must not see it any more */
+        if (!(Transfer->Flags & TRANSFER_FLAG_SUBMITED) &&
+            (Transfer->Flags & (TRANSFER_FLAG_CANCELED | TRANSFER_FLAG_ABORTED)))
+        {
+            return USBPORT_ENDPOINT_PAUSED;
+        }
 
         if (!(Transfer->Flags & TRANSFER_FLAG_SUBMITED) &&
              !(Endpoint->Flags & ENDPOINT_FLAG_NUKE))

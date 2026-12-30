@@ -288,6 +288,7 @@ USBPORT_InitializeIsoTransfer(IN PDEVICE_OBJECT FdoDevice,
     Endpoint->IsoNextFrame = IsoBlock->LastFrame + 1;
     Urb->StartFrame = StartFrame;
 
+    RemoveEntryList(&Transfer->MappingLink);
     InsertTailList(&Endpoint->TransferList, &Transfer->TransferLink);
 
     KeReleaseSpinLock(&Endpoint->EndpointSpinLock, Endpoint->EndpointOldIrql);

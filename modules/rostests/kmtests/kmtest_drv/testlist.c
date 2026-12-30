@@ -245,6 +245,7 @@ KMT_TESTFUNC Test_ZwAllocateVirtualMemory;
 KMT_TESTFUNC Test_ZwCreateSection;
 KMT_TESTFUNC Test_ZwMapViewOfSection;
 KMT_TESTFUNC Test_ZwWaitForMultipleObjects;
+KMT_TESTFUNC Test_UsbAbortPipe;
 KMT_TESTFUNC Test_UsbEhciResume;
 KMT_TESTFUNC Test_UdfVolume;
 KMT_TESTFUNC Test_UsbStorageRead;
@@ -489,6 +490,7 @@ const KMT_TEST TestList[] =
     { "ZwCreateSection",                    Test_ZwCreateSection },
     { "ZwMapViewOfSection",                 Test_ZwMapViewOfSection },
     { "ZwWaitForMultipleObjects",           Test_ZwWaitForMultipleObjects},
+    { "UsbAbortPipe",                       Test_UsbAbortPipe },
     { "UsbEhciResume",                      Test_UsbEhciResume },
     { "UdfVolume",                          Test_UdfVolume },
     { "UsbStorageRead",                     Test_UsbStorageRead },

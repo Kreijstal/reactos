@@ -232,6 +232,7 @@ typedef struct _USBPORT_ENDPOINT {
   KSPIN_LOCK StateChangeSpinLock;
   /* Transfer lists */
   LIST_ENTRY PendingTransferList;
+  LIST_ENTRY MappingList; // waiting for map registers, on their way to TransferList
   LIST_ENTRY TransferList;
   LIST_ENTRY CancelList;
   LIST_ENTRY AbortList;
@@ -262,6 +263,7 @@ typedef struct _USBPORT_TRANSFER {
   PMDL TransferBufferMDL;
   ULONG Direction;
   LIST_ENTRY TransferLink;
+  LIST_ENTRY MappingLink; // on the MappingList of the endpoint
   USBD_STATUS USBDStatus;
   ULONG CompletedTransferLen;
   /* The buffer is mapped in runs of NumberMapRegs pages, the most the HAL maps

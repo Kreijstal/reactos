@@ -3182,6 +3182,7 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
         KeAcquireSpinLock(&Endpoint->EndpointSpinLock,
                           &Endpoint->EndpointOldIrql);
 
+        RemoveEntryList(&Transfer->MappingLink);
         USBPORT_QueueDoneTransfer(Transfer, USBD_STATUS_INSUFFICIENT_RESOURCES);
 
         KeReleaseSpinLock(&Endpoint->EndpointSpinLock,
@@ -3216,6 +3217,7 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
         KeAcquireSpinLock(&Endpoint->EndpointSpinLock,
                           &Endpoint->EndpointOldIrql);
 
+        RemoveEntryList(&Transfer->MappingLink);
         USBPORT_SplitTransfer(FdoDevice, Endpoint, Transfer, &List);
 
         while (!IsListEmpty(&List))
@@ -3243,6 +3245,7 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
             KeAcquireSpinLock(&Endpoint->EndpointSpinLock,
                               &Endpoint->EndpointOldIrql);
 
+            RemoveEntryList(&Transfer->MappingLink);
             USBPORT_QueueDoneTransfer(Transfer, USBDStatus);
 
             KeReleaseSpinLock(&Endpoint->EndpointSpinLock,
@@ -3271,6 +3274,8 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
     PUSBPORT_DEVICE_EXTENSION FdoExtension;
     PLIST_ENTRY MapTransferList;
     PUSBPORT_TRANSFER Transfer;
+    PUSBPORT_ENDPOINT Endpoint;
+    PUSBPORT_DEVICE_HANDLE DeviceHandle;
     ULONG NumMapRegisters;
     PMDL Mdl;
     ULONG TransferBufferLength;
@@ -3381,8 +3386,20 @@ USBPORT_FlushMapTransfers(IN PDEVICE_OBJECT FdoDevice)
 
             /* TransferLink points at itself (see above), so the unlink in
              * USBPORT_QueueDoneTransfer is a no-op. */
+            Endpoint = Transfer->Endpoint;
+            DeviceHandle = Transfer->Urb->UrbHeader.UsbdDeviceHandle;
+            KeAcquireSpinLockAtDpcLevel(&Endpoint->EndpointSpinLock);
+            RemoveEntryList(&Transfer->MappingLink);
             USBPORT_QueueDoneTransfer(Transfer,
                                       USBD_STATUS_INSUFFICIENT_RESOURCES);
+            KeReleaseSpinLockFromDpcLevel(&Endpoint->EndpointSpinLock);
+
+            /* An abort may have waited for it */
+            USBPORT_InvalidateEndpointHandler(FdoDevice,
+                                              Endpoint,
+                                              INVALIDATE_ENDPOINT_WORKER_DPC);
+
+            InterlockedDecrement(&DeviceHandle->DeviceHandleLock);
         }
     }
 

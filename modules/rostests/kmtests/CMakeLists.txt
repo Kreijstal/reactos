@@ -155,6 +155,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/NtfsUsn.c
     ntos_io/NtfsVolume.c
     ntos_io/NtfsVolumeFree.c
+    ntos_io/UsbAbortPipe.c
     ntos_io/UsbEhciResume.c
     ntos_io/UsbStorageRead.c
     ntos_io/UdfVolume.c

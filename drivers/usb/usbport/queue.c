@@ -674,6 +674,20 @@ USBPORT_FlushAbortList(IN PUSBPORT_ENDPOINT Endpoint)
         Entry = Transfer->TransferLink.Flink;
     }
 
+    for (Entry = Endpoint->MappingList.Flink;
+         Entry != &Endpoint->MappingList;
+         Entry = Entry->Flink)
+    {
+        Transfer = CONTAINING_RECORD(Entry, USBPORT_TRANSFER, MappingLink);
+
+        if (Transfer->Flags & TRANSFER_FLAG_ABORTED)
+        {
+            KeReleaseSpinLock(&Endpoint->EndpointSpinLock,
+                              Endpoint->EndpointOldIrql);
+            return;
+        }
+    }
+
     AbortList = &Endpoint->AbortList;
 
     while (!IsListEmpty(AbortList))
@@ -1104,6 +1118,9 @@ USBPORT_QueueActiveUrbToEndpoint(IN PUSBPORT_ENDPOINT Endpoint,
         return FALSE;
     }
 
+    /* An abort has to find it until it is on the TransferList */
+    InsertTailList(&Endpoint->MappingList, &Transfer->MappingLink);
+
     KeReleaseSpinLock(&Endpoint->EndpointSpinLock, Endpoint->EndpointOldIrql);
 
     KeAcquireSpinLock(&FdoExtension->MapTransferSpinLock, &OldIrql);
@@ -1502,6 +1519,23 @@ USBPORT_AbortEndpoint(IN PDEVICE_OBJECT FdoDevice,
         }
 
         ActiveList = ActiveTransfer->TransferLink.Flink;
+    }
+
+    /* Those that are being mapped complete once that is done */
+    for (ActiveList = Endpoint->MappingList.Flink;
+         ActiveList != &Endpoint->MappingList;
+         ActiveList = ActiveList->Flink)
+    {
+        ActiveTransfer = CONTAINING_RECORD(ActiveList,
+                                           USBPORT_TRANSFER,
+                                           MappingLink);
+
+        ActiveTransfer->Flags |= TRANSFER_FLAG_ABORTED;
+
+        if (Endpoint->Flags & ENDPOINT_FLAG_ABORTING)
+        {
+            ActiveTransfer->Flags |= TRANSFER_FLAG_DEVICE_GONE;
+        }
     }
 
     KeReleaseSpinLock(&Endpoint->EndpointSpinLock, Endpoint->EndpointOldIrql);
