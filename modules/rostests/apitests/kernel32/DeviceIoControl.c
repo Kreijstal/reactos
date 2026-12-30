@@ -8,6 +8,7 @@
 #include "precomp.h"
 
 #include <winioctl.h>
+#include <ntddstor.h>
 #include <mountdev.h>
 
 WCHAR Letter;
@@ -254,6 +255,52 @@ QuerySuggestedLinkName(VOID)
     ok_type(Size == 0, "Invalid output size: %ld\n", Size);
 }
 
+/* A volume may refuse a request it does not know, but it has to answer it */
+static
+VOID
+TestEveryVolumeAnswers(void)
+{
+    static const DWORD Codes[] =
+    {
+        IOCTL_DISK_GET_DRIVE_LAYOUT,
+        IOCTL_STORAGE_QUERY_PROPERTY,
+        IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+        CTL_CODE(IOCTL_DISK_BASE, 0x7FF, METHOD_BUFFERED, FILE_ANY_ACCESS)
+    };
+    WCHAR Path[] = L"\\\\?\\A:";
+    STORAGE_PROPERTY_QUERY Query;
+    UCHAR Buffer[1024];
+    HANDLE Volume;
+    DWORD Drives = GetLogicalDrives(), Drive, i, Size, Error;
+    BOOL Ret;
+
+    for (Drive = 2; Drive < 26; Drive++)
+    {
+        if (!(Drives & (1 << Drive)))
+            continue;
+        Path[4] = (WCHAR)(L'A' + Drive);
+        Volume = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (Volume == INVALID_HANDLE_VALUE)
+        {
+            skip("%S can't be opened: %lu\n", Path, GetLastError());
+            continue;
+        }
+        for (i = 0; i < _countof(Codes); i++)
+        {
+            ZeroMemory(&Query, sizeof(Query));
+            Query.PropertyId = StorageDeviceProperty;
+            Query.QueryType = PropertyStandardQuery;
+            Size = 0;
+            SetLastError(0xdeadbeef);
+            Ret = DeviceIoControl(Volume, Codes[i], &Query, sizeof(Query), Buffer, sizeof(Buffer), &Size, NULL);
+            Error = GetLastError();
+            ok(Ret || (Error != ERROR_SUCCESS && Error != 0xdeadbeef),
+               "%S, code 0x%lx: ret %d, error %lu\n", Path, Codes[i], Ret, Error);
+        }
+        CloseHandle(Volume);
+    }
+}
+
 START_TEST(DeviceIoControl)
 {
     UINT Ret;
@@ -268,6 +315,7 @@ START_TEST(DeviceIoControl)
     }
 
     Test_DeviceIoControl_Parameters();
+    TestEveryVolumeAnswers();
 
     DiskDone = FALSE;
     CdRomDone = FALSE;

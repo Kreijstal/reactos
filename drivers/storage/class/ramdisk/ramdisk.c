@@ -2026,18 +2026,6 @@ RamdiskDeviceControl(IN PDEVICE_OBJECT DeviceObject,
                 break;
             }
 
-            case IOCTL_DISK_GET_DRIVE_LAYOUT:
-            case IOCTL_SCSI_MINIPORT:
-            case IOCTL_STORAGE_QUERY_PROPERTY:
-            case IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS:
-            case IOCTL_VOLUME_SET_GPT_ATTRIBUTES:
-            case IOCTL_VOLUME_OFFLINE:
-            {
-                UNIMPLEMENTED_DBGBREAK("IOCTL: 0x%lx is UNIMPLEMENTED!\n",
-                                       IoStackLocation->Parameters.DeviceIoControl.IoControlCode);
-                break;
-            }
-
             default:
             {
                 /* Drive code not emulated */
