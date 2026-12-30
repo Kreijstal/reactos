@@ -94,6 +94,10 @@ RtlAllocateHandle(
             HandleTable->MaxReservedHandles = (PRTL_HANDLE_TABLE_ENTRY)((ULONG_PTR)ArrayPointer + ArraySize);
         }
 
+        /* Never go on in the memory behind the table, it belongs to others */
+        if (HandleTable->UnCommittedHandles >= HandleTable->MaxReservedHandles)
+            return NULL;
+
         /* Commit one reserved handle entry page */
         ArraySize = PAGE_SIZE;
         ArrayPointer = HandleTable->UnCommittedHandles;

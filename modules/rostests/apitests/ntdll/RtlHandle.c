@@ -13,6 +13,61 @@ typedef struct _TEST_HANDLE_ENTRY
     ULONG Data;
 } TEST_HANDLE_ENTRY, *PTEST_HANDLE_ENTRY;
 
+/* A full table must not go on in the memory behind it */
+static VOID TestNeighbour(VOID)
+{
+    const SIZE_T TableSize = 0x10000;
+    const ULONG MaxHandles = 0x10000 / sizeof(TEST_HANDLE_ENTRY);
+    RTL_HANDLE_TABLE Tables[32];
+    PRTL_HANDLE_TABLE Table = NULL;
+    PRTL_HANDLE_TABLE_ENTRY HandleEntry;
+    PUCHAR Neighbour = NULL;
+    ULONG Count, Index, i;
+
+    /* Find a table with free memory behind it */
+    for (Count = 0; Count < RTL_NUMBER_OF(Tables) && !Neighbour; Count++)
+    {
+        Table = &Tables[Count];
+        RtlInitializeHandleTable(MaxHandles, sizeof(TEST_HANDLE_ENTRY), Table);
+        HandleEntry = RtlAllocateHandle(Table, &Index);
+        ok(HandleEntry != NULL, "[%lu] No handle\n", Count);
+        if (HandleEntry)
+        {
+            Neighbour = VirtualAlloc((PUCHAR)Table->CommittedHandles + TableSize, TableSize,
+                                     MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        }
+    }
+
+    ok(Neighbour != NULL, "No table with free memory behind it\n");
+    if (Neighbour)
+    {
+        RtlFillMemory(Neighbour, TableSize, 0xAA);
+
+        for (i = 1; i < MaxHandles; i++)
+        {
+            if (!RtlAllocateHandle(Table, &Index) || Index != i)
+                break;
+        }
+        ok(i == MaxHandles, "Got %lu handles, expected %lu\n", i, MaxHandles);
+
+        Index = 0x55555555;
+        HandleEntry = RtlAllocateHandle(Table, &Index);
+        ok(HandleEntry == NULL, "HandleEntry = %p, the table ends at %p\n", HandleEntry, Neighbour);
+        ok(Index == 0x55555555, "Index = 0x%lx\n", Index);
+
+        for (i = 0; i < TableSize; i++)
+        {
+            if (Neighbour[i] != 0xAA)
+                break;
+        }
+        ok(i == TableSize, "The memory behind the table was changed at offset 0x%lx\n", i);
+        VirtualFree(Neighbour, 0, MEM_RELEASE);
+    }
+
+    for (i = 0; i < Count; i++)
+        RtlDestroyHandleTable(&Tables[i]);
+}
+
 START_TEST(RtlHandle)
 {
     const ULONG MaxHandles = 2048;
@@ -194,4 +249,6 @@ START_TEST(RtlHandle)
     /* Finally, destroy the table */
     RtlDestroyHandleTable(&HandleTable);
     ok((PUCHAR)HandleTable.CommittedHandles == HandleBase, "CommittedHandles = %p\n", HandleTable.CommittedHandles);
+
+    TestNeighbour();
 }
