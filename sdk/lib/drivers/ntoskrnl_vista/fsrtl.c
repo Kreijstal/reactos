@@ -378,6 +378,17 @@ FsRtlCheckOplockEx(
     _In_opt_ POPLOCK_WAIT_COMPLETE_ROUTINE CompletionRoutine,
     _In_opt_ POPLOCK_FS_PREPOST_IRP PostIrpRoutine)
 {
+    /*
+     * We have neither oplock keys nor oplocks on directories. These callers
+     * hold their locks and don't expect that an oplock is broken here.
+     */
+    if (Flags & (OPLOCK_FLAG_OPLOCK_KEY_CHECK_ONLY |
+                 OPLOCK_FLAG_BACK_OUT_ATOMIC_OPLOCK |
+                 OPLOCK_FLAG_PARENT_OBJECT))
+    {
+        return STATUS_SUCCESS;
+    }
+
     return FsRtlCheckOplock(Oplock, Irp, Context, CompletionRoutine, PostIrpRoutine);
 }
 
@@ -392,6 +403,12 @@ FsRtlOplockBreakH(
     _In_opt_ POPLOCK_WAIT_COMPLETE_ROUTINE CompletionRoutine,
     _In_opt_ POPLOCK_FS_PREPOST_IRP PostIrpRoutine)
 {
+    /* Only the oplocks that let their owner keep the handle open are broken */
+    if (!FsRtlCurrentBatchOplock(Oplock))
+    {
+        return STATUS_SUCCESS;
+    }
+
     return FsRtlCheckOplock(Oplock, Irp, Context, CompletionRoutine, PostIrpRoutine);
 }
 
@@ -401,7 +418,27 @@ NTAPI
 FsRtlOplockIsSharedRequest(
     _In_ PIRP Irp)
 {
-    return FALSE;
+    PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
+    PREQUEST_OPLOCK_INPUT_BUFFER Request;
+
+    if (Stack->MajorFunction != IRP_MJ_FILE_SYSTEM_CONTROL)
+        return FALSE;
+
+    switch (Stack->Parameters.FileSystemControl.FsControlCode)
+    {
+        case FSCTL_REQUEST_OPLOCK_LEVEL_2:
+            return TRUE;
+
+        case FSCTL_REQUEST_OPLOCK:
+            /* Shared unless the caller wants to cache writes */
+            Request = Irp->AssociatedIrp.SystemBuffer;
+            return (Request != NULL &&
+                    Stack->Parameters.FileSystemControl.InputBufferLength >= sizeof(*Request) &&
+                    !(Request->RequestedOplockLevel & OPLOCK_LEVEL_CACHE_WRITE));
+
+        default:
+            return FALSE;
+    }
 }
 
 NTKRNLVISTAAPI

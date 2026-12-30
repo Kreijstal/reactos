@@ -109,6 +109,34 @@ FsRtlRemoveAndCompleteWaitIrp(IN PWAIT_CONTEXT WaitCtx)
     ExFreePoolWithTag(WaitCtx, TAG_OPLOCK);
 }
 
+/* The routines of the file systems take locks of their own. So take the IRPs
+ * that wait for the end of the oplock while the mutex is held, and complete
+ * them when it is not held any more */
+static
+VOID
+FsRtlTakeWaitIrps(IN PINTERNAL_OPLOCK Oplock,
+                  OUT PLIST_ENTRY List)
+{
+    PLIST_ENTRY Entry;
+
+    InitializeListHead(List);
+    while (!IsListEmpty(&Oplock->WaitListHead))
+    {
+        Entry = RemoveHeadList(&Oplock->WaitListHead);
+        InsertTailList(List, Entry);
+    }
+}
+
+static
+VOID
+FsRtlCompleteWaitIrps(IN PLIST_ENTRY List)
+{
+    while (!IsListEmpty(List))
+    {
+        FsRtlRemoveAndCompleteWaitIrp(CONTAINING_RECORD(List->Flink, WAIT_CONTEXT, WaitListEntry));
+    }
+}
+
 VOID
 NTAPI
 FsRtlCancelWaitIrp(IN PDEVICE_OBJECT DeviceObject,
@@ -117,6 +145,7 @@ FsRtlCancelWaitIrp(IN PDEVICE_OBJECT DeviceObject,
     PINTERNAL_OPLOCK Oplock;
     PLIST_ENTRY NextEntry;
     PWAIT_CONTEXT WaitCtx;
+    LIST_ENTRY WaitIrps;
 
     DPRINT("FsRtlCancelWaitIrp(%p, %p)\n", DeviceObject, Irp);
 
@@ -129,41 +158,71 @@ FsRtlCancelWaitIrp(IN PDEVICE_OBJECT DeviceObject,
     IoReleaseCancelSpinLock(Irp->CancelIrql);
 
     /* Now, remove and complete any associated waiter */
+    InitializeListHead(&WaitIrps);
     ExAcquireFastMutex(Oplock->IntLock);
-    for (NextEntry = Oplock->WaitListHead.Flink;
-         NextEntry != &Oplock->WaitListHead;
-         NextEntry = NextEntry->Flink)
+    NextEntry = Oplock->WaitListHead.Flink;
+    while (NextEntry != &Oplock->WaitListHead)
     {
         WaitCtx = CONTAINING_RECORD(NextEntry, WAIT_CONTEXT, WaitListEntry);
+        NextEntry = NextEntry->Flink;
 
         if (WaitCtx->Irp->Cancel)
         {
-            FsRtlRemoveAndCompleteWaitIrp(WaitCtx);
+            RemoveEntryList(&WaitCtx->WaitListEntry);
+            InsertTailList(&WaitIrps, &WaitCtx->WaitListEntry);
         }
     }
     ExReleaseFastMutex(Oplock->IntLock);
+    FsRtlCompleteWaitIrps(&WaitIrps);
 }
 
-VOID
+/* Completes the IRP of the exclusive oplock (mutex held). Returns FALSE if it was canceled */
+static
+BOOLEAN
+FsRtlCompleteExclusiveIrp(IN PINTERNAL_OPLOCK Oplock,
+                          IN ULONG_PTR Information)
+{
+    PIRP Irp = Oplock->ExclusiveIrp;
+    BOOLEAN Canceled;
+
+    Oplock->ExclusiveIrp = NULL;
+
+    /* Remove our cancel routine, no longer needed */
+    IoAcquireCancelSpinLock(&Irp->CancelIrql);
+    IoSetCancelRoutine(Irp, NULL);
+    Canceled = Irp->Cancel;
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+
+    Irp->IoStatus.Information = Canceled ? FILE_OPLOCK_BROKEN_TO_NONE : Information;
+    Irp->IoStatus.Status = Canceled ? STATUS_CANCELLED : STATUS_SUCCESS;
+    IoCompleteRequest(Irp, IO_DISK_INCREMENT);
+
+    return !Canceled;
+}
+
+/* Must be called with the mutex held, and releases it.
+ * Returns STATUS_PENDING if the IRP will be completed later */
+NTSTATUS
 FsRtlWaitOnIrp(IN PINTERNAL_OPLOCK Oplock,
                IN PIRP Irp,
                IN PVOID CompletionContext,
                IN POPLOCK_WAIT_COMPLETE_ROUTINE CompletionRoutine,
-               IN POPLOCK_FS_PREPOST_IRP PostIrpRoutine,
-               IN PKEVENT WaitEvent)
+               IN POPLOCK_FS_PREPOST_IRP PostIrpRoutine)
 {
-    BOOLEAN Locked;
     PWAIT_CONTEXT WaitCtx;
+    KEVENT WaitEvent;
 
-    DPRINT("FsRtlWaitOnIrp(%p, %p, %p, %p, %p, %p)\n", Oplock, Irp, CompletionContext, CompletionRoutine, PostIrpRoutine, WaitEvent);
+    DPRINT("FsRtlWaitOnIrp(%p, %p, %p, %p, %p)\n", Oplock, Irp, CompletionContext, CompletionRoutine, PostIrpRoutine);
 
-    /* We must always be called with IntLock locked! */
-    Locked = TRUE;
-    /* Dirty check for above statement */
     ASSERT(Oplock->IntLock->Owner == KeGetCurrentThread());
 
     /* Allocate a wait context for the IRP */
-    WaitCtx = ExAllocatePoolWithTag(PagedPool | POOL_RAISE_IF_ALLOCATION_FAILURE, sizeof(WAIT_CONTEXT), TAG_OPLOCK);
+    WaitCtx = ExAllocatePoolWithTag(PagedPool, sizeof(WAIT_CONTEXT), TAG_OPLOCK);
+    if (WaitCtx == NULL)
+    {
+        ExReleaseFastMutexUnsafe(Oplock->IntLock);
+        ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+    }
     WaitCtx->Irp = Irp;
     WaitCtx->SavedInformation = Irp->IoStatus.Information;
     /* If caller provided everything required, us it */
@@ -176,8 +235,8 @@ FsRtlWaitOnIrp(IN PINTERNAL_OPLOCK Oplock,
     else
     {
         WaitCtx->CompletionRoutine = FsRtlCompletionRoutinePriv;
-        WaitCtx->CompletionContext = WaitEvent;
-        KeInitializeEvent(WaitEvent, NotificationEvent, FALSE);
+        WaitCtx->CompletionContext = &WaitEvent;
+        KeInitializeEvent(&WaitEvent, NotificationEvent, FALSE);
     }
 
     /* If we got a prepost routine, call it now! */
@@ -188,6 +247,12 @@ FsRtlWaitOnIrp(IN PINTERNAL_OPLOCK Oplock,
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
 
+    /* Nobody can complete the IRP before we release the mutex */
+    if (CompletionRoutine != NULL)
+    {
+        IoMarkIrpPending(Irp);
+    }
+
     /* Queue the IRP - it's OK, we're locked */
     InsertHeadList(&Oplock->WaitListHead, &WaitCtx->WaitListEntry);
 
@@ -197,42 +262,31 @@ FsRtlWaitOnIrp(IN PINTERNAL_OPLOCK Oplock,
     IoAcquireCancelSpinLock(&Irp->CancelIrql);
     Irp->IoStatus.Information = (ULONG_PTR)Oplock;
 
-    /* If there's already a cancel routine
-     * Cancel the IRP
-     */
+    /* If the IRP is already canceled, it doesn't wait */
     if (Irp->Cancel)
     {
+        IoReleaseCancelSpinLock(Irp->CancelIrql);
+        RemoveEntryList(&WaitCtx->WaitListEntry);
+        InitializeListHead(&WaitCtx->WaitListEntry);
         ExReleaseFastMutexUnsafe(Oplock->IntLock);
-        Locked = FALSE;
-
-        if (CompletionRoutine != NULL)
-        {
-            IoMarkIrpPending(Irp);
-        }
-        FsRtlCancelWaitIrp(NULL, Irp);
+        FsRtlRemoveAndCompleteWaitIrp(WaitCtx);
     }
-    /* Otherwise, put ourselves as the cancel routine and start waiting */
+    /* Otherwise, put ourselves as the cancel routine */
     else
     {
         IoSetCancelRoutine(Irp, FsRtlCancelWaitIrp);
         IoReleaseCancelSpinLock(Irp->CancelIrql);
-        if (CompletionRoutine != NULL)
-        {
-            IoMarkIrpPending(Irp);
-        }
-        else
-        {
-            ExReleaseFastMutexUnsafe(Oplock->IntLock);
-            Locked = FALSE;
-            KeWaitForSingleObject(WaitEvent, Executive, KernelMode, FALSE, NULL);
-        }
-    }
-
-    /* If we didn't unlock yet, do it now */
-    if (Locked)
-    {
         ExReleaseFastMutexUnsafe(Oplock->IntLock);
     }
+
+    /* The completion routine has the IRP now */
+    if (CompletionRoutine != NULL)
+    {
+        return STATUS_PENDING;
+    }
+
+    KeWaitForSingleObject(&WaitEvent, Executive, KernelMode, FALSE, NULL);
+    return Irp->IoStatus.Status;
 }
 
 NTSTATUS
@@ -252,21 +306,10 @@ FsRtlOplockBreakNotify(IN PINTERNAL_OPLOCK Oplock,
         return STATUS_SUCCESS;
     }
 
-    /* Notify by completing the IRP, unless we have broken to shared */
+    /* Notify by completing the IRP, unless a break is still under way */
     ExAcquireFastMutexUnsafe(Oplock->IntLock);
-    if (!BooleanFlagOn(Oplock->Flags, BROKEN_TO_LEVEL_2))
+    if (!BooleanFlagOn(Oplock->Flags, BROKEN_ANY))
     {
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        IoCompleteRequest(Irp, IO_DISK_INCREMENT);
-        ExReleaseFastMutexUnsafe(Oplock->IntLock);
-        return STATUS_SUCCESS;
-    }
-
-    /* If it's pending, just complete the IRP and get rid of the oplock */
-    if (BooleanFlagOn(Oplock->Flags, PENDING_LOCK))
-    {
-        Oplock->FileObject = NULL;
-        Oplock->Flags = NO_OPLOCK;
         Irp->IoStatus.Status = STATUS_SUCCESS;
         IoCompleteRequest(Irp, IO_DISK_INCREMENT);
         ExReleaseFastMutexUnsafe(Oplock->IntLock);
@@ -275,8 +318,7 @@ FsRtlOplockBreakNotify(IN PINTERNAL_OPLOCK Oplock,
 
     /* Otherwise, wait on the IRP */
     Irp->IoStatus.Status = STATUS_SUCCESS;
-    FsRtlWaitOnIrp(Oplock, Irp, NULL, FsRtlNotifyCompletion, NULL, NULL);
-    return STATUS_SUCCESS;
+    return FsRtlWaitOnIrp(Oplock, Irp, NULL, FsRtlNotifyCompletion, NULL);
 }
 
 VOID
@@ -329,11 +371,12 @@ FsRtlCancelOplockIIIrp(IN PDEVICE_OBJECT DeviceObject,
     Removed = FALSE;
     ExAcquireFastMutex(Oplock->IntLock);
     /* Browse all the IRPs associated to the shared lock */
-    for (NextEntry = Oplock->SharedListHead.Flink;
-         NextEntry != &Oplock->SharedListHead;
-         NextEntry = NextEntry->Flink)
+    NextEntry = Oplock->SharedListHead.Flink;
+    while (NextEntry != &Oplock->SharedListHead)
     {
         ListIrp = CONTAINING_RECORD(NextEntry, IRP, Tail.Overlay.ListEntry);
+        /* The IRP is gone afterwards */
+        NextEntry = NextEntry->Flink;
 
         /* If canceled, remove it */
         if (ListIrp->Cancel)
@@ -352,18 +395,50 @@ FsRtlCancelOplockIIIrp(IN PDEVICE_OBJECT DeviceObject,
     ExReleaseFastMutex(Oplock->IntLock);
 }
 
+/* Queues the IRP of a level 2 oplock (mutex held). The file object must be referenced already */
+static
+VOID
+FsRtlQueueSharedIrp(IN PINTERNAL_OPLOCK Oplock,
+                    IN PIRP Irp)
+{
+    IoMarkIrpPending(Irp);
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+
+    /* The oplock is shared */
+    InsertTailList(&Oplock->SharedListHead, &Irp->Tail.Overlay.ListEntry);
+    Oplock->Flags = LEVEL_2_OPLOCK;
+
+    /* Set our cancel routine, unless the IRP got canceled in-between */
+    IoAcquireCancelSpinLock(&Irp->CancelIrql);
+    /* To find the lock back on cancel */
+    Irp->IoStatus.Information = (ULONG_PTR)Oplock;
+    if (Irp->Cancel)
+    {
+        IoReleaseCancelSpinLock(Irp->CancelIrql);
+        FsRtlRemoveAndCompleteIrp(Irp);
+        if (IsListEmpty(&Oplock->SharedListHead))
+        {
+            Oplock->Flags = NO_OPLOCK;
+        }
+    }
+    else
+    {
+        IoSetCancelRoutine(Irp, FsRtlCancelOplockIIIrp);
+        IoReleaseCancelSpinLock(Irp->CancelIrql);
+    }
+}
+
 NTSTATUS
 FsRtlAcknowledgeOplockBreak(IN PINTERNAL_OPLOCK Oplock,
                             IN PIO_STACK_LOCATION Stack,
                             IN PIRP Irp,
                             IN BOOLEAN SwitchToLevel2)
 {
-    PLIST_ENTRY NextEntry;
-    PWAIT_CONTEXT WaitCtx;
-    BOOLEAN Deref;
-    BOOLEAN Locked;
+    PFILE_OBJECT FileObject;
+    NTSTATUS Status;
+    LIST_ENTRY WaitIrps;
 
-    DPRINT("FsRtlAcknowledgeOplockBreak(%p, %p, %p, %u)\n", Oplock, Stack, Irp, Unknown);
+    DPRINT("FsRtlAcknowledgeOplockBreak(%p, %p, %p, %u)\n", Oplock, Stack, Irp, SwitchToLevel2);
 
     /* No oplock, nothing to acknowledge */
     if (Oplock == NULL)
@@ -375,9 +450,9 @@ FsRtlAcknowledgeOplockBreak(IN PINTERNAL_OPLOCK Oplock,
 
     /* Acquire oplock internal lock */
     ExAcquireFastMutexUnsafe(Oplock->IntLock);
-    Locked = TRUE;
-    /* Does it match the file? */
-    if (Oplock->FileObject != Stack->FileObject)
+    /* Does it match the file, and is there a break to acknowledge? */
+    if (Oplock->FileObject != Stack->FileObject ||
+        !BooleanFlagOn(Oplock->Flags, (BROKEN_TO_LEVEL_2 | BROKEN_TO_NONE | BROKEN_TO_NONE_FROM_LEVEL_2)))
     {
         Irp->IoStatus.Status = STATUS_INVALID_OPLOCK_PROTOCOL;
         IoCompleteRequest(Irp, IO_DISK_INCREMENT);
@@ -385,8 +460,10 @@ FsRtlAcknowledgeOplockBreak(IN PINTERNAL_OPLOCK Oplock,
         return STATUS_INVALID_OPLOCK_PROTOCOL;
     }
 
-    /* Assume we'll have to deref our extra ref (level I) */
-    Deref = TRUE;
+    /* The exclusive oplock ends here */
+    FileObject = Oplock->FileObject;
+    Oplock->FileObject = NULL;
+    Status = STATUS_SUCCESS;
 
     /* If we got broken to level 2 and asked for a shared lock
      * switch the oplock to shared
@@ -396,33 +473,10 @@ FsRtlAcknowledgeOplockBreak(IN PINTERNAL_OPLOCK Oplock,
         /* The IRP cannot be synchronous, we'll move it to the LEVEL_2 IRPs */
         ASSERT(!IoIsOperationSynchronous(Irp));
 
-        /* Mark the IRP pending, and queue it for the shared IRPs */
-        IoMarkIrpPending(Irp);
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        InsertTailList(&Oplock->SharedListHead, &Irp->Tail.Overlay.ListEntry);
-
-        /* Don't deref, we're not done yet */
-        Deref = FALSE;
-        /* And mark we've got a shared lock */
-        Oplock->Flags = LEVEL_2_OPLOCK;
-        /* To find the lock back on cancel */
-        Irp->IoStatus.Information = (ULONG_PTR)Oplock;
-
-        /* Acquire the spinlock to set the cancel routine */
-        IoAcquireCancelSpinLock(&Irp->CancelIrql);
-        /* If IRP got canceled, call it immediately */
-        if (Irp->Cancel)
-        {
-            ExReleaseFastMutexUnsafe(Oplock->IntLock);
-            Locked = FALSE;
-            FsRtlCancelOplockIIIrp(NULL, Irp);
-        }
-        /* Otherwise, just set our cancel routine */
-        else
-        {
-            IoSetCancelRoutine(Irp, FsRtlCancelOplockIIIrp);
-            IoReleaseCancelSpinLock(Irp->CancelIrql);
-        }
+        /* The shared oplock takes over our reference to the file object */
+        FsRtlQueueSharedIrp(Oplock, Irp);
+        Status = STATUS_PENDING;
+        FileObject = NULL;
     }
     /* If oplock got broken, remove it */
     else if (BooleanFlagOn(Oplock->Flags, (BROKEN_TO_NONE | BROKEN_TO_LEVEL_2)))
@@ -441,29 +495,18 @@ FsRtlAcknowledgeOplockBreak(IN PINTERNAL_OPLOCK Oplock,
     }
 
     /* Now, complete any IRP waiting */
-    for (NextEntry = Oplock->WaitListHead.Flink;
-         NextEntry != &Oplock->WaitListHead;
-         NextEntry = NextEntry->Flink)
-    {
-        WaitCtx = CONTAINING_RECORD(NextEntry, WAIT_CONTEXT, WaitListEntry);
-        FsRtlRemoveAndCompleteWaitIrp(WaitCtx);
-    }
+    FsRtlTakeWaitIrps(Oplock, &WaitIrps);
 
     /* If we dropped oplock, remove our extra ref */
-    if (Deref)
+    if (FileObject != NULL)
     {
-        ObDereferenceObject(Oplock->FileObject);
-    }
-    /* And unset FO: no oplock left or shared */
-    Oplock->FileObject = NULL;
-
-    /* Don't leak the mutex! */
-    if (Locked)
-    {
-        ExReleaseFastMutexUnsafe(Oplock->IntLock);
+        ObDereferenceObject(FileObject);
     }
 
-    return STATUS_SUCCESS;
+    ExReleaseFastMutexUnsafe(Oplock->IntLock);
+    FsRtlCompleteWaitIrps(&WaitIrps);
+
+    return Status;
 }
 
 NTSTATUS
@@ -472,8 +515,7 @@ FsRtlOpBatchBreakClosePending(IN PINTERNAL_OPLOCK Oplock,
                               IN PIRP Irp)
 {
     NTSTATUS Status;
-    PLIST_ENTRY NextEntry;
-    PWAIT_CONTEXT WaitCtx;
+    LIST_ENTRY WaitIrps;
 
     PAGED_CODE();
 
@@ -488,6 +530,7 @@ FsRtlOpBatchBreakClosePending(IN PINTERNAL_OPLOCK Oplock,
     }
 
     Status = STATUS_SUCCESS;
+    InitializeListHead(&WaitIrps);
     ExAcquireFastMutexUnsafe(Oplock->IntLock);
 
     /* First of all, check if all conditions are met:
@@ -509,13 +552,7 @@ FsRtlOpBatchBreakClosePending(IN PINTERNAL_OPLOCK Oplock,
             Oplock->FileObject = NULL;
 
             /* Complete any waiting IRP */
-            for (NextEntry = Oplock->WaitListHead.Flink;
-                 NextEntry != &Oplock->WaitListHead;
-                 NextEntry = NextEntry->Flink)
-            {
-                WaitCtx = CONTAINING_RECORD(NextEntry, WAIT_CONTEXT, WaitListEntry);
-                FsRtlRemoveAndCompleteWaitIrp(WaitCtx);
-            }
+            FsRtlTakeWaitIrps(Oplock, &WaitIrps);
         }
         /* Otherwise, mark the oplock as close pending */
         else
@@ -534,6 +571,7 @@ FsRtlOpBatchBreakClosePending(IN PINTERNAL_OPLOCK Oplock,
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_DISK_INCREMENT);
     ExReleaseFastMutexUnsafe(Oplock->IntLock);
+    FsRtlCompleteWaitIrps(&WaitIrps);
 
     return Status;
 }
@@ -585,8 +623,7 @@ FsRtlCancelExclusiveIrp(IN PDEVICE_OBJECT DeviceObject,
                         IN PIRP Irp)
 {
     PINTERNAL_OPLOCK IntOplock;
-    PLIST_ENTRY NextEntry;
-    PWAIT_CONTEXT WaitCtx;
+    LIST_ENTRY WaitIrps;
 
     DPRINT("FsRtlCancelExclusiveIrp(%p, %p)\n", DeviceObject, Irp);
 
@@ -598,14 +635,13 @@ FsRtlCancelExclusiveIrp(IN PDEVICE_OBJECT DeviceObject,
     IoReleaseCancelSpinLock(Irp->CancelIrql);
 
     /* Acquire our internal FAST_MUTEX */
+    InitializeListHead(&WaitIrps);
     ExAcquireFastMutex(IntOplock->IntLock);
     /* If we had an exclusive IRP */
     if (IntOplock->ExclusiveIrp != NULL && IntOplock->ExclusiveIrp->Cancel)
     {
         /* Cancel it, and remove it from the oplock */
-        IntOplock->ExclusiveIrp->IoStatus.Status = STATUS_CANCELLED;
-        IoCompleteRequest(IntOplock->ExclusiveIrp, IO_DISK_INCREMENT);
-        IntOplock->ExclusiveIrp = NULL;
+        FsRtlCompleteExclusiveIrp(IntOplock, FILE_OPLOCK_BROKEN_TO_NONE);
 
         /* Dereference the fileobject and remove the oplock */
         ObDereferenceObject(IntOplock->FileObject);
@@ -613,17 +649,12 @@ FsRtlCancelExclusiveIrp(IN PDEVICE_OBJECT DeviceObject,
         IntOplock->Flags = NO_OPLOCK;
 
         /* And complete any waiting IRP */
-        for (NextEntry = IntOplock->WaitListHead.Flink;
-             NextEntry != &IntOplock->WaitListHead;
-             NextEntry = NextEntry->Flink)
-        {
-            WaitCtx = CONTAINING_RECORD(NextEntry, WAIT_CONTEXT, WaitListEntry);
-            FsRtlRemoveAndCompleteWaitIrp(WaitCtx);
-        }
+        FsRtlTakeWaitIrps(IntOplock, &WaitIrps);
     }
 
     /* Done! */
-    ExReleaseFastMutexUnsafe(IntOplock->IntLock);
+    ExReleaseFastMutex(IntOplock->IntLock);
+    FsRtlCompleteWaitIrps(&WaitIrps);
 }
 
 NTSTATUS
@@ -671,11 +702,10 @@ FsRtlRequestExclusiveOplock(IN POPLOCK Oplock,
             /* Otherwise, shared or no effective oplock */
             if (BooleanFlagOn(IntOplock->Flags, (LEVEL_2_OPLOCK | PENDING_LOCK | NO_OPLOCK)))
             {
-                /* The shared IRPs list should contain a single entry! */
-                if (IntOplock->Flags == LEVEL_2_OPLOCK)
+                /* The only handle may have asked for several shared oplocks */
+                while (!IsListEmpty(&IntOplock->SharedListHead))
                 {
                     ListIrp = CONTAINING_RECORD(IntOplock->SharedListHead.Flink, IRP, Tail.Overlay.ListEntry);
-                    ASSERT(IntOplock->SharedListHead.Flink == IntOplock->SharedListHead.Blink);
                     FsRtlRemoveAndCompleteIrp(ListIrp);
                 }
 
@@ -687,17 +717,19 @@ FsRtlRequestExclusiveOplock(IN POPLOCK Oplock,
                 /* Mark the IRP pending and reference our file object */
                 IoMarkIrpPending(Irp);
                 ObReferenceObject(Stack->FileObject);
-                Irp->IoStatus.Information = (ULONG_PTR)IntOplock;
+                Status = STATUS_PENDING;
 
                 /* Now, set ourselves as cancel routine */
                 IoAcquireCancelSpinLock(&Irp->CancelIrql);
+                Irp->IoStatus.Information = (ULONG_PTR)IntOplock;
                 /* Unless IRP got canceled, then, just give up */
                 if (Irp->Cancel)
                 {
-                    ExReleaseFastMutexUnsafe(IntOplock->IntLock);
-                    Locked = FALSE;
-                    FsRtlCancelExclusiveIrp(NULL, Irp);
-                    Status = STATUS_CANCELLED;
+                    IoReleaseCancelSpinLock(Irp->CancelIrql);
+                    FsRtlCompleteExclusiveIrp(IntOplock, FILE_OPLOCK_BROKEN_TO_NONE);
+                    ObDereferenceObject(IntOplock->FileObject);
+                    IntOplock->FileObject = NULL;
+                    IntOplock->Flags = NO_OPLOCK;
                 }
                 else
                 {
@@ -761,36 +793,10 @@ FsRtlRequestOplockII(IN POPLOCK Oplock,
         /* If already shared, or no oplock that's fine! */
         if (BooleanFlagOn(IntOplock->Flags, (LEVEL_2_OPLOCK | NO_OPLOCK)))
         {
-            IoMarkIrpPending(Irp);
-            /* Granted! */
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-
-            /* Insert in the shared list */
-            InsertTailList(&IntOplock->SharedListHead, &Irp->Tail.Overlay.ListEntry);
-
-            /* Save the associated oplock */
-            Irp->IoStatus.Information = (ULONG_PTR)IntOplock;
-
-            /* The oplock is shared */
-            IntOplock->Flags = LEVEL_2_OPLOCK;
-
-            /* Reference the fileobject */
+            /* Granted! Reference the fileobject */
             ObReferenceObject(Stack->FileObject);
-
-            /* Set our cancel routine, unless the IRP got canceled in-between */
-            IoAcquireCancelSpinLock(&Irp->CancelIrql);
-            if (Irp->Cancel)
-            {
-                ExReleaseFastMutexUnsafe(IntOplock->IntLock);
-                Locked = FALSE;
-                FsRtlCancelOplockIIIrp(NULL, Irp);
-                Status = STATUS_CANCELLED;
-            }
-            else
-            {
-                IoSetCancelRoutine(Irp, FsRtlCancelOplockIIIrp);
-                IoReleaseCancelSpinLock(Irp->CancelIrql);
-            }
+            FsRtlQueueSharedIrp(IntOplock, Irp);
+            Status = STATUS_PENDING;
         }
         /* Otherwise, just fail */
         else
@@ -819,10 +825,11 @@ FsRtlOplockCleanup(IN PINTERNAL_OPLOCK Oplock,
     PIO_STACK_LOCATION ListStack;
     PLIST_ENTRY NextEntry;
     PIRP ListIrp;
-    PWAIT_CONTEXT WaitCtx;
+    LIST_ENTRY WaitIrps;
 
     DPRINT("FsRtlOplockCleanup(%p, %p)\n", Oplock, Stack);
 
+    InitializeListHead(&WaitIrps);
     ExAcquireFastMutexUnsafe(Oplock->IntLock);
     /* oplock cleaning only makes sense if there's an oplock */
     if (Oplock->Flags != NO_OPLOCK)
@@ -831,11 +838,12 @@ FsRtlOplockCleanup(IN PINTERNAL_OPLOCK Oplock,
         if (Oplock->Flags == LEVEL_2_OPLOCK)
         {
             /* Complete any associated IRP */
-            for (NextEntry = Oplock->SharedListHead.Flink;
-                 NextEntry != &Oplock->SharedListHead;
-                 NextEntry = NextEntry->Flink)
+            NextEntry = Oplock->SharedListHead.Flink;
+            while (NextEntry != &Oplock->SharedListHead)
             {
                 ListIrp = CONTAINING_RECORD(NextEntry, IRP, Tail.Overlay.ListEntry);
+                /* The IRP is gone afterwards */
+                NextEntry = NextEntry->Flink;
                 ListStack = IoGetCurrentIrpStackLocation(ListIrp);
 
                 if (Stack->FileObject == ListStack->FileObject)
@@ -858,18 +866,8 @@ FsRtlOplockCleanup(IN PINTERNAL_OPLOCK Oplock,
                 /* Oplock wasn't broken (still exclusive), easy case */
                 if (!BooleanFlagOn(Oplock->Flags, (BROKEN_ANY | PENDING_LOCK)))
                 {
-                    /* Remove the cancel routine we set previously */
-                    IoAcquireCancelSpinLock(&Oplock->ExclusiveIrp->CancelIrql);
-                    IoSetCancelRoutine(Oplock->ExclusiveIrp, NULL);
-                    IoReleaseCancelSpinLock(Oplock->ExclusiveIrp->CancelIrql);
-
-                    /* And return the fact we broke the oplock to no oplock */
-                    Oplock->ExclusiveIrp->IoStatus.Information = FILE_OPLOCK_BROKEN_TO_NONE;
-                    Oplock->ExclusiveIrp->IoStatus.Status = STATUS_SUCCESS;
-
-                    /* And complete! */
-                    IoCompleteRequest(Oplock->ExclusiveIrp, IO_DISK_INCREMENT);
-                    Oplock->ExclusiveIrp = NULL;
+                    /* Return the fact we broke the oplock to no oplock */
+                    FsRtlCompleteExclusiveIrp(Oplock, FILE_OPLOCK_BROKEN_TO_NONE);
                 }
 
                 /* If  no pending, we can safely dereference the file object */
@@ -883,17 +881,12 @@ FsRtlOplockCleanup(IN PINTERNAL_OPLOCK Oplock,
                 Oplock->Flags = NO_OPLOCK;
 
                 /* And complete any waiting IRP */
-                for (NextEntry = Oplock->WaitListHead.Flink;
-                     NextEntry != &Oplock->WaitListHead;
-                     NextEntry = NextEntry->Flink)
-                {
-                    WaitCtx = CONTAINING_RECORD(NextEntry, WAIT_CONTEXT, WaitListEntry);
-                    FsRtlRemoveAndCompleteWaitIrp(WaitCtx);
-                }
+                FsRtlTakeWaitIrps(Oplock, &WaitIrps);
             }
         }
     }
     ExReleaseFastMutexUnsafe(Oplock->IntLock);
+    FsRtlCompleteWaitIrps(&WaitIrps);
 }
 
 NTSTATUS
@@ -906,10 +899,8 @@ FsRtlOplockBreakToNone(IN POPLOCK OplockPtr,
                        IN POPLOCK_FS_PREPOST_IRP PostIrpRoutine OPTIONAL)
 {
     PINTERNAL_OPLOCK Oplock = (PINTERNAL_OPLOCK)OplockPtr;
-    PLIST_ENTRY NextEntry;
-    PWAIT_CONTEXT WaitCtx;
     PIRP ListIrp;
-    KEVENT WaitEvent;
+    LIST_ENTRY WaitIrps;
 
     DPRINT("FsRtlOplockBreakToNone(%p, %p, %p, %p, %p, %p)\n", Oplock, Stack, Irp, Context, CompletionRoutine, PostIrpRoutine);
 
@@ -927,60 +918,33 @@ FsRtlOplockBreakToNone(IN POPLOCK OplockPtr,
      */
     if (!BooleanFlagOn(Oplock->Flags, (BROKEN_ANY | PENDING_LOCK | LEVEL_2_OPLOCK)))
     {
-        /* Remove our cancel routine, no longer needed */
-        IoAcquireCancelSpinLock(&Oplock->ExclusiveIrp->CancelIrql);
-        IoSetCancelRoutine(Oplock->ExclusiveIrp, NULL);
-        IoReleaseCancelSpinLock(Oplock->ExclusiveIrp->CancelIrql);
-
-        /* If the IRP got canceled, we need to cleanup a bit */
-        if (Oplock->ExclusiveIrp->Cancel)
+        /* Easy break, just complete. If the IRP got canceled, we need to cleanup a bit */
+        if (!FsRtlCompleteExclusiveIrp(Oplock, FILE_OPLOCK_BROKEN_TO_NONE))
         {
-            /* Return cancelation */
-            Oplock->ExclusiveIrp->IoStatus.Information = FILE_OPLOCK_BROKEN_TO_NONE;
-            Oplock->ExclusiveIrp->IoStatus.Status = STATUS_CANCELLED;
-            IoCompleteRequest(Oplock->ExclusiveIrp, IO_DISK_INCREMENT);
-
             /* No oplock left */
             Oplock->Flags = NO_OPLOCK;
-            Oplock->ExclusiveIrp = NULL;
 
             /* No need for the FO anymore */
             ObDereferenceObject(Oplock->FileObject);
             Oplock->FileObject = NULL;
 
             /* And complete any waiting IRP */
-            for (NextEntry = Oplock->WaitListHead.Flink;
-                 NextEntry != &Oplock->WaitListHead;
-                 NextEntry = NextEntry->Flink)
-            {
-                WaitCtx = CONTAINING_RECORD(NextEntry, WAIT_CONTEXT, WaitListEntry);
-                FsRtlRemoveAndCompleteWaitIrp(WaitCtx);
-            }
-
-            /* Done! */
+            FsRtlTakeWaitIrps(Oplock, &WaitIrps);
             ExReleaseFastMutexUnsafe(Oplock->IntLock);
+            FsRtlCompleteWaitIrps(&WaitIrps);
 
             return STATUS_SUCCESS;
         }
 
-        /* Easier break, just complete :-) */
-        Oplock->ExclusiveIrp->IoStatus.Information = FILE_OPLOCK_BROKEN_TO_NONE;
-        Oplock->ExclusiveIrp->IoStatus.Status = STATUS_SUCCESS;
-        IoCompleteRequest(Oplock->ExclusiveIrp, IO_DISK_INCREMENT);
-
-        /* And remove our exclusive IRP */
-        Oplock->ExclusiveIrp = NULL;
         SetFlag(Oplock->Flags, BROKEN_TO_NONE);
     }
     /* Shared lock */
     else if (Oplock->Flags == LEVEL_2_OPLOCK)
     {
         /* Complete any IRP in the shared lock */
-        for (NextEntry = Oplock->SharedListHead.Flink;
-             NextEntry != &Oplock->SharedListHead;
-             NextEntry = NextEntry->Flink)
+        while (!IsListEmpty(&Oplock->SharedListHead))
         {
-            ListIrp = CONTAINING_RECORD(NextEntry, IRP, Tail.Overlay.ListEntry);
+            ListIrp = CONTAINING_RECORD(Oplock->SharedListHead.Flink, IRP, Tail.Overlay.ListEntry);
             FsRtlRemoveAndCompleteIrp(ListIrp);
         }
 
@@ -1017,11 +981,7 @@ FsRtlOplockBreakToNone(IN POPLOCK OplockPtr,
     /* Otherwise, wait on the IRP */
     if (Stack->MajorFunction != IRP_MJ_CREATE || !BooleanFlagOn(Stack->Parameters.Create.Options, FILE_COMPLETE_IF_OPLOCKED))
     {
-        FsRtlWaitOnIrp(Oplock, Irp, Context, CompletionRoutine, PostIrpRoutine, &WaitEvent);
-
-        ExReleaseFastMutexUnsafe(Oplock->IntLock);
-
-        return STATUS_SUCCESS;
+        return FsRtlWaitOnIrp(Oplock, Irp, Context, CompletionRoutine, PostIrpRoutine);
     }
     /* Done */
     else
@@ -1040,9 +1000,8 @@ FsRtlOplockBreakToII(IN PINTERNAL_OPLOCK Oplock,
                      IN POPLOCK_WAIT_COMPLETE_ROUTINE CompletionRoutine OPTIONAL,
                      IN POPLOCK_FS_PREPOST_IRP PostIrpRoutine OPTIONAL)
 {
-    PLIST_ENTRY NextEntry;
-    PWAIT_CONTEXT WaitCtx;
-    KEVENT WaitEvent;
+    BOOLEAN ToLevel2;
+    LIST_ENTRY WaitIrps;
 
     DPRINT("FsRtlOplockBreakToII(%p, %p, %p, %p, %p, %p)\n", Oplock, Stack, Irp, Context, CompletionRoutine, PostIrpRoutine);
 
@@ -1072,64 +1031,33 @@ FsRtlOplockBreakToII(IN PINTERNAL_OPLOCK Oplock,
     /* To break! */
     else
     {
-        /* Drop the cancel routine of the exclusive IRP */
-        IoAcquireCancelSpinLock(&Oplock->ExclusiveIrp->CancelIrql);
-        IoSetCancelRoutine(Oplock->ExclusiveIrp, NULL);
-        IoReleaseCancelSpinLock(Oplock->ExclusiveIrp->CancelIrql);
-
-        /* If it was canceled in between, break to no oplock */
-        if (Oplock->ExclusiveIrp->Cancel)
+        /* Break to shared, a filter oplock breaks to no oplock */
+        ToLevel2 = BooleanFlagOn(Oplock->Flags, (BATCH_OPLOCK | LEVEL_1_OPLOCK));
+        if (!FsRtlCompleteExclusiveIrp(Oplock,
+                                       ToLevel2 ? FILE_OPLOCK_BROKEN_TO_LEVEL_2 : FILE_OPLOCK_BROKEN_TO_NONE))
         {
-            /* Complete the IRP with cancellation */
-            Oplock->ExclusiveIrp->IoStatus.Information = FILE_OPLOCK_BROKEN_TO_NONE;
-            Oplock->ExclusiveIrp->IoStatus.Status = STATUS_CANCELLED;
-            IoCompleteRequest(Oplock->ExclusiveIrp, IO_DISK_INCREMENT);
-
-            /* And mark we have no longer lock */
+            /* No oplock left */
             Oplock->Flags = NO_OPLOCK;
-            Oplock->ExclusiveIrp = NULL;
+
+            /* No need for the FO anymore */
             ObDereferenceObject(Oplock->FileObject);
             Oplock->FileObject = NULL;
 
-            /* Finally, complete any waiter */
-            for (NextEntry = Oplock->WaitListHead.Flink;
-                 NextEntry != &Oplock->WaitListHead;
-                 NextEntry = NextEntry->Flink)
-            {
-                WaitCtx = CONTAINING_RECORD(NextEntry, WAIT_CONTEXT, WaitListEntry);
-                FsRtlRemoveAndCompleteWaitIrp(WaitCtx);
-            }
-
+            /* And complete any waiting IRP */
+            FsRtlTakeWaitIrps(Oplock, &WaitIrps);
             ExReleaseFastMutexUnsafe(Oplock->IntLock);
+            FsRtlCompleteWaitIrps(&WaitIrps);
 
             return STATUS_SUCCESS;
         }
 
-        /* It wasn't canceled, so break to shared unless we were alone, in that case we break to no lock! */
-        Oplock->ExclusiveIrp->IoStatus.Status = STATUS_SUCCESS;
-        if (BooleanFlagOn(Oplock->Flags, (BATCH_OPLOCK | LEVEL_1_OPLOCK)))
-        {
-            SetFlag(Oplock->Flags, BROKEN_TO_LEVEL_2);
-            Oplock->ExclusiveIrp->IoStatus.Information = FILE_OPLOCK_BROKEN_TO_LEVEL_2;
-        }
-        else
-        {
-            SetFlag(Oplock->Flags, BROKEN_TO_NONE);
-            Oplock->ExclusiveIrp->IoStatus.Information = FILE_OPLOCK_BROKEN_TO_NONE;
-        }
-        /* And complete */
-        IoCompleteRequest(Oplock->ExclusiveIrp, IO_DISK_INCREMENT);
-        Oplock->ExclusiveIrp = NULL;
+        SetFlag(Oplock->Flags, ToLevel2 ? BROKEN_TO_LEVEL_2 : BROKEN_TO_NONE);
     }
 
     /* Wait if required */
     if (Stack->MajorFunction != IRP_MJ_CREATE || !BooleanFlagOn(Stack->Parameters.Create.Options, FILE_COMPLETE_IF_OPLOCKED))
     {
-        FsRtlWaitOnIrp(Oplock, Irp, Context, CompletionRoutine, PostIrpRoutine, &WaitEvent);
-
-        ExReleaseFastMutexUnsafe(Oplock->IntLock);
-
-        return STATUS_SUCCESS;
+        return FsRtlWaitOnIrp(Oplock, Irp, Context, CompletionRoutine, PostIrpRoutine);
     }
     else
     {
@@ -1268,9 +1196,9 @@ FsRtlCheckOplock(IN POPLOCK Oplock,
     {
         DesiredAccess = Stack->Parameters.Create.SecurityContext->DesiredAccess;
 
-        /* If that's just for reading, the oplock is fine */
-        if ((!(DesiredAccess & ~(SYNCHRONIZE | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | FILE_READ_DATA)) && !(Stack->Parameters.Create.Options & FILE_RESERVE_OPFILTER))
-            || (BooleanFlagOn(IntOplock->Flags, FILTER_OPLOCK) && !(DesiredAccess & ~(SYNCHRONIZE | READ_CONTROL | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | FILE_EXECUTE | FILE_READ_EA | FILE_WRITE_DATA)) && BooleanFlagOn(Stack->Parameters.Create.ShareAccess, FILE_SHARE_READ)))
+        /* If that's just for the attributes, or for reading with a filter oplock, the oplock is fine */
+        if ((!(DesiredAccess & ~(SYNCHRONIZE | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES)) && !(Stack->Parameters.Create.Options & FILE_RESERVE_OPFILTER))
+            || (BooleanFlagOn(IntOplock->Flags, FILTER_OPLOCK) && !(DesiredAccess & ~(SYNCHRONIZE | READ_CONTROL | FILE_WRITE_ATTRIBUTES | FILE_READ_ATTRIBUTES | FILE_EXECUTE | FILE_READ_EA | FILE_READ_DATA)) && BooleanFlagOn(Stack->Parameters.Create.ShareAccess, FILE_SHARE_READ)))
         {
             return STATUS_SUCCESS;
         }
@@ -1601,10 +1529,6 @@ NTAPI
 FsRtlUninitializeOplock(IN POPLOCK Oplock)
 {
     PINTERNAL_OPLOCK IntOplock;
-    PLIST_ENTRY NextEntry;
-    PWAIT_CONTEXT WaitCtx;
-    PIRP Irp;
-    PIO_STACK_LOCATION Stack;
 
     DPRINT("FsRtlUninitializeOplock(%p)\n", Oplock);
 
@@ -1624,64 +1548,18 @@ FsRtlUninitializeOplock(IN POPLOCK Oplock)
         ExAcquireFastMutexUnsafe(IntOplock->IntLock);
 
         /* If we had IRPs waiting for the lock, complete them */
-        for (NextEntry = IntOplock->WaitListHead.Flink;
-             NextEntry != &IntOplock->WaitListHead;
-            NextEntry = NextEntry->Flink)
-        {
-            WaitCtx = CONTAINING_RECORD(NextEntry, WAIT_CONTEXT, WaitListEntry);
-            Irp = WaitCtx->Irp;
-
-            RemoveEntryList(&WaitCtx->WaitListEntry);
-            /* Remove the cancel routine */
-            IoAcquireCancelSpinLock(&Irp->CancelIrql);
-            IoSetCancelRoutine(Irp, NULL);
-            IoReleaseCancelSpinLock(Irp->CancelIrql);
-
-            /* And complete */
-            Irp->IoStatus.Information = 0;
-            WaitCtx->CompletionRoutine(WaitCtx->CompletionContext, WaitCtx->Irp);
-
-            ExFreePoolWithTag(WaitCtx, TAG_OPLOCK);
-        }
+        FsRtlCompleteWaitIrps(&IntOplock->WaitListHead);
 
         /* If we had shared IRPs (LEVEL_2), complete them */
-        for (NextEntry = IntOplock->SharedListHead.Flink;
-             NextEntry != &IntOplock->SharedListHead;
-             NextEntry = NextEntry->Flink)
+        while (!IsListEmpty(&IntOplock->SharedListHead))
         {
-            Irp = CONTAINING_RECORD(NextEntry, IRP, Tail.Overlay.ListEntry);
-
-            RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
-
-            /* Remvoe the cancel routine */
-            IoAcquireCancelSpinLock(&Irp->CancelIrql);
-            IoSetCancelRoutine(Irp, NULL);
-            IoReleaseCancelSpinLock(Irp->CancelIrql);
-
-            /* Dereference the file object */
-            Stack = IoGetCurrentIrpStackLocation(Irp);
-            ObDereferenceObject(Stack->FileObject);
-
-            /* And complete */
-            Irp->IoStatus.Information = FILE_OPLOCK_BROKEN_TO_NONE;
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-            IoCompleteRequest(Irp, IO_DISK_INCREMENT);
+            FsRtlRemoveAndCompleteIrp(CONTAINING_RECORD(IntOplock->SharedListHead.Flink, IRP, Tail.Overlay.ListEntry));
         }
 
         /* If we have an exclusive IRP, complete it */
-        Irp = IntOplock->ExclusiveIrp;
-        if (Irp != NULL)
+        if (IntOplock->ExclusiveIrp != NULL)
         {
-            /* Remvoe the cancel routine */
-            IoAcquireCancelSpinLock(&Irp->CancelIrql);
-            IoSetCancelRoutine(Irp, NULL);
-            IoReleaseCancelSpinLock(Irp->CancelIrql);
-
-            /* And complete */
-            Irp->IoStatus.Information = FILE_OPLOCK_BROKEN_TO_NONE;
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-            IoCompleteRequest(Irp, IO_DISK_INCREMENT);
-            IntOplock->ExclusiveIrp = NULL;
+            FsRtlCompleteExclusiveIrp(IntOplock, FILE_OPLOCK_BROKEN_TO_NONE);
 
             /* If still referenced, dereference */
             if (IntOplock->FileObject != NULL)
