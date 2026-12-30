@@ -91,6 +91,12 @@
 #define IOP_MAX_REPARSE_TRAVERSAL 0x20
 
 //
+// DRIVER_OBJECT flag: the devices that the driver has reported in its
+// DriverEntry still have to be enumerated
+//
+#define IOP_DRVO_DEVICE_REPORTED 0x80000000
+
+//
 // Private flags for IoCreateFile / IoParseDevice
 //
 #define IOP_USE_TOP_LEVEL_DEVICE_HINT       0x01

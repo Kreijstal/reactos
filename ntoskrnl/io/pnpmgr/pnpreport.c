@@ -411,7 +411,14 @@ IoReportDetectedDevice(
 
     DPRINT("Reported device: %S (%wZ)\n", HardwareId, &DeviceNode->InstancePath);
 
-    PiQueueDeviceAction(Pdo, PiActionEnumDeviceTree, NULL, NULL);
+    /*
+     * The driver answers for the device (its IDs, its children) once it has
+     * attached to it. While it is still in its DriverEntry, wait for the end.
+     */
+    if (DriverObject->Flags & (DRVO_INITIALIZED | DRVO_BUILTIN_DRIVER))
+        PiQueueDeviceAction(Pdo, PiActionEnumDeviceTree, NULL, NULL);
+    else
+        DriverObject->Flags |= IOP_DRVO_DEVICE_REPORTED;
 
     /* Return the PDO */
     if (DeviceObject) *DeviceObject = Pdo;

@@ -728,6 +728,16 @@ IopInitializeDriverModule(
     ExFreePoolWithTag(RegistryPath, TAG_IO); // page-aligned RegistryPath block
     RtlFreeUnicodeString(&DriverName);
 
+    /* Now the devices that the driver has reported can be enumerated */
+    if (driverObject->Flags & IOP_DRVO_DEVICE_REPORTED)
+    {
+        driverObject->Flags &= ~IOP_DRVO_DEVICE_REPORTED;
+        PiQueueDeviceAction(IopRootDeviceNode->PhysicalDeviceObject,
+                            PiActionEnumDeviceTree,
+                            NULL,
+                            NULL);
+    }
+
     if (!NT_SUCCESS(Status))
     {
         // if the driver entry has been failed, clear the object
