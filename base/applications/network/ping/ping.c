@@ -499,6 +499,8 @@ Ping(void)
     PVOID ReplyBuffer;
     PVOID SendBuffer = NULL;
     DWORD ReplySize = 0;
+    /* Not always the target: a router or this machine can answer in its place */
+    WCHAR ReplyAddress[_countof(Address)];
     DWORD Status;
 
     if (RequestSize != 0)
@@ -618,13 +620,13 @@ Ping(void)
 
             GetNameInfoW(SockAddr,
                          Size,
-                         Address,
-                         NI_MAXHOST,
+                         ReplyAddress,
+                         _countof(ReplyAddress),
                          NULL,
                          0,
                          NI_NUMERICHOST);
 
-            ConResPrintf(StdOut, IDS_REPLY_FROM, Address);
+            ConResPrintf(StdOut, IDS_REPLY_FROM, ReplyAddress);
 
             switch (pEchoReply->Status)
             {
@@ -689,13 +691,13 @@ Ping(void)
 
             GetNameInfoW(SockAddr,
                          Size,
-                         Address,
-                         NI_MAXHOST,
+                         ReplyAddress,
+                         _countof(ReplyAddress),
                          NULL,
                          0,
                          NI_NUMERICHOST);
 
-            ConResPrintf(StdOut, IDS_REPLY_FROM, Address);
+            ConResPrintf(StdOut, IDS_REPLY_FROM, ReplyAddress);
 
             switch (pEchoReply->Status)
             {
