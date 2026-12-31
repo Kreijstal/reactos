@@ -31,6 +31,7 @@ list(APPEND SOURCE
     dosdev.c
     EnumSystemCodePages.c
     ExceptionFpuState.c
+    ExecuteCopyView.c
     FiberActCtx.c
     EndedProcessMemory.c
     FindActCtxSectionStringW.c

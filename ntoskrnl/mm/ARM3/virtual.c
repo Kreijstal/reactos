@@ -6101,14 +6101,6 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
         goto FailPath;
     }
 
-    if ((AllocationType & MEM_RESET) == MEM_RESET)
-    {
-        /// @todo HACK: pretend success
-        DPRINT("MEM_RESET not supported\n");
-        Status = STATUS_SUCCESS;
-        goto FailPath;
-    }
-
     //
     // These kinds of VADs are illegal for this Windows function when trying to
     // commit an existing range
@@ -6130,6 +6122,15 @@ MiAllocateVirtualMemory(IN HANDLE ProcessHandle,
     {
         DPRINT1("Address range does not fit into the VAD\n");
         Status = STATUS_CONFLICTING_ADDRESSES;
+        goto FailPath;
+    }
+
+    if ((AllocationType & MEM_RESET) == MEM_RESET)
+    {
+        //
+        // The contents may be kept, so there is nothing to do
+        //
+        Status = STATUS_SUCCESS;
         goto FailPath;
     }
 

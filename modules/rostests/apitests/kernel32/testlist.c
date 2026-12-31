@@ -32,6 +32,7 @@ extern void func_DynamicTimeZone(void);
 extern void func_dosdev(void);
 extern void func_EnumSystemCodePages(void);
 extern void func_ExceptionFpuState(void);
+extern void func_ExecuteCopyView(void);
 extern void func_FiberActCtx(void);
 extern void func_EndedProcessMemory(void);
 extern void func_FindActCtxSectionStringW(void);
@@ -155,6 +156,7 @@ const struct test winetest_testlist[] =
     { "dosdev",                      func_dosdev },
     { "EnumSystemCodePages",         func_EnumSystemCodePages },
     { "ExceptionFpuState",           func_ExceptionFpuState },
+    { "ExecuteCopyView", func_ExecuteCopyView },
     { "FiberActCtx",                 func_FiberActCtx },
     { "EndedProcessMemory",          func_EndedProcessMemory },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },
