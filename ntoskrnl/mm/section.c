@@ -5391,10 +5391,9 @@ MmMapViewOfSection(
         }
 
         /* Check if the offset and size are bigger than the section itself */
-        if (((ULONG64)RawViewOffset + *ViewSize) >
-            (ULONG64)(FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT) ?
-                      Segment->RawLength.QuadPart :
-                      Section->SizeOfSection.QuadPart))
+        if (((ULONG64)RawViewOffset + *ViewSize > (ULONG64)Section->SizeOfSection.QuadPart) ||
+            (FlagOn(*Segment->Flags, MM_DATAFILE_SEGMENT) &&
+             ((ULONG64)RawViewOffset + *ViewSize > (ULONG64)Segment->RawLength.QuadPart)))
         {
             /* This is allowed for physical memory sections and kernel mode callers */
             if (!(AllocationType & MEM_RESERVE) && !Section->u.Flags.PhysicalMemory)

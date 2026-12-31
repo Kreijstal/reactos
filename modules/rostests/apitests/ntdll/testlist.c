@@ -102,6 +102,7 @@ extern void func_NtWriteFile(void);
 extern void func_NtRenameKey(void);
 extern void func_OpenClosedKey(void);
 extern void func_OpenDeepKey(void);
+extern void func_PartialMemoryCopy(void);
 extern void func_RegistryLazyFlush(void);
 extern void func_RtlAllocateHeap(void);
 extern void func_RtlBitmapApi(void);
@@ -167,6 +168,7 @@ extern void func_RtlVirtualUnwind(void);
 extern void func_RtlxUnicodeStringToAnsiSize(void);
 extern void func_RtlxUnicodeStringToOemSize(void);
 extern void func_SectionFaultWait(void);
+extern void func_SectionViewSize(void);
 extern void func_SListPopFault(void);
 extern void func_StackOverflow(void);
 extern void func_WaitOnAddressShutdown(void);
@@ -281,6 +283,7 @@ const struct test winetest_testlist[] =
     { "NtRenameKey",                    func_NtRenameKey },
     { "OpenClosedKey",                  func_OpenClosedKey },
     { "OpenDeepKey",                    func_OpenDeepKey },
+    { "PartialMemoryCopy", func_PartialMemoryCopy },
     { "RegistryLazyFlush",              func_RegistryLazyFlush },
     { "RtlAllocateHeap",                func_RtlAllocateHeap },
     { "RtlBitmapApi",                   func_RtlBitmapApi },
@@ -343,6 +346,7 @@ const struct test winetest_testlist[] =
     { "RtlUpcaseUnicodeStringToCountedOemString", func_RtlUpcaseUnicodeStringToCountedOemString },
     { "RtlValidateUnicodeString",       func_RtlValidateUnicodeString },
     { "SectionFaultWait",               func_SectionFaultWait },
+    { "SectionViewSize", func_SectionViewSize },
     { "SListPopFault",                  func_SListPopFault },
     { "StackOverflow",                  func_StackOverflow },
     { "WaitOnAddressShutdown",          func_WaitOnAddressShutdown },

@@ -113,8 +113,10 @@ list(APPEND SOURCE
     NtRenameKey.c
     OpenClosedKey.c
     OpenDeepKey.c
+    PartialMemoryCopy.c
     RegistryLazyFlush.c
     SectionFaultWait.c
+    SectionViewSize.c
     probelib.c
     RtlAllocateHeap.c
     RtlBitmap.c

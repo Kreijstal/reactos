@@ -1003,7 +1003,9 @@ MiDoMappedCopy(IN PEPROCESS SourceProcess,
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
-            Status = _SEH2_GetExceptionCode();
+            /* Only a bad range is an error of its own */
+            Status = FailedInProbe ? _SEH2_GetExceptionCode() : STATUS_PARTIAL_COPY;
+            *ReturnSize = BufferSize - RemainingSize;
         }
         _SEH2_END
 
@@ -1089,7 +1091,7 @@ MiDoMappedCopy(IN PEPROCESS SourceProcess,
                     //
                     // Return the exact number of bytes copied
                     //
-                    *ReturnSize = BadAddress - (ULONG_PTR)SourceAddress;
+                    *ReturnSize = BadAddress - (ULONG_PTR)TargetAddress;
                 }
                 //
                 // Return partial copy
@@ -1188,7 +1190,7 @@ MiDoPoolCopy(IN PEPROCESS SourceProcess,
         // Allocate pool
         //
         PoolAddress = ExAllocatePoolWithTag(NonPagedPool, TotalSize, 'VmRw');
-        if (!PoolAddress) ASSERT(FALSE);
+        if (!PoolAddress) return STATUS_INSUFFICIENT_RESOURCES;
         HavePoolAddress = TRUE;
     }
 
@@ -1344,7 +1346,7 @@ MiDoPoolCopy(IN PEPROCESS SourceProcess,
                     //
                     // Return the exact number of bytes copied
                     //
-                    *ReturnSize = BadAddress - (ULONG_PTR)SourceAddress;
+                    *ReturnSize = BadAddress - (ULONG_PTR)TargetAddress;
                 }
                 //
                 // Return partial copy
