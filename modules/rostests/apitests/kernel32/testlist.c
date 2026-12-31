@@ -36,6 +36,7 @@ extern void func_FiberActCtx(void);
 extern void func_EndedProcessMemory(void);
 extern void func_FindActCtxSectionStringW(void);
 extern void func_DeleteWhileEnum(void);
+extern void func_DepPolicy(void);
 extern void func_FileNameInfo(void);
 extern void func_FindFiles(void);
 extern void func_FLS(void);
@@ -71,6 +72,7 @@ extern void func_LocaleNameToLCID(void);
 extern void func_lstrcpynW(void);
 extern void func_lstrlen(void);
 extern void func_MailslotRead(void);
+extern void func_MappedMemoryType(void);
 extern void func_MultiByteToWideChar(void);
 extern void func_NewThreadContext(void);
 extern void func_ObjectLabel(void);
@@ -157,6 +159,7 @@ const struct test winetest_testlist[] =
     { "EndedProcessMemory",          func_EndedProcessMemory },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },
     { "DeleteWhileEnum",             func_DeleteWhileEnum },
+    { "DepPolicy", func_DepPolicy },
     { "FileNameInfo",                func_FileNameInfo },
     { "FindFiles",                   func_FindFiles },
     { "FLS",                         func_FLS },
@@ -192,6 +195,7 @@ const struct test winetest_testlist[] =
     { "lstrcpynW",                   func_lstrcpynW },
     { "lstrlen",                     func_lstrlen },
     { "MailslotRead",                func_MailslotRead },
+    { "MappedMemoryType", func_MappedMemoryType },
     { "MultiByteToWideChar",         func_MultiByteToWideChar },
     { "NewThreadContext",            func_NewThreadContext },
     { "ObjectLabel",                 func_ObjectLabel },

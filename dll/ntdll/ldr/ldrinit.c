@@ -3042,6 +3042,22 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     {
         ExecuteOptions = MEM_EXECUTE_OPTION_ENABLE | MEM_EXECUTE_OPTION_PERMANENT;
     }
+    else if (NtHeader->OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NX_COMPAT)
+    {
+        /* The program says that it can run with DEP */
+        ExecuteOptions = MEM_EXECUTE_OPTION_DISABLE |
+                         MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION |
+                         MEM_EXECUTE_OPTION_PERMANENT;
+    }
+    else if (SharedUserData->NXSupportPolicy == NX_SUPPORT_POLICY_OPTOUT)
+    {
+        ExecuteOptions = MEM_EXECUTE_OPTION_DISABLE;
+    }
+    else
+    {
+        /* Older programs may run code that is in data memory */
+        ExecuteOptions = MEM_EXECUTE_OPTION_ENABLE;
+    }
     Status = NtSetInformationProcess(NtCurrentProcess(),
                                      ProcessExecuteFlags,
                                      &ExecuteOptions,

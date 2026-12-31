@@ -78,6 +78,8 @@ SetProcessDEPPolicy(
 
     if (dwFlags & PROCESS_DEP_ENABLE)
         ExecuteFlags |= MEM_EXECUTE_OPTION_DISABLE | MEM_EXECUTE_OPTION_PERMANENT;
+    else
+        ExecuteFlags |= MEM_EXECUTE_OPTION_ENABLE;
     if (dwFlags & PROCESS_DEP_DISABLE_ATL_THUNK_EMULATION)
         ExecuteFlags |= MEM_EXECUTE_OPTION_DISABLE_THUNK_EMULATION;
 

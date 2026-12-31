@@ -3425,10 +3425,18 @@ MmSetExecuteOptions(IN ULONG ExecuteOptions)
     KiAcquireProcessLockRaiseToSynch(CurrentProcess, &ProcessLock);
 
     /* Don't change anything if the permanent flag was set */
-    if (!CurrentProcess->Flags.Permanent)
+    if (CurrentProcess->Flags.Permanent)
     {
-        /* Start by assuming it's not disabled */
+        Status = STATUS_ACCESS_DENIED;
+    }
+    else
+    {
+        /* The new options replace the old ones */
         CurrentProcess->Flags.ExecuteDisable = FALSE;
+        CurrentProcess->Flags.ExecuteEnable = FALSE;
+        CurrentProcess->Flags.DisableThunkEmulation = FALSE;
+        CurrentProcess->Flags.ExecuteDispatchEnable = FALSE;
+        CurrentProcess->Flags.ImageDispatchEnable = FALSE;
 
         /* Now process each flag and turn the equivalent bit on */
         if (ExecuteOptions & MEM_EXECUTE_OPTION_DISABLE)

@@ -22,6 +22,7 @@ list(APPEND SOURCE
     DebugFreeze.c
     DebugSetContext.c
     DefaultActCtx.c
+    DepPolicy.c
     DeviceIoControl.c
     DiskFlush.c
     DiskLargeTransfer.c
@@ -68,6 +69,7 @@ list(APPEND SOURCE
     lstrcpynW.c
     lstrlen.c
     Mailslot.c
+    MappedMemoryType.c
     MultiByteToWideChar.c
     NewThreadContext.c
     ObjectLabel.c

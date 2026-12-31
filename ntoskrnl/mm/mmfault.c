@@ -33,6 +33,39 @@ MiUnlockWorkingSetForFault(
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+#if _MI_HAS_NO_EXECUTE
+/* Make a page of a section view executable, in a process that runs without DEP */
+static
+BOOLEAN
+MiMakePageExecutable(_In_ PVOID Address)
+{
+    PEPROCESS Process = PsGetCurrentProcess();
+    PMMPTE PointerPte;
+    MMPTE OldPte, NewPte;
+
+    if (Address > MmHighestUserAddress || !Process->Pcb.Flags.ExecuteEnable)
+        return FALSE;
+
+    MiLockProcessWorkingSet(Process, PsGetCurrentThread());
+    MiMakePdeExistAndMakeValid(MiAddressToPde(Address), Process, MM_NOIRQL);
+    PointerPte = MiAddressToPte(Address);
+
+    /* If the page is gone by now, the access faults again and gets it back */
+    do
+    {
+        OldPte.u.Long = PointerPte->u.Long;
+        if (!OldPte.u.Hard.Valid)
+            break;
+        NewPte = OldPte;
+        NewPte.u.Hard.NoExecute = 0;
+    } while (InterlockedCompareExchangePte(PointerPte, NewPte.u.Long, OldPte.u.Long) != (LONG_PTR)OldPte.u.Long);
+
+    KeInvalidateTlbEntry(Address);
+    MiUnlockProcessWorkingSet(Process, PsGetCurrentThread());
+    return TRUE;
+}
+#endif
+
 NTSTATUS
 NTAPI
 MmpAccessFault(KPROCESSOR_MODE Mode,
@@ -52,10 +85,14 @@ MmpAccessFault(KPROCESSOR_MODE Mode,
         return(STATUS_UNSUCCESSFUL);
     }
 
-    /* Instruction fetch and the page is present.
-       This means the page is NX and we cannot do anything to "fix" it. */
+    /* Instruction fetch and the page is present. This means the page is NX.
+       That is only allowed if the process runs without DEP. */
     if (MI_IS_INSTRUCTION_FETCH(FaultCode))
     {
+#if _MI_HAS_NO_EXECUTE
+        if (!AddressSpaceLocked && MiMakePageExecutable((PVOID)Address))
+            return STATUS_SUCCESS;
+#endif
         DPRINT1("Page fault instruction fetch at %p\n", Address);
         return STATUS_ACCESS_VIOLATION;
     }

@@ -197,8 +197,10 @@ KiInitializeCpu(PKIPCR Pcr)
         KeBugCheck(0);
     }
 
-    /* Set DEP to always on */
-    SharedUserData->NXSupportPolicy = NX_SUPPORT_POLICY_ALWAYSON;
+    /*
+     * The processor does DEP. The policy is set once for the system
+     * (KiInitializeKernelMachineDependent), this runs on every processor.
+     */
     FeatureBits |= KF_NX_ENABLED;
 
     /* Save feature bits */
