@@ -73,6 +73,7 @@ list(APPEND SOURCE
     lstrlen.c
     Mailslot.c
     MappedMemoryType.c
+    MoveFileClusters.c
     MultiByteToWideChar.c
     NewThreadContext.c
     ObjectLabel.c

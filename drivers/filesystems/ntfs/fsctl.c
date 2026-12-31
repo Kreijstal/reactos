@@ -2315,6 +2315,11 @@ NtfsMoveFileRequest(PDEVICE_EXTENSION DeviceExt,
     Status = NtfsCaptureFsctlInput(Irp, &Move, sizeof(Move));
     if (!NT_SUCCESS(Status))
         return Status;
+#ifdef _WIN64
+    /* Nothing but the handle differs for a 32-bit process: its upper half is unused there */
+    if (IoIs32bitProcess(Irp))
+        Move.FileHandle = LongToHandle(HandleToLong(Move.FileHandle));
+#endif
     if (Move.StartingVcn.QuadPart < 0 || Move.StartingLcn.QuadPart < 0 || Move.ClusterCount == 0)
         return STATUS_INVALID_PARAMETER;
 
