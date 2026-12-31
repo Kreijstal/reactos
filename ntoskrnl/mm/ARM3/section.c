@@ -3810,6 +3810,29 @@ MiNotifyImageView(
     }
 }
 
+/* Whether a process can run the code of an image */
+static
+BOOLEAN
+MiIsImageForProcess(
+    _In_ PSECTION Section,
+    _In_ PEPROCESS Process)
+{
+    USHORT Machine = ((PMM_IMAGE_SECTION_OBJECT)Section->Segment)->ImageInformation.Machine;
+
+    if ((Machine >= SharedUserData->ImageNumberLow) &&
+        (Machine <= SharedUserData->ImageNumberHigh))
+    {
+        return TRUE;
+    }
+
+#ifdef _WIN64
+    if ((Machine == IMAGE_FILE_MACHINE_I386) && (Process->Wow64Process != NULL))
+        return TRUE;
+#endif
+
+    return FALSE;
+}
+
 NTSTATUS
 NTAPI
 NtMapViewOfSection(
@@ -4089,6 +4112,11 @@ NtMapViewOfSection(
             /* Nothing to do */
         }
         _SEH2_END;
+
+        /* The view of an image for another machine is good for reading only,
+         * the caller has to know that */
+        if ((Section->u.Flags.Image) && !MiIsImageForProcess(Section, Process))
+            Status = STATUS_IMAGE_MACHINE_TYPE_MISMATCH;
     }
 
     /* Dereference all objects and return status */

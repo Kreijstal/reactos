@@ -540,7 +540,17 @@ NTSTATUS WINAPI wow64_NtMapViewOfSection( UINT *args )
 #ifndef __REACTOS__
         if (RtlIsCurrentProcess( process ))
             notify_map_view_of_section( handle, addr, size, alloc, protect, &status );
-#elif defined(_M_ARM64)
+#else
+        /* The process can run 64-bit images, but not its 32-bit code */
+        if (process == NtCurrentProcess())
+        {
+            SECTION_IMAGE_INFORMATION image;
+            if (NT_SUCCESS(NtQuerySection( handle, SectionImageInformation, &image, sizeof(image), NULL )) &&
+                image.Machine != IMAGE_FILE_MACHINE_I386)
+                status = STATUS_IMAGE_MACHINE_TYPE_MISMATCH;
+        }
+#endif
+#if defined(__REACTOS__) && defined(_M_ARM64)
         if (process == NtCurrentProcess() && NtCurrentTeb()->NtTib.ArbitraryUserPointer)
         {
             SECTION_IMAGE_INFORMATION image;

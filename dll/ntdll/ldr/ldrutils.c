@@ -1286,6 +1286,73 @@ LdrpSetProtection(PVOID ViewBase,
     return STATUS_SUCCESS;
 }
 
+/* Whether an image for another machine can be loaded for its resources */
+static
+BOOLEAN
+LdrpIsImageWithoutCode(IN HANDLE SectionHandle)
+{
+#ifdef _WIN64
+    SECTION_IMAGE_INFORMATION ImageInfo;
+
+    return NT_SUCCESS(NtQuerySection(SectionHandle,
+                                     SectionImageInformation,
+                                     &ImageInfo,
+                                     sizeof(ImageInfo),
+                                     NULL)) &&
+           !ImageInfo.ImageContainsCode;
+#else
+    return FALSE;
+#endif
+}
+
+static
+BOOLEAN
+LdrpIsImageAtBase(IN PVOID ViewBase,
+                  IN PIMAGE_NT_HEADERS NtHeaders)
+{
+    if (NtHeaders->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+        return (((PIMAGE_NT_HEADERS64)NtHeaders)->OptionalHeader.ImageBase == (ULONG_PTR)ViewBase);
+
+    return (((PIMAGE_NT_HEADERS32)NtHeaders)->OptionalHeader.ImageBase == (ULONG_PTR)ViewBase);
+}
+
+/* Looks for another file of the same name in the rest of the search path */
+static
+BOOLEAN
+LdrpResolveNextDllName(IN OUT PWSTR *SearchPath,
+                       IN PWSTR DllName,
+                       IN OUT PUNICODE_STRING FullDllName,
+                       IN OUT PUNICODE_STRING BaseDllName)
+{
+    UNICODE_STRING NextFullName, NextBaseName;
+    PWSTR Path = *SearchPath ? *SearchPath : LdrpDefaultPath.Buffer;
+
+    if (RtlDetermineDosPathNameType_U(DllName) != RtlPathTypeRelative)
+        return FALSE;
+
+    while ((Path = wcschr(Path, L';')) != NULL)
+    {
+        Path++;
+        if (!*Path || !LdrpResolveDllName(Path, DllName, &NextFullName, &NextBaseName))
+            break;
+
+        if (!RtlEqualUnicodeString(&NextFullName, FullDllName, TRUE))
+        {
+            LdrpFreeUnicodeString(FullDllName);
+            LdrpFreeUnicodeString(BaseDllName);
+            *FullDllName = NextFullName;
+            *BaseDllName = NextBaseName;
+            *SearchPath = Path;
+            return TRUE;
+        }
+
+        LdrpFreeUnicodeString(&NextFullName);
+        LdrpFreeUnicodeString(&NextBaseName);
+    }
+
+    return FALSE;
+}
+
 /* NOTE: Not yet reviewed */
 NTSTATUS
 NTAPI
@@ -1314,8 +1381,8 @@ LdrpMapDll(IN PWSTR SearchPath OPTIONAL,
     PIMAGE_NT_HEADERS NtHeaders;
     PIMAGE_COR20_HEADER CorHeader;
     ULONG CorHeaderSize;
-    BOOLEAN IsIlOnly;
-    NTSTATUS HardErrorStatus, Status;
+    BOOLEAN IsIlOnly, IsForeign;
+    NTSTATUS Status;
     BOOLEAN OverlapDllFound = FALSE;
     ULONG_PTR ImageBase, ImageEnd;
     PLIST_ENTRY ListHead, NextEntry;
@@ -1389,6 +1456,7 @@ SkipCheck:
                         &FullDllName);
             }
 
+MapResolvedDll:
             /* Convert to NT Name */
             if (!RtlDosPathNameToNtPathName_U(FullDllName.Buffer,
                                               &NtPathDllName,
@@ -1512,8 +1580,45 @@ SkipCheck:
             return FixupStatus;
         }
         NtHeaders = RtlImageNtHeader(ViewBase);
+
+        /* The runtime makes the code, so any machine will do */
+        if (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH)
+            Status = LdrpIsImageAtBase(ViewBase, NtHeaders) ? STATUS_SUCCESS : STATUS_IMAGE_NOT_AT_BASE;
     }
 #endif
+
+#ifdef ENABLE_FEX_ARM64EC
+    if (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH && ChpeIsChpeProcess() &&
+        NtHeaders->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64)
+    {
+        Status = LdrpIsImageAtBase(ViewBase, NtHeaders) ? STATUS_SUCCESS : STATUS_IMAGE_NOT_AT_BASE;
+    }
+#endif
+
+    /* Check for an image this process cannot run */
+    IsForeign = (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH);
+    if (IsForeign)
+    {
+        if (!LdrpIsImageWithoutCode(SectionHandle))
+        {
+            NtUnmapViewOfSection(NtCurrentProcess(), ViewBase);
+            NtClose(SectionHandle);
+            SectionHandle = NULL;
+
+            /* The path may have one for this machine further on */
+            if (!KnownDll &&
+                LdrpResolveNextDllName(&SearchPath, DllName, &FullDllName, &BaseDllName))
+            {
+                goto MapResolvedDll;
+            }
+
+            LdrpFreeUnicodeString(&FullDllName);
+            LdrpFreeUnicodeString(&BaseDllName);
+            return STATUS_INVALID_IMAGE_FORMAT;
+        }
+
+        Status = LdrpIsImageAtBase(ViewBase, NtHeaders) ? STATUS_SUCCESS : STATUS_IMAGE_NOT_AT_BASE;
+    }
 
     /* Allocate an entry */
     if (!(LdrEntry = LdrpAllocateDataTableEntry(ViewBase)))
@@ -1537,6 +1642,19 @@ SkipCheck:
         if (IsIlOnly) LdrEntry->EntryPoint = NULL;
     }
 
+    /* The image was valid. Is it a DLL? One without code is only there for its
+       resources: its imports and fixups are not for this machine */
+    if ((NtHeaders->FileHeader.Characteristics & IMAGE_FILE_DLL) && !IsForeign)
+    {
+        /* Set the DLL Flag */
+        LdrEntry->Flags |= LDRP_IMAGE_DLL;
+    }
+    else
+    {
+        /* If we're not a DLL, clear the entrypoint */
+        LdrEntry->EntryPoint = 0;
+    }
+
     /* Show debug message */
     if (ShowSnaps)
     {
@@ -1554,80 +1672,6 @@ SkipCheck:
     LdrEntry->Flags |= LDRP_LOAD_NOTIFICATIONS_SENT; /* LdrEntry->LoadNotificationsSent = TRUE; */
 #endif
 #endif
-
-#ifdef ENABLE_FEX_ARM64EC
-    if (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH && ChpeIsChpeProcess() &&
-        NtHeaders->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64)
-        Status = STATUS_SUCCESS;
-#endif
-
-    /* Check for invalid CPU Image */
-    if (Status == STATUS_IMAGE_MACHINE_TYPE_MISMATCH)
-    {
-        /* Load our header */
-        PIMAGE_NT_HEADERS ImageNtHeader = RtlImageNtHeader(Peb->ImageBaseAddress);
-
-        /* Assume defaults if we don't have to run the Hard Error path */
-        HardErrorStatus = STATUS_SUCCESS;
-        Response = ResponseCancel;
-
-        /* Are we an NT 3.0 image? [Do these still exist? LOL -- IAI] */
-        if (ImageNtHeader->OptionalHeader.MajorSubsystemVersion <= 3)
-        {
-            /* Reset the entrypoint, save our Dll Name */
-            LdrEntry->EntryPoint = 0;
-            HardErrorParameters[0] = (ULONG_PTR)&FullDllName;
-
-            /* Raise the error */
-            HardErrorStatus = ZwRaiseHardError(STATUS_IMAGE_MACHINE_TYPE_MISMATCH,
-                                               1,
-                                               1,
-                                               HardErrorParameters,
-                                               OptionOkCancel,
-                                               &Response);
-        }
-
-        /* Check if the user pressed cancel */
-        if (NT_SUCCESS(HardErrorStatus) && Response == ResponseCancel)
-        {
-            /* Remove the DLL from the lists */
-            RemoveEntryList(&LdrEntry->InLoadOrderLinks);
-            RemoveEntryList(&LdrEntry->InMemoryOrderLinks);
-            RemoveEntryList(&LdrEntry->HashLinks);
-
-            /* Remove the LDR Entry */
-            RtlFreeHeap(LdrpHeap, 0, LdrEntry );
-
-            /* Unmap and close section */
-            NtUnmapViewOfSection(NtCurrentProcess(), ViewBase);
-            NtClose(SectionHandle);
-
-            /* Did we do a hard error? */
-            if (ImageNtHeader->OptionalHeader.MajorSubsystemVersion <= 3)
-            {
-                /* Yup, so increase fatal error count if we are initializing */
-                if (LdrpInLdrInit) LdrpFatalHardErrorCount++;
-            }
-
-            /* Return failure */
-            return STATUS_INVALID_IMAGE_FORMAT;
-        }
-    }
-    else
-    {
-        /* The image was valid. Is it a DLL? */
-        if (NtHeaders->FileHeader.Characteristics & IMAGE_FILE_DLL)
-        {
-            /* Set the DLL Flag */
-            LdrEntry->Flags |= LDRP_IMAGE_DLL;
-        }
-
-        /* If we're not a DLL, clear the entrypoint */
-        if (!(LdrEntry->Flags & LDRP_IMAGE_DLL))
-        {
-            LdrEntry->EntryPoint = 0;
-        }
-    }
 
     /* Return it for the caller */
     *DataTableEntry = LdrEntry;
