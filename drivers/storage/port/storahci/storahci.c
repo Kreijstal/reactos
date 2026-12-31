@@ -2168,6 +2168,32 @@ AhciFillInquiryStrings (
 }// -- AhciFillInquiryStrings();
 
 /**
+ * @name AhciReturnData
+ * @implemented
+ *
+ * Gives the answer to a request which the driver made up itself. The buffer of
+ * a pass-through request can be of any length: it gets what fits.
+ *
+ * @param Srb
+ * @param Data
+ * @param Length
+ */
+static
+VOID
+AhciReturnData (
+    __inout PSCSI_REQUEST_BLOCK Srb,
+    __in PVOID Data,
+    __in ULONG Length
+    )
+{
+    if (Srb->DataTransferLength > Length)
+        Srb->DataTransferLength = Length;
+
+    if (Srb->DataTransferLength != 0)
+        StorPortCopyMemory(Srb->DataBuffer, Data, Srb->DataTransferLength);
+}// -- AhciReturnData();
+
+/**
  * @name InquiryCompletion
  * @implemented
  *
@@ -2193,6 +2219,8 @@ InquiryCompletion (
     PAHCI_SRB_EXTENSION SrbExtension;
     PAHCI_ADAPTER_EXTENSION AdapterExtension;
     PIDENTIFY_DEVICE_DATA IdentifyDeviceData;
+    INQUIRYDATA InquiryBuffer;
+    LARGE_INTEGER MaxLba;
 
     AhciDebugPrint("InquiryCompletion()\n");
 
@@ -2203,7 +2231,7 @@ InquiryCompletion (
     NT_ASSERT(PortExtension != NULL);
 
 //    cdb = (PCDB)&Srb->Cdb;
-    InquiryData = Srb->DataBuffer;
+    InquiryData = &InquiryBuffer;
     SrbExtension = GetSrbExtension(Srb);
     AdapterExtension = PortExtension->AdapterExtension;
     IdentifyDeviceData = PortExtension->IdentifyDeviceData;
@@ -2217,11 +2245,11 @@ InquiryCompletion (
         return;
     }
 
-    NT_ASSERT(InquiryData != NULL);
     NT_ASSERT(Srb->SrbStatus == SRB_STATUS_SUCCESS);
 
-    // Device specific data
-    PortExtension->DeviceParams.MaxLba.QuadPart = 0;
+    // Device specific data. Requests of other processors look at it meanwhile,
+    // so the size of the medium is only stored once it is known
+    MaxLba.QuadPart = 0;
 
     if (SrbExtension->CommandReg == IDE_COMMAND_IDENTIFY)
     {
@@ -2237,17 +2265,6 @@ InquiryCompletion (
         }
 
         PortExtension->DeviceParams.AccessType = DIRECT_ACCESS_DEVICE;
-
-        /* Device max address lba */
-        if (PortExtension->DeviceParams.Lba48BitMode)
-        {
-            PortExtension->DeviceParams.MaxLba.LowPart = IdentifyDeviceData->Max48BitLBA[0];
-            PortExtension->DeviceParams.MaxLba.HighPart = IdentifyDeviceData->Max48BitLBA[1];
-        }
-        else
-        {
-            PortExtension->DeviceParams.MaxLba.LowPart = IdentifyDeviceData->UserAddressableSectors;
-        }
 
         /* Bytes Per Logical Sector: anything other than 512-byte logical
          * sectors is unusual but valid. Until the data path knows how to issue
@@ -2274,19 +2291,18 @@ InquiryCompletion (
         PortExtension->DeviceParams.Lba48BitMode =
             (UCHAR)IdentifyDeviceData->CommandSetSupport.BigLba;
 
-        PortExtension->DeviceParams.MaxLba.QuadPart = 0;
         if (PortExtension->DeviceParams.Lba48BitMode &&
             IdentifyDeviceData->Max48BitLBA[0] != 0)
         {
             /* Max48BitLBA[] is two little-endian DWORDs (sectors 0..2^48-1). */
-            PortExtension->DeviceParams.MaxLba.LowPart  = IdentifyDeviceData->Max48BitLBA[0];
-            PortExtension->DeviceParams.MaxLba.HighPart = (LONG)IdentifyDeviceData->Max48BitLBA[1];
+            MaxLba.LowPart  = IdentifyDeviceData->Max48BitLBA[0];
+            MaxLba.HighPart = (LONG)IdentifyDeviceData->Max48BitLBA[1];
         }
         else
         {
-            PortExtension->DeviceParams.MaxLba.QuadPart =
-                IdentifyDeviceData->UserAddressableSectors;
+            MaxLba.QuadPart = IdentifyDeviceData->UserAddressableSectors;
         }
+        PortExtension->DeviceParams.MaxLba.QuadPart = MaxLba.QuadPart;
 
         // FLUSH CACHE EXT is the 48-bit feature set's flush; a device without
         // it takes FLUSH CACHE, which every ATA device implements.
@@ -2303,6 +2319,7 @@ InquiryCompletion (
         AhciDebugPrint("\tATAPI Device\n");
         PortExtension->DeviceParams.DeviceType = AHCI_DEVICE_TYPE_ATAPI;
         PortExtension->DeviceParams.AccessType = READ_ONLY_DIRECT_ACCESS_DEVICE;
+        PortExtension->DeviceParams.MaxLba.QuadPart = MaxLba.QuadPart;
     }
 
     // IDENTIFY (PACKET) DEVICE strings are ATA strings: two characters per
@@ -2311,17 +2328,8 @@ InquiryCompletion (
     AhciCopyAtaString(PortExtension->DeviceParams.RevisionID, IdentifyDeviceData->FirmwareRevision, sizeof(IdentifyDeviceData->FirmwareRevision));
     AhciCopyAtaString(PortExtension->DeviceParams.SerialNumber, IdentifyDeviceData->SerialNumber, sizeof(IdentifyDeviceData->SerialNumber));
 
-    // INQUIRYDATABUFFERSIZE = 36 ; Defined in storport.h
-    if (Srb->DataTransferLength < INQUIRYDATABUFFERSIZE)
-    {
-        AhciDebugPrint("\tDataBufferLength < sizeof(INQUIRYDATA), Could crash the driver.\n");
-        NT_ASSERT(FALSE);
-    }
-
-    // update data transfer length
-    Srb->DataTransferLength = INQUIRYDATABUFFERSIZE;
-
     // prepare data to send
+    AhciZeroMemory((PCHAR)InquiryData, sizeof(*InquiryData));
     InquiryData->Versions = 2;
     InquiryData->Wide32Bit = 1;
     InquiryData->CommandQueue = 0; // NCQ not supported
@@ -2341,6 +2349,9 @@ InquiryCompletion (
     AhciFillInquiryStrings(InquiryData,
                            (PCHAR)PortExtension->DeviceParams.VendorId,
                            (PCHAR)PortExtension->DeviceParams.RevisionID);
+
+    // INQUIRYDATABUFFERSIZE = 36 ; Defined in storport.h
+    AhciReturnData(Srb, InquiryData, INQUIRYDATABUFFERSIZE);
 
     // send queue depth
     status = StorPortSetDeviceQueueDepth(PortExtension->AdapterExtension,
@@ -2482,7 +2493,7 @@ DeviceRequestSense (
     __in PCDB Cdb
     )
 {
-    PMODE_PARAMETER_HEADER ModeHeader;
+    MODE_PARAMETER_HEADER ModeHeader;
     PAHCI_PORT_EXTENSION PortExtension;
 
     AhciDebugPrint("DeviceRequestSense()\n");
@@ -2494,21 +2505,24 @@ DeviceRequestSense (
 
     NT_ASSERT(PortExtension->DeviceParams.DeviceType != AHCI_DEVICE_TYPE_ATAPI);
 
-    ModeHeader = (PMODE_PARAMETER_HEADER)Srb->DataBuffer;
-
-    NT_ASSERT(ModeHeader != NULL);
-
-    AhciZeroMemory((PCHAR)ModeHeader, Srb->DataTransferLength);
-
-    ModeHeader->ModeDataLength = sizeof(MODE_PARAMETER_HEADER);
-    ModeHeader->MediumType = 0;
-    ModeHeader->DeviceSpecificParameter = 0;
-    ModeHeader->BlockDescriptorLength = 0;
+    ModeHeader.ModeDataLength = sizeof(MODE_PARAMETER_HEADER);
+    ModeHeader.MediumType = 0;
+    ModeHeader.DeviceSpecificParameter = 0;
+    ModeHeader.BlockDescriptorLength = 0;
 
     if (Cdb->MODE_SENSE.PageCode == MODE_SENSE_CURRENT_VALUES)
     {
-        ModeHeader->ModeDataLength = sizeof(MODE_PARAMETER_HEADER) + sizeof(MODE_PARAMETER_BLOCK);
-        ModeHeader->BlockDescriptorLength = sizeof(MODE_PARAMETER_BLOCK);
+        ModeHeader.ModeDataLength = sizeof(MODE_PARAMETER_HEADER) + sizeof(MODE_PARAMETER_BLOCK);
+        ModeHeader.BlockDescriptorLength = sizeof(MODE_PARAMETER_BLOCK);
+    }
+
+    // The buffer of a pass-through request can be shorter than the header
+    if (Srb->DataTransferLength != 0)
+    {
+        AhciZeroMemory((PCHAR)Srb->DataBuffer, Srb->DataTransferLength);
+        StorPortCopyMemory(Srb->DataBuffer,
+                           &ModeHeader,
+                           min(Srb->DataTransferLength, sizeof(ModeHeader)));
     }
 
     return SRB_STATUS_SUCCESS;
@@ -2564,7 +2578,11 @@ DeviceRequestReadWrite (
     StartOffset = AhciGetLba(Cdb, Srb->CdbLength);
     IsReading = (Cdb->CDB10.OperationCode == SCSIOP_READ);
 
-    NT_ASSERT(SectorCount > 0);
+    /* A pass-through request can ask for less than a sector */
+    if (SectorCount == 0)
+    {
+        return (DataTransferLength == 0) ? SRB_STATUS_SUCCESS : SRB_STATUS_INVALID_REQUEST;
+    }
 
     SrbExtension->AtaFunction = ATA_FUNCTION_ATA_READ;
     SrbExtension->Flags |= ATA_FLAGS_USE_DMA;
@@ -2669,7 +2687,7 @@ DeviceRequestCapacity (
     )
 {
     ULONG MaxLba, BytesPerLogicalSector;
-    PREAD_CAPACITY_DATA ReadCapacity;
+    READ_CAPACITY_DATA ReadCapacity;
     PAHCI_PORT_EXTENSION PortExtension;
 
     AhciDebugPrint("DeviceRequestCapacity()\n");
@@ -2677,9 +2695,7 @@ DeviceRequestCapacity (
     UNREFERENCED_PARAMETER(AdapterExtension);
     UNREFERENCED_PARAMETER(Cdb);
 
-    NT_ASSERT(Srb->DataBuffer != NULL);
     NT_ASSERT(IsPortValid(AdapterExtension, Srb->PathId));
-
 
     PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
 
@@ -2687,22 +2703,17 @@ DeviceRequestCapacity (
 
     if (Cdb->CDB10.OperationCode == SCSIOP_READ_CAPACITY)
     {
-        ReadCapacity = (PREAD_CAPACITY_DATA)Srb->DataBuffer;
-
         BytesPerLogicalSector = PortExtension->DeviceParams.BytesPerLogicalSector;
         MaxLba = (ULONG)PortExtension->DeviceParams.MaxLba.QuadPart - 1;
-
-        // I trust you windows :D
-        NT_ASSERT(Srb->DataTransferLength >= sizeof(READ_CAPACITY_DATA));
 
         // I trust you user :D
         NT_ASSERT(PortExtension->DeviceParams.MaxLba.QuadPart < (ULONG)-1);
 
-        // Actually I don't trust anyone :p
-        Srb->DataTransferLength = sizeof(READ_CAPACITY_DATA);
+        REVERSE_BYTES(&ReadCapacity.BytesPerBlock, &BytesPerLogicalSector);
+        REVERSE_BYTES(&ReadCapacity.LogicalBlockAddress, &MaxLba);
 
-        REVERSE_BYTES(&ReadCapacity->BytesPerBlock, &BytesPerLogicalSector);
-        REVERSE_BYTES(&ReadCapacity->LogicalBlockAddress, &MaxLba);
+        // Actually I don't trust anyone :p
+        AhciReturnData(Srb, &ReadCapacity, sizeof(ReadCapacity));
     }
     else
     {
@@ -2822,7 +2833,8 @@ DeviceReportLuns (
     __in PCDB Cdb
     )
 {
-    PLUN_LIST LunList;
+    // The list has one entry, which is LUN 0
+    UCHAR LunList[sizeof(LUN_LIST) + 8];
     PAHCI_PORT_EXTENSION PortExtension;
 
     AhciDebugPrint("DeviceReportLuns()\n");
@@ -2831,21 +2843,16 @@ DeviceReportLuns (
 
     PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
 
-    NT_ASSERT(Srb->DataTransferLength >= sizeof(LUN_LIST));
     NT_ASSERT(Cdb->CDB10.OperationCode == SCSIOP_REPORT_LUNS);
 
     NT_ASSERT(PortExtension->DeviceParams.DeviceType != AHCI_DEVICE_TYPE_ATAPI);
 
-    LunList = (PLUN_LIST)Srb->DataBuffer;
+    AhciZeroMemory((PCHAR)LunList, sizeof(LunList));
 
-    NT_ASSERT(LunList != NULL);
-
-    AhciZeroMemory((PCHAR)LunList, sizeof(LUN_LIST));
-
-    LunList->LunListLength[3] = 8;
+    ((PLUN_LIST)LunList)->LunListLength[3] = 8;
 
     Srb->ScsiStatus = SCSISTAT_GOOD;
-    Srb->DataTransferLength = sizeof(LUN_LIST);
+    AhciReturnData(Srb, LunList, sizeof(LunList));
 
     return SRB_STATUS_SUCCESS;
 }// -- DeviceReportLuns();
