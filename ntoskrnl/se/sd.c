@@ -765,10 +765,10 @@ SeQuerySecurityDescriptorInfo(
     {
         LabelsOnly = TRUE;
         Sacl = SepGetSaclFromDescriptor(ObjectSd);
-        SaclLength = SepCopySaclAces(Sacl, TRUE, NULL);
-        if (SaclLength)
+        if (Sacl != NULL)
         {
-            SaclLength += sizeof(ACL);
+            /* The caller gets an empty SACL if there are no labels in it */
+            SaclLength = sizeof(ACL) + SepCopySaclAces(Sacl, TRUE, NULL);
             Control |= SE_SACL_PRESENT;
         }
     }
