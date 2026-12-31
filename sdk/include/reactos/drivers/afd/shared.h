@@ -122,7 +122,7 @@ typedef struct STRUCT(_AFD_ACCEPT_DATA)
 {
     ULONG   UseSAN;
     ULONG   SequenceNumber;
-    HANDLE  ListenHandle;
+    PTR(HANDLE) ListenHandle;
 } STRUCT(AFD_ACCEPT_DATA), *STRUCT(PAFD_ACCEPT_DATA);
 
 typedef struct STRUCT(_AFD_SUPER_ACCEPT_INFO)
@@ -609,6 +609,8 @@ typedef enum _SOCKET_STATE {
 
 #ifndef _SOCK_SHARED_INFO_DEFINED
 #define _SOCK_SHARED_INFO_DEFINED
+/* The same for 32-bit and 64-bit programs: AFD hands it to both, and a socket
+ * can go from one to the other (inherited or duplicated) */
 typedef struct _SOCK_SHARED_INFO {
     SOCKET_STATE                State;
     LONG                        RefCount;
@@ -644,7 +646,10 @@ typedef struct _SOCK_SHARED_INFO {
     DWORD                       GroupType;
     INT                         GroupPriority;
     INT                         SocketLastError;
-    HWND                        hWnd;
+    union {
+        HWND                    hWnd;
+        ULONG64                 hWnd64;
+    };
     LONG                        Unknown;
     DWORD                       SequenceNumber;
     UINT                        wMsg;

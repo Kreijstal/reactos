@@ -77,14 +77,18 @@ typedef struct _SOCKET_OPTION {
 
 /* A socket's context.  SOL_INTERNAL/SO_CONTEXT hands a copy of it out, and
  * takes one: the listening socket's for a socket it accepted, or, with no
- * context yet, that of the socket a duplicated one is. */
+ * context yet, that of the socket a duplicated one is.  The other process may
+ * be a 32-bit or a 64-bit one, so the layout is the same for both. */
 typedef struct _SOCKET_CONTEXT {
     INT AddressFamily;
     INT SocketType;
     INT Protocol;
     DWORD Flags;
     SOCKET_STATE SocketState;
-    PQUEUED_REQUEST RequestQueue;   /* Not valid in a copy */
+    union {
+        PQUEUED_REQUEST RequestQueue;   /* Not valid in a copy */
+        ULONG64 RequestQueue64;
+    };
     BOOLEAN DontRoute;
     BOOLEAN KeepAlive;
     BOOLEAN NoDelay;

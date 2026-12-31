@@ -214,7 +214,7 @@ WSPSocket(int AddressFamily,
     else
     {
         Socket->SharedDataHandle = INVALID_HANDLE_VALUE;
-        Socket->SharedData = HeapAlloc(GlobalHeap, 0, sizeof(*Socket->SharedData));
+        Socket->SharedData = HeapAlloc(GlobalHeap, HEAP_ZERO_MEMORY, sizeof(*Socket->SharedData));
         if (!Socket->SharedData)
         {
             Status = WSAENOBUFS;

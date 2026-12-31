@@ -607,6 +607,9 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         (PAFD_ENUM_NETWORK_EVENTS_INFO)LockRequest( Irp, IrpSp, TRUE, NULL, &LockStatus );
     PAFD_FCB FCB = FileObject->FsContext;
     PKEVENT UserEvent;
+    HANDLE EventHandle;
+    PULONG PollEvents;
+    NTSTATUS *EventStatus;
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(DeviceObject);
@@ -621,10 +624,28 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
          return UnlockAndMaybeComplete( FCB, LockStatus, Irp, 0 );
     }
 
-    /* An event may optionally be provided for us to clear */
-    if (EnumReq->Event != NULL)
+    /* The answer goes back in the same structure, so in the caller's layout */
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
     {
-        Status = ObReferenceObjectByHandle(EnumReq->Event,
+        PAFD_ENUM_NETWORK_EVENTS_INFO32 EnumReq32 = (PAFD_ENUM_NETWORK_EVENTS_INFO32)EnumReq;
+
+        EventHandle = UlongToHandle(EnumReq32->Event);
+        PollEvents = &EnumReq32->PollEvents;
+        EventStatus = EnumReq32->EventStatus;
+    }
+    else
+#endif
+    {
+        EventHandle = EnumReq->Event;
+        PollEvents = &EnumReq->PollEvents;
+        EventStatus = EnumReq->EventStatus;
+    }
+
+    /* An event may optionally be provided for us to clear */
+    if (EventHandle != NULL)
+    {
+        Status = ObReferenceObjectByHandle(EventHandle,
                                            EVENT_ALL_ACCESS,
                                            *ExEventObjectType,
                                            Irp->RequestorMode,
@@ -642,8 +663,8 @@ AfdEnumEvents( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     }
 
     /* Copy the poll state, masking out disabled events */
-    EnumReq->PollEvents = (FCB->PollState & ~FCB->EventSelectDisabled);
-    RtlCopyMemory( EnumReq->EventStatus,
+    *PollEvents = (FCB->PollState & ~FCB->EventSelectDisabled);
+    RtlCopyMemory( EventStatus,
                    FCB->PollStatus,
                    sizeof(EnumReq->EventStatus) );
 

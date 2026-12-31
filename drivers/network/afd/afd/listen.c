@@ -811,9 +811,18 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
         (PAFD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
     PAFD_FCB FCB = FileObject->FsContext;
     PAFD_ACCEPT_DATA AcceptData = Irp->AssociatedIrp.SystemBuffer;
+    HANDLE AcceptHandle;
     PLIST_ENTRY PendingConn;
 
     AFD_DbgPrint(MID_TRACE,("Called\n"));
+
+#ifdef _WIN64
+    /* What is in front of the handle is the same for a 32-bit caller */
+    if (IoIs32bitProcess(Irp))
+        AcceptHandle = UlongToHandle(((PAFD_ACCEPT_DATA32)AcceptData)->ListenHandle);
+    else
+#endif
+        AcceptHandle = AcceptData->ListenHandle;
 
     if( !SocketAcquireStateLock( FCB ) ) return LostSocket( Irp );
 
@@ -834,7 +843,7 @@ NTSTATUS AfdAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
             RemoveEntryList( PendingConn );
 
-            Status = AfdReferenceSocketHandle(AcceptData->ListenHandle,
+            Status = AfdReferenceSocketHandle(AcceptHandle,
                                               Irp,
                                               &NewFileObject);
 
@@ -895,9 +904,6 @@ NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     AFD_DbgPrint(MID_TRACE,("Called\n"));
 
     if( !SocketAcquireStateLock( Fcb ) ) return LostSocket( Irp );
-
-    /* AfdDispatchRequest() checked */
-    ASSERT(IrpSp->Parameters.DeviceIoControl.InputBufferLength >= sizeof(*AcceptRequest));
 
     if( !(AcceptRequest = LockRequest( Irp, IrpSp, FALSE, NULL, &LockStatus )) )
         return UnlockAndMaybeComplete( Fcb, LockStatus, Irp,

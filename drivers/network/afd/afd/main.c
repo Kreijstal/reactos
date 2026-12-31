@@ -307,13 +307,29 @@ AfdGetTdiHandles(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PULONG HandleFlags;
     PAFD_TDI_HANDLE_DATA HandleData = Irp->UserBuffer;
     HANDLE AddressHandle = NULL, ConnectionHandle = NULL;
+    PVOID AddressField = &HandleData->TdiAddressHandle;
+    PVOID ConnectionField = &HandleData->TdiConnectionHandle;
+    ULONG HandleSize = sizeof(HANDLE), DataSize = sizeof(*HandleData);
 
     UNREFERENCED_PARAMETER(DeviceObject);
+
+#ifdef _WIN64
+    if (IoIs32bitProcess(Irp))
+    {
+        PAFD_TDI_HANDLE_DATA32 HandleData32 = Irp->UserBuffer;
+
+        /* The low half of a handle comes first, and is all there is to it */
+        AddressField = &HandleData32->TdiAddressHandle;
+        ConnectionField = &HandleData32->TdiConnectionHandle;
+        HandleSize = sizeof(HandleData32->TdiAddressHandle);
+        DataSize = sizeof(*HandleData32);
+    }
+#endif
 
     if (!SocketAcquireStateLock(FCB)) return LostSocket(Irp);
 
     if (IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(ULONG) ||
-        IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*HandleData))
+        IrpSp->Parameters.DeviceIoControl.OutputBufferLength < DataSize)
     {
         AFD_DbgPrint(MIN_TRACE,("Buffer too small\n"));
         return UnlockAndMaybeComplete(FCB, STATUS_BUFFER_TOO_SMALL, Irp, 0);
@@ -338,17 +354,17 @@ AfdGetTdiHandles(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if (NT_SUCCESS(Status) && ((*HandleFlags) & AFD_ADDRESS_HANDLE))
     {
         Status = AfdCopyToCaller(Irp,
-                                 &HandleData->TdiAddressHandle,
+                                 AddressField,
                                  &AddressHandle,
-                                 sizeof(HandleData->TdiAddressHandle));
+                                 HandleSize);
     }
 
     if (NT_SUCCESS(Status) && ((*HandleFlags) & AFD_CONNECTION_HANDLE))
     {
         Status = AfdCopyToCaller(Irp,
-                                 &HandleData->TdiConnectionHandle,
+                                 ConnectionField,
                                  &ConnectionHandle,
-                                 sizeof(HandleData->TdiConnectionHandle));
+                                 HandleSize);
     }
 
     /* The caller has the handles only if it has the answer.  This is its
@@ -1315,8 +1331,8 @@ static DRIVER_DISPATCH AfdDispatch;
 /* The least the input of a request must hold: the structure its handler
  * reads, or the fixed part of one that ends in a variable part, which the
  * handler checks against the rest of the input.  A request with less fails
- * before its handler reads it.  The handlers that convert a 32-bit caller's
- * structure take that structure's length.  The *_SIZE requests and
+ * before its handler reads it.  A 32-bit caller's structure with a handle or
+ * a pointer in it is shorter.  The *_SIZE requests and
  * IOCTL_AFD_GET_TDI_HANDLES check their input themselves. */
 static
 ULONG
@@ -1347,10 +1363,10 @@ AfdRequestInputLength(PIRP Irp, ULONG IoControlCode)
         return sizeof(AFD_LISTEN_DATA);
 
     case IOCTL_AFD_ACCEPT:
-        return sizeof(AFD_ACCEPT_DATA);
+        return AFD_CALLER_SIZEOF(AFD_ACCEPT_DATA);
 
     case IOCTL_AFD_SUPER_ACCEPT:
-        return sizeof(AFD_SUPER_ACCEPT_INFO);
+        return AFD_CALLER_SIZEOF(AFD_SUPER_ACCEPT_INFO);
 
     case IOCTL_AFD_DEFER_ACCEPT:
         return sizeof(AFD_DEFER_ACCEPT_DATA);
@@ -1359,7 +1375,7 @@ AfdRequestInputLength(PIRP Irp, ULONG IoControlCode)
         return AFD_CALLER_SIZEOF(AFD_RECV_INFO);
 
     case IOCTL_AFD_RECV_DATAGRAM:
-        return sizeof(AFD_RECV_INFO_UDP);
+        return AFD_CALLER_SIZEOF(AFD_RECV_INFO_UDP);
 
     case IOCTL_AFD_SEND:
         return AFD_CALLER_SIZEOF(AFD_SEND_INFO);
@@ -1381,10 +1397,10 @@ AfdRequestInputLength(PIRP Irp, ULONG IoControlCode)
         return sizeof(ULONG);
 
     case IOCTL_AFD_EVENT_SELECT:
-        return sizeof(AFD_EVENT_SELECT_INFO);
+        return AFD_CALLER_SIZEOF(AFD_EVENT_SELECT_INFO);
 
     case IOCTL_AFD_ENUM_NETWORK_EVENTS:
-        return sizeof(AFD_ENUM_NETWORK_EVENTS_INFO);
+        return AFD_CALLER_SIZEOF(AFD_ENUM_NETWORK_EVENTS_INFO);
 
     /* The context, data or options themselves: any length but none */
     case IOCTL_AFD_SET_CONTEXT:

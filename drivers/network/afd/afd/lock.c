@@ -31,6 +31,73 @@ PVOID GetLockedData(PIRP Irp, PIO_STACK_LOCATION IrpSp)
  * which now stores the original user pointer for the SEH writeback.
  * MdlAddress is built from the kernel pool buffer so MmGetMdlByteCount
  * still works for downstream consumers. */
+#ifdef _WIN64
+/* How much room the native form of a 32-bit caller's request takes, if
+ * AfdWidenRequest() makes it one, or 0 */
+static ULONG AfdWideRequestLength( PIRP Irp, ULONG IoControlCode )
+{
+    if (!IoIs32bitProcess(Irp))
+        return 0;
+
+    switch (IoControlCode)
+    {
+        case IOCTL_AFD_RECV_DATAGRAM:
+            return sizeof(AFD_RECV_INFO_UDP);
+        case IOCTL_AFD_SUPER_ACCEPT:
+            return sizeof(AFD_SUPER_ACCEPT_INFO);
+        case IOCTL_AFD_EVENT_SELECT:
+            return sizeof(AFD_EVENT_SELECT_INFO);
+        default:
+            return 0;
+    }
+}
+
+/* Turns a 32-bit caller's request into the native one, in place */
+static VOID AfdWidenRequest( PVOID Buffer, ULONG IoControlCode )
+{
+    switch (IoControlCode)
+    {
+        case IOCTL_AFD_RECV_DATAGRAM:
+        {
+            AFD_RECV_INFO_UDP32 Request = *(PAFD_RECV_INFO_UDP32)Buffer;
+            PAFD_RECV_INFO_UDP Wide = Buffer;
+
+            Wide->BufferArray = UlongToPtr(Request.BufferArray);
+            Wide->BufferCount = Request.BufferCount;
+            Wide->AfdFlags = Request.AfdFlags;
+            Wide->TdiFlags = Request.TdiFlags;
+            Wide->Address = UlongToPtr(Request.Address);
+            Wide->AddressLength = UlongToPtr(Request.AddressLength);
+            break;
+        }
+
+        case IOCTL_AFD_SUPER_ACCEPT:
+        {
+            AFD_SUPER_ACCEPT_INFO32 Request = *(PAFD_SUPER_ACCEPT_INFO32)Buffer;
+            PAFD_SUPER_ACCEPT_INFO Wide = Buffer;
+
+            Wide->SanActive = Request.SanActive;
+            Wide->FixAddressAlignment = Request.FixAddressAlignment;
+            Wide->AcceptHandle = UlongToHandle(Request.AcceptHandle);
+            Wide->ReceiveDataLength = Request.ReceiveDataLength;
+            Wide->LocalAddressLength = Request.LocalAddressLength;
+            Wide->RemoteAddressLength = Request.RemoteAddressLength;
+            break;
+        }
+
+        case IOCTL_AFD_EVENT_SELECT:
+        {
+            AFD_EVENT_SELECT_INFO32 Request = *(PAFD_EVENT_SELECT_INFO32)Buffer;
+            PAFD_EVENT_SELECT_INFO Wide = Buffer;
+
+            Wide->EventObject = UlongToHandle(Request.EventObject);
+            Wide->Events = Request.Events;
+            break;
+        }
+    }
+}
+#endif
+
 PVOID LockRequest( PIRP Irp,
                    PIO_STACK_LOCATION IrpSp,
                    BOOLEAN Output,
@@ -38,6 +105,7 @@ PVOID LockRequest( PIRP Irp,
                    NTSTATUS *Status) {
     PVOID  UserBuffer;
     ULONG  BufferLength;
+    ULONG  KernelLength;
     PVOID  KernelBuffer;
     NTSTATUS CopyStatus = STATUS_SUCCESS;
 
@@ -57,8 +125,14 @@ PVOID LockRequest( PIRP Irp,
             UserBuffer   = IrpSp->Parameters.DeviceIoControl.Type3InputBuffer;
             BufferLength = IrpSp->Parameters.DeviceIoControl.InputBufferLength;
 
+            KernelLength = BufferLength;
+#ifdef _WIN64
+            KernelLength = max(KernelLength,
+                               AfdWideRequestLength(Irp, IrpSp->Parameters.DeviceIoControl.IoControlCode));
+#endif
+
             /* Allocate the kernel pool copy. */
-            KernelBuffer = ExAllocatePoolWithTag(NonPagedPool, BufferLength,
+            KernelBuffer = ExAllocatePoolWithTag(NonPagedPool, KernelLength,
                                                  TAG_AFD_DATA_BUFFER);
             if (KernelBuffer == NULL)
             {
@@ -92,6 +166,15 @@ PVOID LockRequest( PIRP Irp,
                 *Status = CopyStatus;
                 return NULL;
             }
+
+#ifdef _WIN64
+            if (AfdWideRequestLength(Irp, IrpSp->Parameters.DeviceIoControl.IoControlCode))
+            {
+                /* None of these is written back */
+                ASSERT(!Output);
+                AfdWidenRequest(KernelBuffer, IrpSp->Parameters.DeviceIoControl.IoControlCode);
+            }
+#endif
 
             /* Build a fake MDL wrapping the kernel pool buffer so the
              * downstream code that calls MmGetMdlByteCount(Irp->MdlAddress)
