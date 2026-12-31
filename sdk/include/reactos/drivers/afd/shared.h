@@ -590,6 +590,12 @@ typedef struct _AFD_SUPER_CONNECT_INFO
 #define IOCTL_AFD_SUPER_CONNECT \
   _AFD_CONTROL_CODE(AFD_SUPER_CONNECT, METHOD_NEITHER)
 
+/* Private to ReactOS: does nothing but complete, with the ULONG in its input
+ * as the number of bytes.  For requests that msafd did itself. */
+#define AFD_COMPLETE 50
+#define IOCTL_AFD_COMPLETE \
+  _AFD_CONTROL_CODE(AFD_COMPLETE, METHOD_NEITHER)
+
 #ifndef _SOCKET_STATE_DEFINED
 #define _SOCKET_STATE_DEFINED
 typedef enum _SOCKET_STATE {

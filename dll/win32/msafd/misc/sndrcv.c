@@ -41,7 +41,7 @@ MsafdAsyncSelect(
 
     /* Change the Socket to Non Blocking */
     BlockMode = TRUE;
-    SetSocketInformation(Socket, AFD_INFO_BLOCKING_MODE, &BlockMode, NULL, NULL, NULL, NULL);
+    SetSocketInformation(Socket, AFD_INFO_BLOCKING_MODE, &BlockMode, NULL, NULL);
     MsafdSetSharedData(Socket, NonBlocking, TRUE);
 
     /* Deactivate WSPEventSelect */
@@ -153,7 +153,9 @@ MsafdGetOverlappedResult(
          !Ret && !fWait && IoStatusBlock->Status == STATUS_PENDING && RetryCount < 20;
          RetryCount++)
     {
-        WaitHandle = lpOverlapped->hEvent ? lpOverlapped->hEvent : (HANDLE)Handle;
+        WaitHandle = MsafdOverlappedEvent(lpOverlapped);
+        if (!WaitHandle)
+            WaitHandle = (HANDLE)Handle;
         WaitForSingleObjectEx(WaitHandle, 1, TRUE);
         Ret = GetOverlappedResult((HANDLE)Handle, lpOverlapped, lpdwBytes, FALSE);
     }
@@ -426,17 +428,9 @@ MsafdRecv(
         {
             // .NET expects APCContext to be a pointer to lpOverlapped, because it adds some additional metadata past OVERLAPPED structure
             // Do not use APC when there is no completion context
-            Event = lpOverlapped->hEvent;
-            
+            Event = MsafdOverlappedEvent(lpOverlapped);
             APCFunction = NULL;
-            if (Event)
-            {
-                APCContext = NULL;
-            }
-            else
-            {
-                APCContext = (PMSAFD_RECV_APC_CONTEXT)lpOverlapped;
-            }
+            APCContext = MsafdOverlappedPacket(lpOverlapped);
         }
 
         RecvInfo.AfdFlags |= AFD_OVERLAPPED;
@@ -691,17 +685,9 @@ MsafdRecvFrom(
         {
             // .NET expects APCContext to be a pointer to lpOverlapped, because it adds some additional metadata past OVERLAPPED structure
             // Do not use APC when there is no completion context
-            Event = lpOverlapped->hEvent;
-            
+            Event = MsafdOverlappedEvent(lpOverlapped);
             APCFunction = NULL;
-            if (Event)
-            {
-                APCContext = NULL;
-            }
-            else
-            {
-                APCContext = (PMSAFD_RECV_APC_CONTEXT)lpOverlapped;
-            }
+            APCContext = MsafdOverlappedPacket(lpOverlapped);
         }
 
         RecvInfo.AfdFlags |= AFD_OVERLAPPED;
@@ -920,17 +906,9 @@ MsafdSend(
         {
             // .NET expects APCContext to be a pointer to lpOverlapped, because it adds some additional metadata past OVERLAPPED structure
             // Do not use APC when there is no completion context
-            Event = lpOverlapped->hEvent;
-            
+            Event = MsafdOverlappedEvent(lpOverlapped);
             APCFunction = NULL;
-            if (Event)
-            {
-                APCContext = NULL;
-            }
-            else
-            {
-                APCContext = (PMSAFD_SEND_APC_CONTEXT)lpOverlapped;
-            }
+            APCContext = MsafdOverlappedPacket(lpOverlapped);
         }
 
         SendInfo.AfdFlags |= AFD_OVERLAPPED;
@@ -1162,17 +1140,9 @@ MsafdSendTo(
         {
             // .NET expects APCContext to be a pointer to lpOverlapped, because it adds some additional metadata past OVERLAPPED structure
             // Do not use APC when there is no completion context
-            Event = lpOverlapped->hEvent;
-            
+            Event = MsafdOverlappedEvent(lpOverlapped);
             APCFunction = NULL;
-            if (Event)
-            {
-                APCContext = NULL;
-            }
-            else
-            {
-                APCContext = (PMSAFD_SEND_APC_CONTEXT)lpOverlapped;
-            }
+            APCContext = MsafdOverlappedPacket(lpOverlapped);
         }
 
         SendInfo.AfdFlags |= AFD_OVERLAPPED;

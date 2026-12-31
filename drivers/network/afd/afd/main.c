@@ -1377,6 +1377,9 @@ AfdRequestInputLength(PIRP Irp, ULONG IoControlCode)
     case IOCTL_AFD_SET_INFO:
         return sizeof(AFD_INFO);
 
+    case IOCTL_AFD_COMPLETE:
+        return sizeof(ULONG);
+
     case IOCTL_AFD_EVENT_SELECT:
         return sizeof(AFD_EVENT_SELECT_INFO);
 
@@ -1471,6 +1474,9 @@ AfdDispatchRequest(PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STACK_LOCATION Irp
 
         case IOCTL_AFD_SET_INFO:
             return AfdSetInfo( DeviceObject, Irp, IrpSp );
+
+        case IOCTL_AFD_COMPLETE:
+            return AfdComplete(DeviceObject, Irp, IrpSp);
 
         case IOCTL_AFD_GET_CONTEXT_SIZE:
             return AfdGetContextSize( DeviceObject, Irp, IrpSp );

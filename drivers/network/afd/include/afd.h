@@ -317,6 +317,10 @@ AfdSetContext( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 /* info.c */
 
 NTSTATUS NTAPI
+AfdComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp,
+            PIO_STACK_LOCATION IrpSp);
+
+NTSTATUS NTAPI
 AfdGetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 	    PIO_STACK_LOCATION IrpSp );
 

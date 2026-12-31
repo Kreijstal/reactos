@@ -99,6 +99,36 @@ AfdGetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
     return UnlockAndMaybeComplete( FCB, Status, Irp, 0 );
 }
 
+/* Completes an overlapped request that msafd did itself: the event, the APC
+ * and the completion port of the socket are up to the I/O manager */
+NTSTATUS NTAPI
+AfdComplete(PDEVICE_OBJECT DeviceObject, PIRP Irp,
+            PIO_STACK_LOCATION IrpSp)
+{
+    PULONG Input = IrpSp->Parameters.DeviceIoControl.Type3InputBuffer;
+    NTSTATUS Status = STATUS_SUCCESS;
+    ULONG Information = 0;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    _SEH2_TRY
+    {
+        if (Irp->RequestorMode != KernelMode)
+            ProbeForRead(Input, sizeof(*Input), sizeof(*Input));
+        Information = *Input;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = NT_SUCCESS(Status) ? Information : 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return Status;
+}
+
 NTSTATUS NTAPI
 AfdSetInfo( PDEVICE_OBJECT DeviceObject, PIRP Irp,
             PIO_STACK_LOCATION IrpSp ) {

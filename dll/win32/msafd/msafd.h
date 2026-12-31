@@ -92,13 +92,6 @@ typedef struct _ASYNC_DATA {
 	AFD_POLL_INFO AsyncSelectInfo;
 } ASYNC_DATA, *PASYNC_DATA;
 
-typedef struct _MSAFD_INFO_APC_CONTEXT
-{
-    LPWSAOVERLAPPED lpOverlapped;
-    LPWSAOVERLAPPED_COMPLETION_ROUTINE lpCompletionRoutine;
-    PAFD_INFO lpInfoData;
-} MSAFD_INFO_APC_CONTEXT, *PMSAFD_INFO_APC_CONTEXT;
-
 typedef struct _MSAFD_SEND_APC_CONTEXT
 {
     LPWSAOVERLAPPED lpOverlapped;
@@ -471,9 +464,7 @@ int GetSocketInformation(
 	ULONG				AfdInformationClass,
     PBOOLEAN            Boolean      OPTIONAL,
 	PULONG              Ulong        OPTIONAL,
-	PLARGE_INTEGER		LargeInteger OPTIONAL,
-    LPWSAOVERLAPPED     Overlapped   OPTIONAL,
-    LPWSAOVERLAPPED_COMPLETION_ROUTINE CompletionRoutine OPTIONAL
+	PLARGE_INTEGER		LargeInteger OPTIONAL
 );
 
 int SetSocketInformation(
@@ -481,9 +472,7 @@ int SetSocketInformation(
 	ULONG				AfdInformationClass,
     PBOOLEAN            Boolean      OPTIONAL,
 	PULONG				Ulong		 OPTIONAL,
-	PLARGE_INTEGER		LargeInteger OPTIONAL,
-    LPWSAOVERLAPPED     Overlapped   OPTIONAL,
-    LPWSAOVERLAPPED_COMPLETION_ROUTINE CompletionRoutine OPTIONAL
+	PLARGE_INTEGER		LargeInteger OPTIONAL
 );
 
 int CreateContext(
@@ -568,6 +557,27 @@ MsafdReturnWithErrno(
 
 VOID
 MsafdStayLoaded(VOID);
+
+/* The event an overlapped request signals.  Its lowest bit is not part of the
+ * handle, see MsafdOverlappedPacket(). */
+static __inline
+HANDLE
+MsafdOverlappedEvent(
+    _In_ LPWSAOVERLAPPED Overlapped)
+{
+    return (HANDLE)((ULONG_PTR)Overlapped->hEvent & ~(ULONG_PTR)1);
+}
+
+/* What the completion port of the socket gets for an overlapped request: the
+ * OVERLAPPED, with an event in it or without, or no packet at all if the
+ * lowest bit of the event handle is set */
+static __inline
+PVOID
+MsafdOverlappedPacket(
+    _In_ LPWSAOVERLAPPED Overlapped)
+{
+    return ((ULONG_PTR)Overlapped->hEvent & 1) ? NULL : Overlapped;
+}
 
 VOID
 MsafdWaitForAlert(

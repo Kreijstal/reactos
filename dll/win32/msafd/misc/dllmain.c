@@ -430,9 +430,7 @@ WSPSocket(int AddressFamily,
                              AFD_INFO_GROUP_ID_TYPE,
                              NULL,
                              NULL,
-                             &GroupData,
-                             NULL,
-                             NULL);
+                             &GroupData);
         Socket->SharedData->GroupID = GroupData.u.LowPart;
         Socket->SharedData->GroupType = GroupData.u.HighPart;
     }
@@ -442,16 +440,12 @@ WSPSocket(int AddressFamily,
                           AFD_INFO_SEND_WINDOW_SIZE,
                           NULL,
                           &Socket->SharedData->SizeOfSendBuffer,
-                          NULL,
-                          NULL,
                           NULL);
 
     GetSocketInformation (Socket,
                           AFD_INFO_RECEIVE_WINDOW_SIZE,
                           NULL,
                           &Socket->SharedData->SizeOfRecvBuffer,
-                          NULL,
-                          NULL,
                           NULL);
 ok:
 
@@ -1016,13 +1010,13 @@ MsafdInheritListenerOptions(
     {
         To->SizeOfSendBuffer = From->SizeOfSendBuffer;
         SetSocketInformation(Socket, AFD_INFO_SEND_WINDOW_SIZE, NULL,
-                             &To->SizeOfSendBuffer, NULL, NULL, NULL);
+                             &To->SizeOfSendBuffer, NULL);
     }
     if (To->SizeOfRecvBuffer != From->SizeOfRecvBuffer)
     {
         To->SizeOfRecvBuffer = From->SizeOfRecvBuffer;
         SetSocketInformation(Socket, AFD_INFO_RECEIVE_WINDOW_SIZE, NULL,
-                             &To->SizeOfRecvBuffer, NULL, NULL, NULL);
+                             &To->SizeOfRecvBuffer, NULL);
     }
 
     /* How large the listening socket's helper context is */
@@ -1227,8 +1221,6 @@ WSPCloseSocket(IN SOCKET Handle,
                                      AFD_INFO_SENDS_IN_PROGRESS,
                                      NULL,
                                      &SendsInProgress,
-                                     NULL,
-                                     NULL,
                                      NULL))
             {
                 /* Bail out if anything but NO_ERROR */
@@ -2589,9 +2581,9 @@ MsafdAcceptEx(
     IoStatusBlock->Status = STATUS_PENDING;
     
     Status = NtDeviceIoControlFile((HANDLE)ListenSocket->Handle,
-                                   lpOverlapped->hEvent,
+                                   MsafdOverlappedEvent(lpOverlapped),
                                    NULL,
-                                   lpOverlapped->hEvent ? NULL : lpOverlapped,
+                                   MsafdOverlappedPacket(lpOverlapped),
                                    IoStatusBlock,
                                    IOCTL_AFD_SUPER_ACCEPT,
                                    &AcceptInfo,
@@ -3138,9 +3130,9 @@ MsafdConnectEx(
 
     /* Send IOCTL */
     Status = NtDeviceIoControlFile((HANDLE)Handle,
-                                   lpOverlapped->hEvent,
+                                   MsafdOverlappedEvent(lpOverlapped),
                                    NULL,
-                                   lpOverlapped->hEvent ? NULL : lpOverlapped,
+                                   MsafdOverlappedPacket(lpOverlapped),
                                    IOSB,
                                    IOCTL_AFD_SUPER_CONNECT,
                                    ConnectInfo,
@@ -3614,6 +3606,52 @@ MsafdGetAddressList(
 }
 
 static
+VOID
+NTAPI
+MsafdIoctlAPC(
+    _In_ PVOID ApcContext,
+    _In_ PIO_STATUS_BLOCK IoStatusBlock,
+    _In_ ULONG Reserved)
+{
+    LPWSAOVERLAPPED_COMPLETION_ROUTINE CompletionRoutine = (LPWSAOVERLAPPED_COMPLETION_ROUTINE)ApcContext;
+
+    CompletionRoutine(TranslateNtStatusError(IoStatusBlock->Status),
+                      (DWORD)IoStatusBlock->Information,
+                      (LPWSAOVERLAPPED)IoStatusBlock,
+                      0);
+}
+
+/* Completes an overlapped WSAIoctl() that was done here and not by AFD.  Only
+ * the I/O manager knows the completion port of the socket. */
+static
+INT
+MsafdCompleteIoctl(
+    _In_ SOCKET Handle,
+    _In_ ULONG BytesReturned,
+    _Inout_ LPWSAOVERLAPPED Overlapped,
+    _In_opt_ LPWSAOVERLAPPED_COMPLETION_ROUTINE CompletionRoutine)
+{
+    PIO_STATUS_BLOCK IoStatusBlock = (PIO_STATUS_BLOCK)Overlapped;
+    NTSTATUS Status;
+
+    if (CompletionRoutine)
+        MsafdStayLoaded();
+
+    IoStatusBlock->Status = STATUS_PENDING;
+    Status = NtDeviceIoControlFile((HANDLE)Handle,
+                                   CompletionRoutine ? NULL : MsafdOverlappedEvent(Overlapped),
+                                   CompletionRoutine ? MsafdIoctlAPC : NULL,
+                                   CompletionRoutine ? (PVOID)CompletionRoutine : MsafdOverlappedPacket(Overlapped),
+                                   IoStatusBlock,
+                                   IOCTL_AFD_COMPLETE,
+                                   &BytesReturned,
+                                   sizeof(BytesReturned),
+                                   NULL,
+                                   0);
+    return TranslateNtStatusError(Status);
+}
+
+static
 INT
 MsafdIoctl(
     _In_opt_ PSOCKET_INFORMATION Socket,
@@ -3674,8 +3712,7 @@ MsafdIoctl(
                 }
             }
             MsafdSetSharedData(Socket, NonBlocking, NonBlocking ? 1 : 0);
-            NeedsCompletion = FALSE;
-            Errno = SetSocketInformation(Socket, AFD_INFO_BLOCKING_MODE, &NonBlocking, NULL, NULL, lpOverlapped, lpCompletionRoutine);
+            Errno = SetSocketInformation(Socket, AFD_INFO_BLOCKING_MODE, &NonBlocking, NULL, NULL);
             if (Errno == NO_ERROR)
                 Ret = NO_ERROR;
             break;
@@ -3691,8 +3728,7 @@ MsafdIoctl(
                 Errno = WSAEINVAL;
                 break;
             }
-            NeedsCompletion = FALSE;
-            Errno = GetSocketInformation(Socket, AFD_INFO_RECEIVE_CONTENT_SIZE, NULL, (PULONG)lpvOutBuffer, NULL, lpOverlapped, lpCompletionRoutine);
+            Errno = GetSocketInformation(Socket, AFD_INFO_RECEIVE_CONTENT_SIZE, NULL, (PULONG)lpvOutBuffer, NULL);
             if (Errno == NO_ERROR)
             {
                 cbRet = sizeof(ULONG);
@@ -3829,22 +3865,18 @@ MsafdIoctl(
                 Ret = NO_ERROR;
             break;
     }
-    if (lpOverlapped && NeedsCompletion)
+
+    /* Like a request that is over at once: one that fails only returns its
+     * error, one that succeeds completes too.  A socket that was not opened
+     * for overlapped requests ignores the OVERLAPPED. */
+    if (Ret == NO_ERROR && lpOverlapped && NeedsCompletion &&
+        (Socket->SharedData->CreateFlags & SO_SYNCHRONOUS_NONALERT) == 0)
     {
-        lpOverlapped->Internal = Errno;
-        lpOverlapped->InternalHigh = cbRet;
-        if (lpCompletionRoutine != NULL)
-        {
-            lpCompletionRoutine(Errno, cbRet, lpOverlapped, 0);
-        }
-        if (lpOverlapped->hEvent)
-            SetEvent(lpOverlapped->hEvent);
-        if (!PostQueuedCompletionStatus((HANDLE)Handle, cbRet, 0, lpOverlapped))
-        {
-            ERR("PostQueuedCompletionStatus failed %d\n", GetLastError());
-        }
-        return NO_ERROR;
+        Errno = MsafdCompleteIoctl(Handle, cbRet, lpOverlapped, lpCompletionRoutine);
+        if (Errno != NO_ERROR)
+            Ret = SOCKET_ERROR;
     }
+
     if (lpErrno)
         *lpErrno = Errno;
     if (lpcbBytesReturned)
@@ -4443,8 +4475,6 @@ MsafdSetSockOpt(
                                    AFD_INFO_SEND_WINDOW_SIZE,
                                    NULL,
                                    (PULONG)optval,
-                                   NULL,
-                                   NULL,
                                    NULL);
               Value = *(PULONG)optval;
               MsafdSetSharedData(Socket, SizeOfSendBuffer, Value);
@@ -4463,8 +4493,6 @@ MsafdSetSockOpt(
                                    AFD_INFO_RECEIVE_WINDOW_SIZE,
                                    NULL,
                                    (PULONG)optval,
-                                   NULL,
-                                   NULL,
                                    NULL);
               Value = *(PULONG)optval;
               MsafdSetSharedData(Socket, SizeOfRecvBuffer, Value);
@@ -4842,53 +4870,17 @@ WSPCleanup(OUT LPINT lpErrno)
     return 0;
 }
 
-static
-VOID
-NTAPI
-MsafdInfoAPC(
-    _In_ PVOID ApcContext,
-    _In_ PIO_STATUS_BLOCK IoStatusBlock,
-    _In_ ULONG Reserved)
-{
-    PMSAFD_INFO_APC_CONTEXT Context = ApcContext;
-
-    TRACE("MsafdInfoAPC(%p %lx %lx)\n", ApcContext, IoStatusBlock->Status, IoStatusBlock->Information);
-
-    if (Context->lpCompletionRoutine)
-    {
-        Context->lpCompletionRoutine(TranslateNtStatusError(IoStatusBlock->Status),
-                                     (DWORD)IoStatusBlock->Information,
-                                     Context->lpOverlapped,
-                                     0);
-    }
-
-    /* Free IOCTL buffer */
-    HeapFree(GlobalHeap, 0, Context->lpInfoData);
-
-    HeapFree(GlobalHeap, 0, ApcContext);
-}
-
 int
 GetSocketInformation(PSOCKET_INFORMATION Socket,
                      ULONG AfdInformationClass,
                      PBOOLEAN Boolean OPTIONAL,
                      PULONG Ulong OPTIONAL,
-                     PLARGE_INTEGER LargeInteger OPTIONAL,
-                     LPWSAOVERLAPPED Overlapped OPTIONAL,
-                     LPWSAOVERLAPPED_COMPLETION_ROUTINE CompletionRoutine OPTIONAL)
+                     PLARGE_INTEGER LargeInteger OPTIONAL)
 {
-    PIO_STATUS_BLOCK        IOSB;
-    IO_STATUS_BLOCK         DummyIOSB;
-    PAFD_INFO               InfoData;
+    IO_STATUS_BLOCK         IOSB;
+    AFD_INFO                InfoData;
     NTSTATUS                Status;
-    PMSAFD_INFO_APC_CONTEXT APCContext;
-    PIO_APC_ROUTINE         APCFunction;
-    HANDLE                  Event = NULL;
     HANDLE                  SockEvent;
-
-    InfoData = HeapAlloc(GlobalHeap, 0, sizeof(*InfoData));
-    if (!InfoData)
-        return WSAENOBUFS;
 
     Status = NtCreateEvent(&SockEvent,
                            EVENT_ALL_ACCESS,
@@ -4896,73 +4888,30 @@ GetSocketInformation(PSOCKET_INFORMATION Socket,
                            SynchronizationEvent,
                            FALSE);
     if (!NT_SUCCESS(Status))
-    {
-        HeapFree(GlobalHeap, 0, InfoData);
         return TranslateNtStatusError(Status);
-    }
 
     /* Set Info Class */
-    InfoData->InformationClass = AfdInformationClass;
+    InfoData.InformationClass = AfdInformationClass;
 
-    /* Verify if we should use APC */
-    if (!Overlapped)
-    {
-        /* Not using Overlapped structure, so use normal blocking on event */
-        APCContext = NULL;
-        APCFunction = NULL;
-        Event = SockEvent;
-        IOSB = &DummyIOSB;
-    }
-    else
-    {
-        /* Overlapped request for non overlapped opened socket */
-        if ((Socket->SharedData->CreateFlags & SO_SYNCHRONOUS_NONALERT) != 0)
-        {
-            TRACE("Opened without flag WSA_FLAG_OVERLAPPED. Do nothing.\n");
-            NtClose(SockEvent);
-            HeapFree(GlobalHeap, 0, InfoData);
-            return NO_ERROR;
-        }
-
-        APCContext = HeapAlloc(GlobalHeap, 0, sizeof(*APCContext));
-        if (!APCContext)
-        {
-            ERR("Not enough memory for APC Context\n");
-            NtClose(SockEvent);
-            HeapFree(GlobalHeap, 0, InfoData);
-            return WSAENOBUFS;
-        }
-        APCContext->lpCompletionRoutine = CompletionRoutine;
-        APCContext->lpOverlapped = Overlapped;
-        APCContext->lpInfoData = InfoData;
-        APCFunction = &MsafdInfoAPC;
-        MsafdStayLoaded();
-
-        if (!CompletionRoutine)
-            Event = Overlapped->hEvent;
-
-        IOSB = (PIO_STATUS_BLOCK)&Overlapped->Internal;
-    }
-
-    IOSB->Status = STATUS_PENDING;
+    IOSB.Status = STATUS_PENDING;
 
     /* Send IOCTL */
     Status = NtDeviceIoControlFile((HANDLE)Socket->Handle,
-                                   Event,
-                                   APCFunction,
-                                   APCContext,
-                                   IOSB,
+                                   SockEvent,
+                                   NULL,
+                                   NULL,
+                                   &IOSB,
                                    IOCTL_AFD_GET_INFO,
-                                   InfoData,
-                                   sizeof(*InfoData),
-                                   InfoData,
-                                   sizeof(*InfoData));
+                                   &InfoData,
+                                   sizeof(InfoData),
+                                   &InfoData,
+                                   sizeof(InfoData));
 
-    /* Wait for completion if not overlapped */
-    if (!Overlapped && Status == STATUS_PENDING)
+    /* Wait for completion */
+    if (Status == STATUS_PENDING)
     {
         MsafdWaitForAlert(SockEvent);
-        Status = IOSB->Status;
+        Status = IOSB.Status;
     }
 
     TRACE("Status %lx\n", Status);
@@ -4972,30 +4921,19 @@ GetSocketInformation(PSOCKET_INFORMATION Socket,
         /* Return Information */
         if (Ulong != NULL)
         {
-            *Ulong = InfoData->Information.Ulong;
+            *Ulong = InfoData.Information.Ulong;
         }
         if (LargeInteger != NULL)
         {
-            *LargeInteger = InfoData->Information.LargeInteger;
+            *LargeInteger = InfoData.Information.LargeInteger;
         }
         if (Boolean != NULL)
         {
-            *Boolean = InfoData->Information.Boolean;
+            *Boolean = InfoData.Information.Boolean;
         }
     }
 
     NtClose(SockEvent);
-    if (!APCFunction)
-    {
-        /* When using APC, this will be freed by the APC function */
-        HeapFree(GlobalHeap, 0, InfoData);
-    }
-    else if (NT_ERROR(Status))
-    {
-        /* The request failed at once, so the APC does not run */
-        HeapFree(GlobalHeap, 0, InfoData);
-        HeapFree(GlobalHeap, 0, APCContext);
-    }
 
     return TranslateNtStatusError(Status);
 }
@@ -5006,22 +4944,12 @@ SetSocketInformation(PSOCKET_INFORMATION Socket,
                      ULONG AfdInformationClass,
                      PBOOLEAN Boolean OPTIONAL,
                      PULONG Ulong OPTIONAL,
-                     PLARGE_INTEGER LargeInteger OPTIONAL,
-                     LPWSAOVERLAPPED Overlapped OPTIONAL,
-                     LPWSAOVERLAPPED_COMPLETION_ROUTINE CompletionRoutine OPTIONAL)
+                     PLARGE_INTEGER LargeInteger OPTIONAL)
 {
-    PIO_STATUS_BLOCK        IOSB;
-    IO_STATUS_BLOCK         DummyIOSB;
-    PAFD_INFO               InfoData;
+    IO_STATUS_BLOCK         IOSB;
+    AFD_INFO                InfoData;
     NTSTATUS                Status;
-    PMSAFD_INFO_APC_CONTEXT APCContext;
-    PIO_APC_ROUTINE         APCFunction;
-    HANDLE                  Event = NULL;
     HANDLE                  SockEvent;
-
-    InfoData = HeapAlloc(GlobalHeap, 0, sizeof(*InfoData));
-    if (!InfoData)
-        return WSAENOBUFS;
 
     Status = NtCreateEvent(&SockEvent,
                            EVENT_ALL_ACCESS,
@@ -5029,103 +4957,49 @@ SetSocketInformation(PSOCKET_INFORMATION Socket,
                            SynchronizationEvent,
                            FALSE);
     if (!NT_SUCCESS(Status))
-    {
-        HeapFree(GlobalHeap, 0, InfoData);
         return TranslateNtStatusError(Status);
-    }
 
     /* Set Info Class */
-    InfoData->InformationClass = AfdInformationClass;
+    InfoData.InformationClass = AfdInformationClass;
 
     /* Set Information */
     if (Ulong != NULL)
     {
-        InfoData->Information.Ulong = *Ulong;
+        InfoData.Information.Ulong = *Ulong;
     }
     if (LargeInteger != NULL)
     {
-        InfoData->Information.LargeInteger = *LargeInteger;
+        InfoData.Information.LargeInteger = *LargeInteger;
     }
     if (Boolean != NULL)
     {
-        InfoData->Information.Boolean = *Boolean;
+        InfoData.Information.Boolean = *Boolean;
     }
 
-    /* Verify if we should use APC */
-    if (!Overlapped)
-    {
-        /* Not using Overlapped structure, so use normal blocking on event */
-        APCContext = NULL;
-        APCFunction = NULL;
-        Event = SockEvent;
-        IOSB = &DummyIOSB;
-    }
-    else
-    {
-        /* Overlapped request for non overlapped opened socket */
-        if ((Socket->SharedData->CreateFlags & SO_SYNCHRONOUS_NONALERT) != 0)
-        {
-            TRACE("Opened without flag WSA_FLAG_OVERLAPPED. Do nothing.\n");
-            NtClose(SockEvent);
-            HeapFree(GlobalHeap, 0, InfoData);
-            return NO_ERROR;
-        }
-
-        APCContext = HeapAlloc(GlobalHeap, 0, sizeof(*APCContext));
-        if (!APCContext)
-        {
-            ERR("Not enough memory for APC Context\n");
-            NtClose(SockEvent);
-            HeapFree(GlobalHeap, 0, InfoData);
-            return WSAENOBUFS;
-        }
-        APCContext->lpCompletionRoutine = CompletionRoutine;
-        APCContext->lpOverlapped = Overlapped;
-        APCContext->lpInfoData = InfoData;
-        APCFunction = &MsafdInfoAPC;
-        MsafdStayLoaded();
-
-        if (!CompletionRoutine)
-            Event = Overlapped->hEvent;
-
-        IOSB = (PIO_STATUS_BLOCK)&Overlapped->Internal;
-    }
-
-    IOSB->Status = STATUS_PENDING;
+    IOSB.Status = STATUS_PENDING;
 
     /* Send IOCTL */
     Status = NtDeviceIoControlFile((HANDLE)Socket->Handle,
-                                   Event,
-                                   APCFunction,
-                                   APCContext,
-                                   IOSB,
+                                   SockEvent,
+                                   NULL,
+                                   NULL,
+                                   &IOSB,
                                    IOCTL_AFD_SET_INFO,
-                                   InfoData,
-                                   sizeof(*InfoData),
+                                   &InfoData,
+                                   sizeof(InfoData),
                                    NULL,
                                    0);
 
-    /* Wait for completion if not overlapped */
-    if (!Overlapped && Status == STATUS_PENDING)
+    /* Wait for completion */
+    if (Status == STATUS_PENDING)
     {
         MsafdWaitForAlert(SockEvent);
-        Status = IOSB->Status;
+        Status = IOSB.Status;
     }
 
     TRACE("Status %lx\n", Status);
 
     NtClose(SockEvent);
-    if (!APCFunction)
-    {
-        /* When using APC, this will be freed by the APC function */
-        HeapFree(GlobalHeap, 0, InfoData);
-    }
-    else if (NT_ERROR(Status))
-    {
-        /* The request failed at once, so the APC does not run */
-        HeapFree(GlobalHeap, 0, InfoData);
-        HeapFree(GlobalHeap, 0, APCContext);
-    }
 
     return TranslateNtStatusError(Status);
 }

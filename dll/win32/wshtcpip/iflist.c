@@ -419,7 +419,7 @@ WSHIoctl_GetInterfaceList(
     if (NumberOfBytesReturned)
         *NumberOfBytesReturned = outNumberOfBytes;
     if (NeedsCompletion != NULL)
-        *NeedsCompletion = FALSE;
+        *NeedsCompletion = TRUE;
 
     res = NO_ERROR;
 cleanup:

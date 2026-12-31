@@ -503,8 +503,9 @@ WSHIoctl(
     INT res;
     PSOCKET_CONTEXT Context = HelperDllSocketContext;
 
+    /* All of this is done at once, an overlapped request is left to the caller */
     if (NeedsCompletion)
-        *NeedsCompletion = FALSE;
+        *NeedsCompletion = TRUE;
 
     if (IoControlCode == SIO_GET_INTERFACE_LIST)
     {
