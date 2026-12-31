@@ -66,6 +66,10 @@ if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
         add_compile_options("$<$<COMPILE_LANGUAGE:C>:-Wold-style-declaration>")
     endif()
 
+    # The built-in strdup must not get NULL, so GCC drops NULL checks of the
+    # argument after the call. The function of Windows accepts NULL.
+    add_compile_options(-fno-builtin-strdup)
+
     # Disable all math intrinsics. The reason is that these are implicitly declared
     # extern by GCC, which causes inline functions to generate global symbols.
     # And since GCC is retarded, these symbols are not marked as weak, so they

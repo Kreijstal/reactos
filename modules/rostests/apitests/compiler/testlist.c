@@ -6,6 +6,7 @@ extern void func_ms_seh(void);
 extern void func_pseh(void);
 extern void func_pseh_cpp(void);
 extern void func_seh_registers(void);
+extern void func_strdup(void);
 
 const struct test winetest_testlist[] =
 {
@@ -18,5 +19,6 @@ const struct test winetest_testlist[] =
     { "pseh_cpp", func_pseh_cpp },
 #endif /* __VS_PROJECT__ */
     { "seh_registers", func_seh_registers },
+    { "strdup", func_strdup },
     { 0, 0 }
 };
