@@ -109,6 +109,68 @@ Cleanup:
         CloseHandle(Overlapped.hEvent);
 }
 
+/*
+ * The accept socket is closed while the AcceptEx still waits for a connection.
+ * It ends when one arrives, like one whose accept socket is closed just after
+ * that.
+ */
+static
+void
+TestClosedAcceptor(LPFN_ACCEPTEX AcceptEx, DWORD DataLength)
+{
+    SOCKET Listener, Acceptor, Client;
+    struct sockaddr_in Address;
+    int AddressLength = sizeof(Address), Result;
+    char Buffer[ACCEPTEX_DATA_LENGTH + 2 * ACCEPTEX_ADDRESS_LENGTH];
+    WSAOVERLAPPED Overlapped;
+    DWORD Bytes, Wait, Error;
+    BOOL Success;
+
+    memset(&Overlapped, 0, sizeof(Overlapped));
+    Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    memset(&Address, 0, sizeof(Address));
+    Address.sin_family = AF_INET;
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    Acceptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    Client = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    ok(Listener != INVALID_SOCKET && Acceptor != INVALID_SOCKET && Client != INVALID_SOCKET,
+       "closed: socket failed: %d\n", WSAGetLastError());
+    Result = bind(Listener, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 0, "closed: bind failed: %d\n", WSAGetLastError());
+    Result = getsockname(Listener, (struct sockaddr *)&Address, &AddressLength);
+    ok(Result == 0, "closed: getsockname failed: %d\n", WSAGetLastError());
+    Result = listen(Listener, 5);
+    ok(Result == 0, "closed: listen failed: %d\n", WSAGetLastError());
+
+    Success = AcceptEx(Listener, Acceptor, Buffer, DataLength,
+                       ACCEPTEX_ADDRESS_LENGTH, ACCEPTEX_ADDRESS_LENGTH,
+                       &Bytes, &Overlapped);
+    Error = WSAGetLastError();
+    ok(!Success && Error == ERROR_IO_PENDING, "closed: AcceptEx did not pend: %d, %lu\n", Success, Error);
+
+    closesocket(Acceptor);
+    Result = connect(Client, (struct sockaddr *)&Address, sizeof(Address));
+    ok(Result == 0, "closed: connect failed: %d\n", WSAGetLastError());
+
+    Wait = WaitForSingleObject(Overlapped.hEvent, ACCEPTEX_CANCEL_MS);
+    ok(Wait == WAIT_OBJECT_0, "closed: the AcceptEx did not complete: %lu\n", Wait);
+    if (Wait == WAIT_OBJECT_0)
+    {
+        SetLastError(0xdeadbeef);
+        Success = GetOverlappedResult((HANDLE)Listener, &Overlapped, &Bytes, FALSE);
+        Error = GetLastError();
+        ok(!Success && (Error == ERROR_OPERATION_ABORTED ||
+                        Error == ERROR_NETNAME_DELETED ||
+                        Error == ERROR_CONNECTION_ABORTED),
+           "closed: the AcceptEx returned %d, %lu\n", Success, Error);
+    }
+
+    closesocket(Client);
+    closesocket(Listener);
+    CloseHandle(Overlapped.hEvent);
+}
+
 START_TEST(acceptexcancel)
 {
     WSADATA WsaData;
@@ -137,6 +199,10 @@ START_TEST(acceptexcancel)
     /* Waiting for a connection, with and without a data block */
     TestCancel(AcceptEx, FALSE, 0);
     TestCancel(AcceptEx, FALSE, ACCEPTEX_DATA_LENGTH);
+
+    /* With the accept socket closed meanwhile */
+    TestClosedAcceptor(AcceptEx, 0);
+    TestClosedAcceptor(AcceptEx, ACCEPTEX_DATA_LENGTH);
 
     /* Holding a connection, waiting for its data */
     TestCancel(AcceptEx, TRUE, ACCEPTEX_DATA_LENGTH);

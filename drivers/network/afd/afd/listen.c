@@ -82,8 +82,10 @@ static NTSTATUS SatisfyAccept(PAFD_DEVICE_EXTENSION DeviceExt,
     {
         if (SuperAccept)
         {
+            /* As if the close had come after the connection
+             * (AcceptExReceiveComplete()) */
             SocketStateUnlock(FCB);
-            return STATUS_INVALID_HANDLE;
+            return STATUS_CANCELLED;
         }
 
         return UnlockAndMaybeComplete(FCB, STATUS_INVALID_HANDLE, Irp, 0);
