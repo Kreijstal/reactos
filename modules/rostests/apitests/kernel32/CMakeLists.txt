@@ -79,6 +79,7 @@ list(APPEND SOURCE
     ObjectLabel.c
     Oplock.c
     PagerIdle.c
+    PassThrough.c
     CrashHelperPipe.c
     Pipes.c
     PrivateNamespace.c

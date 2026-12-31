@@ -444,9 +444,10 @@ SptiInitializeApt(
     /* Retrieve the data buffer or the data buffer offset */
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     AptData->Buffer = NULL;
-    RtlCopyMemory(AptData,
-                  (PVOID)((ULONG_PTR)Apt + FIELD_OFFSET(ATA_PASS_THROUGH_EX, DataBufferOffset)),
-                  IsNativeStructSize ? sizeof(PVOID) : sizeof(ULONG32));
+    if (IsNativeStructSize)
+        AptData->BufferOffset = Apt->DataBufferOffset;
+    else
+        AptData->BufferOffset = ((PATA_PASS_THROUGH_EX32)Apt)->DataBufferOffset;
 #else
     DBG_UNREFERENCED_LOCAL_VARIABLE(IsNativeStructSize);
 
@@ -645,9 +646,10 @@ SptiInitializeSpt(
     /* Retrieve the data buffer or the data buffer offset */
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
     SptData->Buffer = NULL;
-    RtlCopyMemory(SptData,
-                  (PVOID)((ULONG_PTR)Spt + FIELD_OFFSET(SCSI_PASS_THROUGH, DataBufferOffset)),
-                  IsNativeStructSize ? sizeof(PVOID) : sizeof(ULONG32));
+    if (IsNativeStructSize)
+        SptData->BufferOffset = Spt->DataBufferOffset;
+    else
+        SptData->BufferOffset = ((PSCSI_PASS_THROUGH32)Spt)->DataBufferOffset;
 #else
     DBG_UNREFERENCED_LOCAL_VARIABLE(IsNativeStructSize);
 
