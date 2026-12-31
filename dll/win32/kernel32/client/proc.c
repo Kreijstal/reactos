@@ -4477,7 +4477,7 @@ StartScan:
         QuerySection = TRUE;
     }
 
-    /* Do we need to apply SxS to this image? (On x86 this flag is set by PeFmtCreateSection) */
+    /* Do we need to apply SxS to this image? */
     if (!(ImageInformation.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NO_ISOLATION))
     {
         /* Too bad, we don't support this yet */

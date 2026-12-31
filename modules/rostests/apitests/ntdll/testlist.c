@@ -175,6 +175,7 @@ extern void func_WaitOnAddressShutdown(void);
 extern void func_TimerResolution(void);
 extern void func_SharedRelocation(void);
 extern void func_IdleProcessor(void);
+extern void func_ImageSectionFormat(void);
 extern void func_TlbShootdown(void);
 extern void func_UserExceptionXState(void);
 extern void func_UserModeException(void);
@@ -353,6 +354,7 @@ const struct test winetest_testlist[] =
     { "TimerResolution",                func_TimerResolution },
     { "SharedRelocation",               func_SharedRelocation },
     { "IdleProcessor",                  func_IdleProcessor },
+    { "ImageSectionFormat", func_ImageSectionFormat },
     { "TlbShootdown",                   func_TlbShootdown },
     { "UserExceptionXState",            func_UserExceptionXState },
     { "UserModeException",              func_UserModeException },

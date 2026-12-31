@@ -190,6 +190,7 @@ list(APPEND SOURCE
     UserStackGuardPage.c
     Timer.c
     IdleProcessor.c
+    ImageSectionFormat.c
     TlbShootdown.c
     SharedRelocation.c
     precomp.h)

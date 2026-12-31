@@ -1,0 +1,119 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Test which program files can be mapped as an image, and what is reported about them
+ * COPYRIGHT:   Copyright 2026 ReactOS Team
+ */
+
+#include "precomp.h"
+
+static UCHAR Buffer[0x1000];
+static HANDLE File;
+
+static NTSTATUS CreateImage(PSECTION_IMAGE_INFORMATION Info)
+{
+    NTSTATUS Status;
+    HANDLE Section;
+    DWORD Written;
+
+    SetFilePointer(File, 0, NULL, FILE_BEGIN);
+    ok(WriteFile(File, Buffer, sizeof(Buffer), &Written, NULL), "WriteFile failed: %lu\n", GetLastError());
+
+    Status = NtCreateSection(&Section, SECTION_QUERY | SECTION_MAP_READ, NULL, NULL, PAGE_READONLY, SEC_IMAGE, File);
+    if (NT_SUCCESS(Status))
+    {
+        if (Info)
+        {
+            FillMemory(Info, sizeof(*Info), 0xCC);
+            Status = NtQuerySection(Section, SectionImageInformation, Info, sizeof(*Info), NULL);
+            ok(Status == STATUS_SUCCESS, "NtQuerySection failed: 0x%lx\n", Status);
+        }
+        NtClose(Section);
+    }
+    return Status;
+}
+
+START_TEST(ImageSectionFormat)
+{
+    WCHAR TempPath[MAX_PATH], Path[MAX_PATH];
+    SECTION_IMAGE_INFORMATION Info;
+    PIMAGE_DOS_HEADER DosHeader = (PIMAGE_DOS_HEADER)Buffer;
+    PIMAGE_NT_HEADERS NtHeaders = (PIMAGE_NT_HEADERS)(Buffer + 0x80);
+    PIMAGE_SECTION_HEADER SectionHeader;
+    PIMAGE_OS2_HEADER Os2Header = (PIMAGE_OS2_HEADER)NtHeaders;
+    WORD Machine = RtlImageNtHeader(GetModuleHandleW(NULL))->FileHeader.Machine;
+    NTSTATUS Status, Expected;
+    UINT i;
+
+    GetTempPathW(_countof(TempPath), TempPath);
+    GetTempFileNameW(TempPath, L"isf", 0, Path);
+    File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, 0, NULL, CREATE_ALWAYS,
+                       FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    if (File == INVALID_HANDLE_VALUE)
+        return;
+
+    DosHeader->e_magic = IMAGE_DOS_SIGNATURE;
+    DosHeader->e_lfanew = 0x80;
+    NtHeaders->Signature = IMAGE_NT_SIGNATURE;
+    NtHeaders->FileHeader.Machine = Machine;
+    NtHeaders->FileHeader.NumberOfSections = 1;
+    NtHeaders->FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER);
+    NtHeaders->FileHeader.Characteristics = IMAGE_FILE_EXECUTABLE_IMAGE | IMAGE_FILE_DLL;
+    NtHeaders->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR_MAGIC;
+    NtHeaders->OptionalHeader.ImageBase = 0x10000000;
+    NtHeaders->OptionalHeader.SectionAlignment = 0x1000;
+    NtHeaders->OptionalHeader.FileAlignment = 0x200;
+    NtHeaders->OptionalHeader.MajorOperatingSystemVersion = 4;
+    NtHeaders->OptionalHeader.MajorSubsystemVersion = 4;
+    NtHeaders->OptionalHeader.SizeOfImage = 0x2000;
+    NtHeaders->OptionalHeader.SizeOfHeaders = 0x400;
+    NtHeaders->OptionalHeader.CheckSum = 0x12345678;
+    NtHeaders->OptionalHeader.Subsystem = IMAGE_SUBSYSTEM_WINDOWS_CUI;
+    NtHeaders->OptionalHeader.DllCharacteristics = IMAGE_DLLCHARACTERISTICS_NX_COMPAT;
+    NtHeaders->OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+    SectionHeader = IMAGE_FIRST_SECTION(NtHeaders);
+    CopyMemory(SectionHeader->Name, ".text", 5);
+    SectionHeader->Misc.VirtualSize = 0x1000;
+    SectionHeader->VirtualAddress = 0x1000;
+    SectionHeader->SizeOfRawData = 0x200;
+    SectionHeader->PointerToRawData = 0x400;
+    SectionHeader->Characteristics = IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_EXECUTE;
+
+    Status = CreateImage(&Info);
+    ok(Status == STATUS_SUCCESS, "Good image: 0x%lx\n", Status);
+    ok(Info.Machine == Machine, "Machine 0x%x\n", Info.Machine);
+    ok(Info.DllCharacteristics == IMAGE_DLLCHARACTERISTICS_NX_COMPAT, "DllCharacteristics 0x%x\n", Info.DllCharacteristics);
+    ok(Info.ImageFileSize == sizeof(Buffer), "ImageFileSize 0x%lx\n", Info.ImageFileSize);
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    ok(Info.CheckSum == 0x12345678, "CheckSum 0x%lx\n", Info.CheckSum);
+#endif
+
+    /* Code for other processors, or for none */
+    NtHeaders->FileHeader.Machine = 0xdead;
+    Status = CreateImage(NULL);
+    ok(Status == STATUS_INVALID_IMAGE_FORMAT, "Machine 0xdead: 0x%lx\n", Status);
+    NtHeaders->FileHeader.Machine = IMAGE_FILE_MACHINE_UNKNOWN;
+    Status = CreateImage(NULL);
+    ok(Status == STATUS_INVALID_IMAGE_FORMAT, "Machine 0: 0x%lx\n", Status);
+    NtHeaders->FileHeader.Machine = (Machine == IMAGE_FILE_MACHINE_I386) ? IMAGE_FILE_MACHINE_AMD64 : IMAGE_FILE_MACHINE_I386;
+    Status = CreateImage(NULL);
+    ok(Status == STATUS_INVALID_IMAGE_FORMAT, "Machine of the other header: 0x%lx\n", Status);
+    NtHeaders->FileHeader.Machine = Machine;
+
+    /* Older formats */
+    NtHeaders->Signature = 0xdeadbeef;
+    Status = CreateImage(NULL);
+    ok(Status == STATUS_INVALID_IMAGE_PROTECT, "Signature 0xdeadbeef: 0x%lx\n", Status);
+    Os2Header->ne_magic = IMAGE_OS2_SIGNATURE;
+    for (i = 0; i < 8; i++)
+    {
+        Os2Header->ne_exetyp = i;
+        Expected = (i == 2) ? STATUS_INVALID_IMAGE_WIN_16 :
+                   (i == 5) ? STATUS_INVALID_IMAGE_PROTECT : STATUS_INVALID_IMAGE_NE_FORMAT;
+        Status = CreateImage(NULL);
+        ok(Status == Expected, "NE type %u: 0x%lx\n", i, Status);
+    }
+
+    CloseHandle(File);
+}

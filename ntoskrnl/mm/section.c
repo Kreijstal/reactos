@@ -396,6 +396,35 @@ MiWritePage(PMM_SECTION_SEGMENT Segment,
 
 
 /*
+ * Tells which kind of program has another signature than PE: Win16, OS/2, or
+ * something that only MS-DOS can run.
+ */
+static
+NTSTATUS
+ExeFmtpGetOldFormatStatus(
+    _In_reads_bytes_(Size) const VOID *Header,
+    _In_ SIZE_T Size)
+{
+    /* The target system in the NE header (ne_exetyp of IMAGE_OS2_HEADER) */
+    const ULONG TypeOffset = 0x36;
+
+    if (Size <= TypeOffset || *(const USHORT *)Header != IMAGE_OS2_SIGNATURE)
+    {
+        return STATUS_INVALID_IMAGE_PROTECT;
+    }
+
+    switch (((const UCHAR *)Header)[TypeOffset])
+    {
+        case 2: /* Windows */
+            return STATUS_INVALID_IMAGE_WIN_16;
+        case 5: /* MS-DOS with an extender */
+            return STATUS_INVALID_IMAGE_PROTECT;
+        default:
+            return STATUS_INVALID_IMAGE_NE_FORMAT;
+    }
+}
+
+/*
  References:
   [1] Microsoft Corporation, "Microsoft Portable Executable and Common Object
       File Format Specification", revision 6.0 (February 1999)
@@ -530,7 +559,7 @@ l_ReadHeaderFromFile:
         }
 
         /* invalid NT header */
-        nStatus = STATUS_INVALID_IMAGE_PROTECT;
+        nStatus = ExeFmtpGetOldFormatStatus(pinhNtHeader, cbReadSize);
 
         if(pinhNtHeader->Signature != IMAGE_NT_SIGNATURE)
             DIE(("The file isn't a PE executable, Signature is %X\n", pinhNtHeader->Signature));
@@ -550,7 +579,7 @@ l_ReadHeaderFromFile:
     {
         ULONG cbOptHeaderOffsetSize = 0;
 
-        nStatus = STATUS_INVALID_IMAGE_PROTECT;
+        nStatus = ExeFmtpGetOldFormatStatus(pinhNtHeader, FileHeaderSize - pidhDosHeader->e_lfanew);
 
         /* don't trust an invalid NT header */
         if(pinhNtHeader->Signature != IMAGE_NT_SIGNATURE)
@@ -610,6 +639,16 @@ l_ReadHeaderFromFile:
         default:
             DIE(("Unrecognized optional header, Magic is %X\n", piohOptHeader->Magic));
     }
+
+#if defined(_M_IX86) || defined(_M_AMD64)
+    /* The code must be for this processor, and the header has to fit it */
+    if (pinhNtHeader->FileHeader.Machine !=
+        ((piohOptHeader->Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) ? IMAGE_FILE_MACHINE_AMD64 : IMAGE_FILE_MACHINE_I386))
+    {
+        DIE(("Image machine %X is not supported with optional header magic %X\n",
+             pinhNtHeader->FileHeader.Machine, piohOptHeader->Magic));
+    }
+#endif
 
     /*
      * Like Windows, read the fixed optional header fields wherever the
@@ -708,22 +747,12 @@ l_ReadHeaderFromFile:
             ImageSectionObject->ImageInformation.LoaderFlags = IMAGE_LOADER_FLAGS_COMPLUS;
 
         if (RTL_CONTAINS_FIELD(piohOptHeader, cbOptFieldsSize, DllCharacteristics))
-        {
             ImageSectionObject->ImageInformation.DllCharacteristics = piohOptHeader->DllCharacteristics;
 
-            /*
-             * Since we don't really implement SxS yet and LD doesn't supoprt /ALLOWISOLATION:NO, hard-code
-             * this flag here, which will prevent the loader and other code from doing any .manifest or SxS
-             * magic to any binary.
-             *
-             * This will break applications that depend on SxS when running with real Windows Kernel32/SxS/etc
-             * but honestly that's not tested. It will also break them when running no ReactOS once we implement
-             * the SxS support -- at which point, duh, this should be removed.
-             *
-             * But right now, any app depending on SxS is already broken anyway, so this flag only helps.
-             */
-            ImageSectionObject->ImageInformation.DllCharacteristics |= IMAGE_DLLCHARACTERISTICS_NO_ISOLATION;
-        }
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        if (RTL_CONTAINS_FIELD(piohOptHeader, cbOptFieldsSize, CheckSum))
+            ImageSectionObject->ImageInformation.CheckSum = piohOptHeader->CheckSum;
+#endif
 
         break;
     }
@@ -800,6 +829,11 @@ l_ReadHeaderFromFile:
 
         if (RTL_CONTAINS_FIELD(pioh64OptHeader, cbOptFieldsSize, DllCharacteristics))
             ImageSectionObject->ImageInformation.DllCharacteristics = pioh64OptHeader->DllCharacteristics;
+
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+        if (RTL_CONTAINS_FIELD(pioh64OptHeader, cbOptFieldsSize, CheckSum))
+            ImageSectionObject->ImageInformation.CheckSum = pioh64OptHeader->CheckSum;
+#endif
 
         break;
     }

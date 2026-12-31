@@ -151,6 +151,9 @@ void put_section_image_info( SECTION_IMAGE_INFORMATION32 *info32, const SECTION_
 #endif
     info32->LoaderFlags                 = info->LoaderFlags;
     info32->ImageFileSize               = info->ImageFileSize;
+#if (NTDDI_VERSION >= NTDDI_LONGHORN)
+    info32->CheckSum                    = info->CheckSum;
+#endif
 #endif
 }
 
