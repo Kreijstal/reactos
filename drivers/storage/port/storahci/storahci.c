@@ -1020,6 +1020,7 @@ AhciHwStartIo (
                         Srb->SrbStatus = DeviceReportLuns(AdapterExtension, Srb, cdb);
                         break;
                     case SCSIOP_READ_CAPACITY:
+                    case SCSIOP_READ_CAPACITY16:
                         Srb->SrbStatus = DeviceRequestCapacity(AdapterExtension, Srb, cdb);
                         break;
                     case SCSIOP_TEST_UNIT_READY:
@@ -1029,7 +1030,9 @@ AhciHwStartIo (
                         Srb->SrbStatus = DeviceRequestSense(AdapterExtension, Srb, cdb);
                         break;
                     case SCSIOP_READ:
+                    case SCSIOP_READ16:
                     case SCSIOP_WRITE:
+                    case SCSIOP_WRITE16:
                         Srb->SrbStatus = DeviceRequestReadWrite(AdapterExtension, Srb, cdb);
                         break;
                     case SCSIOP_SYNCHRONIZE_CACHE:
@@ -2532,7 +2535,7 @@ DeviceRequestSense (
  * @name DeviceRequestReadWrite
  * @implemented
  *
- * Handle SCSIOP_READ SCSIOP_WRITE OperationCode
+ * Handle SCSIOP_READ SCSIOP_WRITE SCSIOP_READ16 SCSIOP_WRITE16 OperationCode
  *
  * @param AdapterExtension
  * @param Srb
@@ -2557,8 +2560,6 @@ DeviceRequestReadWrite (
     AhciDebugPrint("DeviceRequestReadWrite()\n");
 
     NT_ASSERT(IsPortValid(AdapterExtension, Srb->PathId));
-    NT_ASSERT((Cdb->CDB10.OperationCode == SCSIOP_READ) || (Cdb->CDB10.OperationCode == SCSIOP_WRITE));
-
     SrbExtension = GetSrbExtension(Srb);
     PortExtension = &AdapterExtension->PortExtension[Srb->PathId];
 
@@ -2575,8 +2576,11 @@ DeviceRequestReadWrite (
 
     Srb->DataTransferLength = SectorCount * BytesPerSector;
 
-    StartOffset = AhciGetLba(Cdb, Srb->CdbLength);
-    IsReading = (Cdb->CDB10.OperationCode == SCSIOP_READ);
+    /* The length of the CDB is up to a pass-through request, the operation code is not */
+    StartOffset = AhciGetLba(Cdb, ((Cdb->CDB10.OperationCode == SCSIOP_READ16) ||
+                                   (Cdb->CDB10.OperationCode == SCSIOP_WRITE16)) ? 16 : 10);
+    IsReading = (Cdb->CDB10.OperationCode == SCSIOP_READ) ||
+                (Cdb->CDB10.OperationCode == SCSIOP_READ16);
 
     /* A pass-through request can ask for less than a sector */
     if (SectorCount == 0)
@@ -2616,7 +2620,8 @@ DeviceRequestReadWrite (
 
     /* A pass-through request can address any LBA: refuse what is beyond
      * the medium, the address registers could not hold it */
-    if (StartOffset + SectorCount > (ULONG64)PortExtension->DeviceParams.MaxLba.QuadPart)
+    if (StartOffset >= (ULONG64)PortExtension->DeviceParams.MaxLba.QuadPart ||
+        SectorCount > (ULONG64)PortExtension->DeviceParams.MaxLba.QuadPart - StartOffset)
     {
         Srb->DataTransferLength = 0;
         return SRB_STATUS_INVALID_REQUEST;
@@ -2670,7 +2675,7 @@ DeviceRequestReadWrite (
  * @name DeviceRequestCapacity
  * @implemented
  *
- * Handle SCSIOP_READ_CAPACITY OperationCode
+ * Handle SCSIOP_READ_CAPACITY SCSIOP_READ_CAPACITY16 OperationCode
  *
  * @param AdapterExtension
  * @param Srb
@@ -2687,7 +2692,9 @@ DeviceRequestCapacity (
     )
 {
     ULONG MaxLba, BytesPerLogicalSector;
+    ULONG64 LastBlock;
     READ_CAPACITY_DATA ReadCapacity;
+    READ_CAPACITY16_DATA ReadCapacity16;
     PAHCI_PORT_EXTENSION PortExtension;
 
     AhciDebugPrint("DeviceRequestCapacity()\n");
@@ -2701,13 +2708,13 @@ DeviceRequestCapacity (
 
     NT_ASSERT(PortExtension->DeviceParams.DeviceType != AHCI_DEVICE_TYPE_ATAPI);
 
+    BytesPerLogicalSector = PortExtension->DeviceParams.BytesPerLogicalSector;
+    LastBlock = (ULONG64)PortExtension->DeviceParams.MaxLba.QuadPart - 1;
+
     if (Cdb->CDB10.OperationCode == SCSIOP_READ_CAPACITY)
     {
-        BytesPerLogicalSector = PortExtension->DeviceParams.BytesPerLogicalSector;
-        MaxLba = (ULONG)PortExtension->DeviceParams.MaxLba.QuadPart - 1;
-
-        // I trust you user :D
-        NT_ASSERT(PortExtension->DeviceParams.MaxLba.QuadPart < (ULONG)-1);
+        // The largest number asks the class driver to send READ CAPACITY(16)
+        MaxLba = (LastBlock < (ULONG)-1) ? (ULONG)LastBlock : (ULONG)-1;
 
         REVERSE_BYTES(&ReadCapacity.BytesPerBlock, &BytesPerLogicalSector);
         REVERSE_BYTES(&ReadCapacity.LogicalBlockAddress, &MaxLba);
@@ -2717,8 +2724,17 @@ DeviceRequestCapacity (
     }
     else
     {
-        AhciDebugPrint("\tSCSIOP_READ_CAPACITY16 not supported\n");
-        NT_ASSERT(FALSE);
+        // Other commands share the operation code
+        if (Cdb->READ_CAPACITY16.ServiceAction != SERVICE_ACTION_READ_CAPACITY16)
+        {
+            Srb->DataTransferLength = 0;
+            return SRB_STATUS_INVALID_REQUEST;
+        }
+
+        AhciZeroMemory((PCHAR)&ReadCapacity16, sizeof(ReadCapacity16));
+        REVERSE_BYTES(&ReadCapacity16.BytesPerBlock, &BytesPerLogicalSector);
+        REVERSE_BYTES_QUAD(&ReadCapacity16.LogicalBlockAddress, &LastBlock);
+        AhciReturnData(Srb, &ReadCapacity16, sizeof(ReadCapacity16));
     }
 
     return SRB_STATUS_SUCCESS;
@@ -3227,10 +3243,10 @@ AhciGetLba (
     }
     else
     {
-        lba |= Cdb->CDB10.LogicalBlockByte3 << 0;
-        lba |= Cdb->CDB10.LogicalBlockByte2 << 8;
-        lba |= Cdb->CDB10.LogicalBlockByte1 << 16;
-        lba |= Cdb->CDB10.LogicalBlockByte0 << 24;
+        lba |= (ULONG)Cdb->CDB10.LogicalBlockByte3 << 0;
+        lba |= (ULONG)Cdb->CDB10.LogicalBlockByte2 << 8;
+        lba |= (ULONG)Cdb->CDB10.LogicalBlockByte1 << 16;
+        lba |= (ULONG)Cdb->CDB10.LogicalBlockByte0 << 24;
     }
 
     return lba;

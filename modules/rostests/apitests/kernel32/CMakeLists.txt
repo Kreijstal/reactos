@@ -66,6 +66,7 @@ list(APPEND SOURCE
     JapaneseCalendar.c
     JobObject.c
     JobSelfTerminate.c
+    LargeDisk.c
     LCMapString.c
     LoadLibraryExW.c
     LocaleNameToLCID.c
