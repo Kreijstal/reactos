@@ -105,6 +105,7 @@ list(APPEND SOURCE
     SyscallStackSegment.c
     ThreadStackFree.c
     ThreadStackUse.c
+    ThreadTeb.c
     ThreadpoolCallback.c
     Toolhelp.c
     TrapExitApc.c

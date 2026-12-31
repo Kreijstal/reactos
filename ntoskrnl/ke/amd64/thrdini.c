@@ -290,7 +290,9 @@ KiSwapContextResume(
        __writemsr(MSR_GS_SWAP, (ULONG64)NewThread->Teb);
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
-       PEPROCESS ENewProcess = (PEPROCESS)NewProcess;
+       /* The process the thread belongs to, not the one it is attached to: when it
+          goes on it may detach and return to 32-bit code without another switch */
+       PEPROCESS ENewProcess = (PEPROCESS)((PETHREAD)NewThread)->ThreadsProcess;
 
        if (ENewProcess->Wow64Process != NULL)
        {

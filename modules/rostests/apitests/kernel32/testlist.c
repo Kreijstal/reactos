@@ -106,6 +106,7 @@ extern void func_ThreadProcessor(void);
 extern void func_SyscallStackSegment(void);
 extern void func_ThreadStackFree(void);
 extern void func_ThreadStackUse(void);
+extern void func_ThreadTeb(void);
 extern void func_ThreadpoolCallback(void);
 extern void func_Toolhelp(void);
 extern void func_TrapExitApc(void);
@@ -232,6 +233,7 @@ const struct test winetest_testlist[] =
     { "SyscallStackSegment", func_SyscallStackSegment },
     { "ThreadStackFree",             func_ThreadStackFree },
     { "ThreadStackUse",              func_ThreadStackUse },
+    { "ThreadTeb",                   func_ThreadTeb },
     { "ThreadpoolCallback",          func_ThreadpoolCallback },
     { "Toolhelp",                    func_Toolhelp },
     { "TrapExitApc",                 func_TrapExitApc },
