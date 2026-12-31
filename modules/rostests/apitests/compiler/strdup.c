@@ -9,6 +9,10 @@
 #include <string.h>
 #include <stdlib.h>
 
+#ifdef _MSC_VER
+#define strdup _strdup
+#endif
+
 /* volatile, so that the compiler can't know what is in it */
 static const char * volatile String;
 static char *Copy;
