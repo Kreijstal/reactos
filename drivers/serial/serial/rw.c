@@ -11,8 +11,6 @@
 
 #include <debug.h>
 
-static IO_WORKITEM_ROUTINE SerialReadWorkItem;
-
 static PVOID
 SerialGetUserBuffer(IN PIRP Irp)
 {
@@ -24,124 +22,252 @@ SerialGetUserBuffer(IN PIRP Irp)
 		return Irp->AssociatedIrp.SystemBuffer;
 }
 
+/*
+ * Reads wait in ReadQueue, in the order they came; only the first one gets
+ * data and has its timeouts running. InputBufferLock protects the queue and
+ * the state of the first read. IoStatus.Information of a waiting read is the
+ * number of bytes it already has.
+ */
+
+static DRIVER_CANCEL SerialCancelRead;
+
 static VOID
-ReadBytes(
-	IN PDEVICE_OBJECT DeviceObject,
-	IN PIRP Irp,
-	PWORKITEM_DATA WorkItemData)
+SerialResetCurrentRead(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension)
 {
-	PSERIAL_DEVICE_EXTENSION DeviceExtension;
+	/* A timer DPC that is already on its way finds no due time, or a later one */
+	DeviceExtension->ReadStarted = FALSE;
+	DeviceExtension->ReadTotalDue = 0;
+	DeviceExtension->ReadIntervalDue = 0;
+	KeCancelTimer(&DeviceExtension->ReadTotalTimer);
+	KeCancelTimer(&DeviceExtension->ReadIntervalTimer);
+}
+
+/* Ends the first read of the queue. The caller completes the reads in Completed */
+static VOID
+SerialFinishCurrentRead(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension,
+	IN NTSTATUS Status,
+	IN OUT PLIST_ENTRY Completed)
+{
+	PIRP Irp;
+
+	Irp = CONTAINING_RECORD(RemoveHeadList(&DeviceExtension->ReadQueue), IRP, Tail.Overlay.ListEntry);
+	SerialResetCurrentRead(DeviceExtension);
+
+	if (IoSetCancelRoutine(Irp, NULL))
+	{
+		Irp->IoStatus.Status = Status;
+		if (!NT_SUCCESS(Status))
+			Irp->IoStatus.Information = 0;
+		InsertTailList(Completed, &Irp->Tail.Overlay.ListEntry);
+	}
+	else
+	{
+		/* The cancel routine waits for the lock and completes it */
+		InitializeListHead(&Irp->Tail.Overlay.ListEntry);
+	}
+}
+
+static VOID
+SerialCompleteReads(
+	IN PLIST_ENTRY Completed)
+{
+	PIRP Irp;
+
+	while (!IsListEmpty(Completed))
+	{
+		Irp = CONTAINING_RECORD(RemoveHeadList(Completed), IRP, Tail.Overlay.ListEntry);
+		IoCompleteRequest(Irp, IO_SERIAL_INCREMENT);
+	}
+}
+
+static VOID
+SerialStartReadTimer(
+	IN PKTIMER Timer,
+	IN PKDPC Dpc,
+	IN ULONGLONG Milliseconds,
+	OUT PULONGLONG Due)
+{
+	LARGE_INTEGER Time;
+
+	/* 136 years are enough, and the time below does not overflow */
+	Milliseconds = min(Milliseconds, MAXULONG * 1000ULL);
+
+	*Due = KeQueryInterruptTime() + Milliseconds * 10000;
+	Time.QuadPart = -(LONGLONG)(Milliseconds * 10000);
+	KeSetTimer(Timer, Time, Dpc);
+}
+
+static VOID
+SerialStartCurrentRead(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension,
+	IN ULONG Length)
+{
+	PSERIAL_TIMEOUTS TimeOuts = &DeviceExtension->SerialTimeOuts;
+	ULONGLONG TotalTimeout;
+
+	DeviceExtension->ReadStarted = TRUE;
+	DeviceExtension->ReadDontWait = FALSE;
+	DeviceExtension->ReadAtLeastOneByte = FALSE;
+	DeviceExtension->ReadIntervalTimeout = 0;
+	TotalTimeout = TimeOuts->ReadTotalTimeoutConstant +
+		(ULONGLONG)TimeOuts->ReadTotalTimeoutMultiplier * Length;
+
+	if (TimeOuts->ReadIntervalTimeout == INFINITE)
+	{
+		if (TotalTimeout == 0)
+		{
+			/* read only bytes that are already in buffer */
+			DeviceExtension->ReadDontWait = TRUE;
+		}
+		else if (TimeOuts->ReadTotalTimeoutMultiplier == INFINITE &&
+			TimeOuts->ReadTotalTimeoutConstant > 0 &&
+			TimeOuts->ReadTotalTimeoutConstant < INFINITE)
+		{
+			/* read at least one byte, and at most bytes already received;
+			 * time out when no byte arrives within ReadTotalTimeoutConstant */
+			DeviceExtension->ReadAtLeastOneByte = TRUE;
+			TotalTimeout = TimeOuts->ReadTotalTimeoutConstant;
+		}
+	}
+	else
+	{
+		DeviceExtension->ReadIntervalTimeout = TimeOuts->ReadIntervalTimeout;
+	}
+
+	if (TotalTimeout != 0)
+	{
+		SerialStartReadTimer(&DeviceExtension->ReadTotalTimer, &DeviceExtension->ReadTotalDpc,
+			TotalTimeout, &DeviceExtension->ReadTotalDue);
+	}
+}
+
+/* Gives the received bytes to the waiting reads. InputBufferLock is held */
+static VOID
+SerialProcessReads(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension,
+	IN OUT PLIST_ENTRY Completed)
+{
+	PIRP Irp;
 	ULONG Length;
 	PUCHAR Buffer;
-	UCHAR ReceivedByte;
-	KTIMER TotalTimeoutTimer;
+	BOOLEAN Received;
+
+	while (!IsListEmpty(&DeviceExtension->ReadQueue))
+	{
+		Irp = CONTAINING_RECORD(DeviceExtension->ReadQueue.Flink, IRP, Tail.Overlay.ListEntry);
+		Length = IoGetCurrentIrpStackLocation(Irp)->Parameters.Read.Length;
+		Buffer = SerialGetUserBuffer(Irp);
+
+		if (!DeviceExtension->ReadStarted)
+			SerialStartCurrentRead(DeviceExtension, Length);
+
+		Received = FALSE;
+		while (Irp->IoStatus.Information < Length &&
+			NT_SUCCESS(PopCircularBufferEntry(&DeviceExtension->InputBuffer, &Buffer[Irp->IoStatus.Information])))
+		{
+			Irp->IoStatus.Information++;
+			Received = TRUE;
+		}
+
+		if (Irp->IoStatus.Information == Length ||
+			DeviceExtension->ReadDontWait ||
+			(DeviceExtension->ReadAtLeastOneByte && Irp->IoStatus.Information > 0))
+		{
+			SerialFinishCurrentRead(DeviceExtension, STATUS_SUCCESS, Completed);
+			continue;
+		}
+
+		/* The time between two bytes counts from the first byte on */
+		if (Received && DeviceExtension->ReadIntervalTimeout != 0)
+		{
+			SerialStartReadTimer(&DeviceExtension->ReadIntervalTimer, &DeviceExtension->ReadIntervalDpc,
+				DeviceExtension->ReadIntervalTimeout, &DeviceExtension->ReadIntervalDue);
+		}
+		break;
+	}
+}
+
+VOID
+SerialContinueReads(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension)
+{
+	LIST_ENTRY Completed;
 	KIRQL Irql;
-	ULONG ObjectCount;
-	PVOID ObjectsArray[2];
-	ULONG_PTR Information = 0;
-	NTSTATUS Status;
 
-	ASSERT(DeviceObject);
-	ASSERT(WorkItemData);
+	InitializeListHead(&Completed);
+	KeAcquireSpinLock(&DeviceExtension->InputBufferLock, &Irql);
+	SerialProcessReads(DeviceExtension, &Completed);
+	KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
+	SerialCompleteReads(&Completed);
+}
 
-	DeviceExtension = (PSERIAL_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-	Length = IoGetCurrentIrpStackLocation(Irp)->Parameters.Read.Length;
-	Buffer = SerialGetUserBuffer(Irp);
+VOID
+SerialAbortReads(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension)
+{
+	LIST_ENTRY Completed;
+	KIRQL Irql;
 
-	INFO_(SERIAL, "UseIntervalTimeout = %s, IntervalTimeout = %lu\n",
-		WorkItemData->UseIntervalTimeout ? "YES" : "NO",
-		WorkItemData->UseIntervalTimeout ? WorkItemData->IntervalTimeout.QuadPart : 0);
-	INFO_(SERIAL, "UseTotalTimeout = %s\n",
-		WorkItemData->UseTotalTimeout ? "YES" : "NO");
+	InitializeListHead(&Completed);
+	KeAcquireSpinLock(&DeviceExtension->InputBufferLock, &Irql);
+	while (!IsListEmpty(&DeviceExtension->ReadQueue))
+		SerialFinishCurrentRead(DeviceExtension, STATUS_CANCELLED, &Completed);
+	KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
+	SerialCompleteReads(&Completed);
+}
 
-	ObjectCount = 1;
-	ObjectsArray[0] = &DeviceExtension->InputBufferNotEmpty;
-	if (WorkItemData->UseTotalTimeout)
+/* The DPC of both read timers */
+VOID NTAPI
+SerialReadTimeout(
+	IN PKDPC Dpc,
+	IN PVOID pDeviceExtension, // real type PSERIAL_DEVICE_EXTENSION
+	IN PVOID Unused1,
+	IN PVOID Unused2)
+{
+	PSERIAL_DEVICE_EXTENSION DeviceExtension = pDeviceExtension;
+	PULONGLONG Due;
+	LIST_ENTRY Completed;
+	KIRQL Irql;
+
+	Due = (Dpc == &DeviceExtension->ReadTotalDpc) ? &DeviceExtension->ReadTotalDue
+	                                              : &DeviceExtension->ReadIntervalDue;
+
+	InitializeListHead(&Completed);
+	KeAcquireSpinLock(&DeviceExtension->InputBufferLock, &Irql);
+	if (DeviceExtension->ReadStarted && *Due != 0 && KeQueryInterruptTime() >= *Due)
 	{
-		KeInitializeTimer(&TotalTimeoutTimer);
-		KeSetTimer(&TotalTimeoutTimer, WorkItemData->TotalTimeoutTime, NULL);
-		ObjectsArray[ObjectCount] = &TotalTimeoutTimer;
-		ObjectCount++;
+		SerialFinishCurrentRead(DeviceExtension, STATUS_TIMEOUT, &Completed);
+		SerialProcessReads(DeviceExtension, &Completed);
 	}
-
-	/* while buffer is not fully filled */
-	while (TRUE)
-	{
-		/* read already received bytes from buffer */
-		KeAcquireSpinLock(&DeviceExtension->InputBufferLock, &Irql);
-		while (!IsCircularBufferEmpty(&DeviceExtension->InputBuffer)
-			&& Length > 0)
-		{
-			PopCircularBufferEntry(&DeviceExtension->InputBuffer, &ReceivedByte);
-			INFO_(SERIAL, "Reading byte from buffer: 0x%02x\n", ReceivedByte);
-
-			Buffer[Information++] = ReceivedByte;
-			Length--;
-		}
-		KeClearEvent(&DeviceExtension->InputBufferNotEmpty);
-		KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
-
-		if (Length == 0)
-		{
-			INFO_(SERIAL, "All bytes read\n");
-			break;
-		}
-
-		if (WorkItemData->DontWait
-			&& !(WorkItemData->ReadAtLeastOneByte && Information == 0))
-		{
-			INFO_(SERIAL, "Buffer empty. Don't wait more bytes\n");
-			break;
-		}
-
-		Status = KeWaitForMultipleObjects(
-			ObjectCount,
-			ObjectsArray,
-			WaitAny,
-			Executive,
-			KernelMode,
-			FALSE,
-			(WorkItemData->UseIntervalTimeout && Information > 0) ? &WorkItemData->IntervalTimeout : NULL,
-			NULL);
-
-		if (Status == STATUS_TIMEOUT /* interval timeout */
-			|| Status == STATUS_WAIT_1) /* total timeout */
-		{
-			TRACE_(SERIAL, "Timeout when reading bytes. Status = 0x%08lx\n", Status);
-			break;
-		}
-	}
-
-	/* stop total timeout timer */
-	if (WorkItemData->UseTotalTimeout)
-		KeCancelTimer(&TotalTimeoutTimer);
-
-	Irp->IoStatus.Information = Information;
-	if (Information == 0)
-		Irp->IoStatus.Status = STATUS_TIMEOUT;
-	else
-		Irp->IoStatus.Status = STATUS_SUCCESS;
+	KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
+	SerialCompleteReads(&Completed);
 }
 
 static VOID NTAPI
-SerialReadWorkItem(
+SerialCancelRead(
 	IN PDEVICE_OBJECT DeviceObject,
-	IN PVOID pWorkItemData /* real type PWORKITEM_DATA */)
+	IN PIRP Irp)
 {
-	PWORKITEM_DATA WorkItemData;
-	PIRP Irp;
+	PSERIAL_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+	LIST_ENTRY Completed;
+	KIRQL Irql;
 
-	TRACE_(SERIAL, "SerialReadWorkItem() called\n");
+	IoReleaseCancelSpinLock(Irp->CancelIrql);
 
-	WorkItemData = (PWORKITEM_DATA)pWorkItemData;
-	Irp = WorkItemData->Irp;
+	InitializeListHead(&Completed);
+	KeAcquireSpinLock(&DeviceExtension->InputBufferLock, &Irql);
+	if (DeviceExtension->ReadQueue.Flink == &Irp->Tail.Overlay.ListEntry)
+		SerialResetCurrentRead(DeviceExtension);
+	RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
+	SerialProcessReads(DeviceExtension, &Completed);
+	KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
 
-	ReadBytes(DeviceObject, Irp, WorkItemData);
-
+	Irp->IoStatus.Status = STATUS_CANCELLED;
+	Irp->IoStatus.Information = 0;
 	IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-	IoFreeWorkItem(WorkItemData->IoWorkItem);
-	ExFreePoolWithTag(pWorkItemData, SERIAL_TAG);
+	SerialCompleteReads(&Completed);
 }
 
 NTSTATUS NTAPI
@@ -149,112 +275,52 @@ SerialRead(
 	IN PDEVICE_OBJECT DeviceObject,
 	IN PIRP Irp)
 {
-	PIO_STACK_LOCATION Stack;
 	PSERIAL_DEVICE_EXTENSION DeviceExtension;
-	ULONG Length;
-	PUCHAR Buffer;
-	PWORKITEM_DATA WorkItemData;
-	PIO_WORKITEM WorkItem;
+	LIST_ENTRY Completed;
+	KIRQL Irql;
 	NTSTATUS Status;
 
 	TRACE_(SERIAL, "IRP_MJ_READ\n");
 
-	Stack = IoGetCurrentIrpStackLocation(Irp);
-	Length = Stack->Parameters.Read.Length;
-	Buffer = SerialGetUserBuffer(Irp);
 	DeviceExtension = (PSERIAL_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+	Irp->IoStatus.Information = 0;
 
-	if (Stack->Parameters.Read.ByteOffset.QuadPart != 0 || Buffer == NULL)
+	if (IoGetCurrentIrpStackLocation(Irp)->Parameters.Read.Length == 0)
+	{
+		Status = STATUS_SUCCESS;
+		goto ByeBye;
+	}
+	if (SerialGetUserBuffer(Irp) == NULL)
 	{
 		Status = STATUS_INVALID_PARAMETER;
 		goto ByeBye;
 	}
 
-	if (Length == 0)
+	InitializeListHead(&Completed);
+	KeAcquireSpinLock(&DeviceExtension->InputBufferLock, &Irql);
+
+	/* The port takes its waiting reads down after it left this state */
+	if (DeviceExtension->PnpState != dsStarted)
 	{
-		Status = STATUS_SUCCESS;
+		KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
+		Status = STATUS_NO_SUCH_DEVICE;
 		goto ByeBye;
 	}
 
-	/* Allocate memory for parameters */
-	WorkItemData = ExAllocatePoolWithTag(PagedPool, sizeof(WORKITEM_DATA), SERIAL_TAG);
-	if (!WorkItemData)
+	(VOID)IoSetCancelRoutine(Irp, SerialCancelRead);
+	if (Irp->Cancel && IoSetCancelRoutine(Irp, NULL))
 	{
-		Status = STATUS_INSUFFICIENT_RESOURCES;
+		KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
+		Status = STATUS_CANCELLED;
 		goto ByeBye;
 	}
-	RtlZeroMemory(WorkItemData, sizeof(WORKITEM_DATA));
-	WorkItemData->Irp = Irp;
 
-	/* Calculate time outs */
-	if (DeviceExtension->SerialTimeOuts.ReadIntervalTimeout == INFINITE &&
-		 DeviceExtension->SerialTimeOuts.ReadTotalTimeoutMultiplier == INFINITE &&
-		 DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant > 0 &&
-		 DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant < INFINITE)
-	{
-		/* read at least one byte, and at most bytes already received;
-		 * time out when no byte arrives within ReadTotalTimeoutConstant */
-		LARGE_INTEGER SystemTime;
-
-		WorkItemData->DontWait = TRUE;
-		WorkItemData->ReadAtLeastOneByte = TRUE;
-		WorkItemData->UseTotalTimeout = TRUE;
-		KeQuerySystemTime(&SystemTime);
-		WorkItemData->TotalTimeoutTime.QuadPart = SystemTime.QuadPart +
-			DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant * 10000LL;
-	}
-	else if (DeviceExtension->SerialTimeOuts.ReadIntervalTimeout == INFINITE &&
-	         DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant == 0 &&
-	         DeviceExtension->SerialTimeOuts.ReadTotalTimeoutMultiplier == 0)
-	{
-		/* read only bytes that are already in buffer */
-		WorkItemData->DontWait = TRUE;
-	}
-	else
-	{
-		/* use timeouts */
-		if (DeviceExtension->SerialTimeOuts.ReadIntervalTimeout != 0)
-			{
-				WorkItemData->UseIntervalTimeout = TRUE;
-				WorkItemData->IntervalTimeout.QuadPart = DeviceExtension->SerialTimeOuts.ReadIntervalTimeout;
-		}
-		if (DeviceExtension->SerialTimeOuts.ReadTotalTimeoutMultiplier != 0 ||
-			 DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant != 0)
-		{
-			ULONG TotalTimeout;
-			LARGE_INTEGER SystemTime;
-
-			WorkItemData->UseTotalTimeout = TRUE;
-			TotalTimeout = DeviceExtension->SerialTimeOuts.ReadTotalTimeoutConstant +
-				DeviceExtension->SerialTimeOuts.ReadTotalTimeoutMultiplier * Length;
-			KeQuerySystemTime(&SystemTime);
-			WorkItemData->TotalTimeoutTime.QuadPart = SystemTime.QuadPart +
-				TotalTimeout * 10000;
-		}
-	}
-
-	/* Pend IRP */
-	WorkItem = IoAllocateWorkItem(DeviceObject);
-	if (WorkItem)
-	{
-		WorkItemData->IoWorkItem = WorkItem;
-		IoMarkIrpPending(Irp);
-		IoQueueWorkItem(WorkItem, SerialReadWorkItem, DelayedWorkQueue, WorkItemData);
-		return STATUS_PENDING;
-	}
-
-	/* Insufficient resources, we can't pend the Irp */
-	INFO_(SERIAL, "Insufficient resources\n");
-	Status = IoAcquireRemoveLock(&DeviceExtension->RemoveLock, ULongToPtr(DeviceExtension->ComPort));
-	if (!NT_SUCCESS(Status))
-	{
-		ExFreePoolWithTag(WorkItemData, SERIAL_TAG);
-		goto ByeBye;
-	}
-	ReadBytes(DeviceObject, Irp, WorkItemData);
-	Status = Irp->IoStatus.Status;
-
-	IoReleaseRemoveLock(&DeviceExtension->RemoveLock, ULongToPtr(DeviceExtension->ComPort));
+	IoMarkIrpPending(Irp);
+	InsertTailList(&DeviceExtension->ReadQueue, &Irp->Tail.Overlay.ListEntry);
+	SerialProcessReads(DeviceExtension, &Completed);
+	KeReleaseSpinLock(&DeviceExtension->InputBufferLock, Irql);
+	SerialCompleteReads(&Completed);
+	return STATUS_PENDING;
 
 ByeBye:
 	Irp->IoStatus.Status = Status;
@@ -285,7 +351,8 @@ SerialWrite(
 	Buffer = SerialGetUserBuffer(Irp);
 	DeviceExtension = (PSERIAL_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 
-	if (Stack->Parameters.Write.ByteOffset.QuadPart != 0 || Buffer == NULL)
+	/* A port has no position, the offset has no meaning */
+	if (Buffer == NULL && Length != 0)
 	{
 		Status = STATUS_INVALID_PARAMETER;
 		goto ByeBye;
@@ -326,6 +393,49 @@ SerialWrite(
 
 ByeBye:
 	Irp->IoStatus.Information = Information;
+	Irp->IoStatus.Status = Status;
+	IoCompleteRequest(Irp, IO_NO_INCREMENT);
+	return Status;
+}
+
+/* Writes end when their bytes are in the output buffer; this waits until they are sent */
+NTSTATUS NTAPI
+SerialFlush(
+	IN PDEVICE_OBJECT DeviceObject,
+	IN PIRP Irp)
+{
+	PSERIAL_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+	PUCHAR ComPortBase = ULongToPtr(DeviceExtension->BaseAddress);
+	LARGE_INTEGER Delay;
+	NTSTATUS Status;
+	BOOLEAN Empty;
+	KIRQL Irql;
+
+	TRACE_(SERIAL, "IRP_MJ_FLUSH_BUFFERS\n");
+
+	Status = IoAcquireRemoveLock(&DeviceExtension->RemoveLock, Irp);
+	if (NT_SUCCESS(Status))
+	{
+		Delay.QuadPart = -10000; /* 1 ms */
+		while (DeviceExtension->PnpState == dsStarted)
+		{
+			KeAcquireSpinLock(&DeviceExtension->OutputBufferLock, &Irql);
+			Empty = IsCircularBufferEmpty(&DeviceExtension->OutputBuffer);
+			KeReleaseSpinLock(&DeviceExtension->OutputBufferLock, Irql);
+			if (Empty && (READ_PORT_UCHAR(SER_LSR(ComPortBase)) & SR_LSR_TSR_EMPTY))
+				break;
+
+			/* A slow port needs minutes for a full buffer; let the thread end */
+			if (KeDelayExecutionThread(UserMode, TRUE, &Delay) != STATUS_SUCCESS)
+			{
+				Status = STATUS_CANCELLED;
+				break;
+			}
+		}
+		IoReleaseRemoveLock(&DeviceExtension->RemoveLock, Irp);
+	}
+
+	Irp->IoStatus.Information = 0;
 	Irp->IoStatus.Status = Status;
 	IoCompleteRequest(Irp, IO_NO_INCREMENT);
 	return Status;

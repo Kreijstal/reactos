@@ -93,6 +93,7 @@ extern void func_ScsiAdapter(void);
 extern void func_ScsiConcurrentInquiry(void);
 extern void func_SegmentGs(void);
 extern void func_RenameShortName(void);
+extern void func_SerialPort(void);
 extern void func_SetComputerNameExW(void);
 extern void func_SetConsoleWindowInfo(void);
 extern void func_SetCurrentDirectory(void);
@@ -220,6 +221,7 @@ const struct test winetest_testlist[] =
     { "ScsiConcurrentInquiry",       func_ScsiConcurrentInquiry },
     { "SegmentGs",                   func_SegmentGs },
     { "RenameShortName",             func_RenameShortName },
+    { "SerialPort",                  func_SerialPort },
     { "SetComputerNameExW",          func_SetComputerNameExW },
     { "SetConsoleWindowInfo",        func_SetConsoleWindowInfo },
     { "SetCurrentDirectory",         func_SetCurrentDirectory },

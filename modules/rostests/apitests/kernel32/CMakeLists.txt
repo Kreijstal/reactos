@@ -91,6 +91,7 @@ list(APPEND SOURCE
     ScsiAdapter.c
     ScsiConcurrentInquiry.c
     SegmentGs.c
+    SerialPort.c
     SetComputerNameExW.c
     SetConsoleWindowInfo.c
     SetCurrentDirectory.c

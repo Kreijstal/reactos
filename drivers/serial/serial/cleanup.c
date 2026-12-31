@@ -16,7 +16,14 @@ SerialCleanup(
 	IN PDEVICE_OBJECT DeviceObject,
 	IN PIRP Irp)
 {
+	PSERIAL_DEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
 	TRACE_(SERIAL, "IRP_MJ_CLEANUP\n");
+
+	/* A port is open only once, so everything that waits belongs to this file */
+	SerialAbortReads(DeviceExtension);
+	SerialSetWaitMask(DeviceExtension, 0, STATUS_CANCELLED);
+
 	Irp->IoStatus.Information = 0;
 	Irp->IoStatus.Status = STATUS_SUCCESS;
 	IoCompleteRequest(Irp, IO_NO_INCREMENT);

@@ -60,20 +60,38 @@ typedef struct _SERIAL_DEVICE_EXTENSION
 	PKINTERRUPT Interrupt;
 	KDPC ReceivedByteDpc;
 	KDPC SendByteDpc;
-	KDPC CompleteIrpDpc;
+	KDPC EventDpc;
 
 	SERIAL_LINE_CONTROL SerialLineControl;
 	UART_TYPE UartType;
+
+	/* Protected by EventLock */
+	KSPIN_LOCK EventLock;
 	ULONG WaitMask;
+	ULONG EventHistory; /* Events since the last wait */
 	PIRP WaitOnMaskIrp;
+	LONG IsrEvents; /* Interrupt service routine to EventDpc */
 
 	ULONG BreakInterruptErrorCount;
 	SERIALPERF_STATS SerialPerfStats;
 	SERIAL_TIMEOUTS SerialTimeOuts;
-	BOOLEAN IsOpened;
-	KEVENT InputBufferNotEmpty;
+	LONG IsOpened;
 	CIRCULAR_BUFFER InputBuffer;
 	KSPIN_LOCK InputBufferLock;
+
+	/* Waiting reads and the state of the first one, protected by InputBufferLock */
+	LIST_ENTRY ReadQueue;
+	BOOLEAN ReadStarted;
+	BOOLEAN ReadDontWait;
+	BOOLEAN ReadAtLeastOneByte;
+	ULONG ReadIntervalTimeout;
+	ULONGLONG ReadTotalDue;
+	ULONGLONG ReadIntervalDue;
+	KTIMER ReadTotalTimer;
+	KTIMER ReadIntervalTimer;
+	KDPC ReadTotalDpc;
+	KDPC ReadIntervalDpc;
+
 	CIRCULAR_BUFFER OutputBuffer;
 	KSPIN_LOCK OutputBufferLock;
 
@@ -83,19 +101,6 @@ typedef struct _SERIAL_DEVICE_EXTENSION
 	UCHAR MCR; /* Base+4, Modem Control Register */
 	UCHAR MSR; /* Base+6, Modem Status Register */
 } SERIAL_DEVICE_EXTENSION, *PSERIAL_DEVICE_EXTENSION;
-
-typedef struct _WORKITEM_DATA
-{
-	PIRP Irp;
-	PIO_WORKITEM IoWorkItem;
-
-	BOOLEAN UseIntervalTimeout;
-	BOOLEAN UseTotalTimeout;
-	LARGE_INTEGER IntervalTimeout;
-	LARGE_INTEGER TotalTimeoutTime;
-	BOOLEAN DontWait;
-	BOOLEAN ReadAtLeastOneByte;
-} WORKITEM_DATA, *PWORKITEM_DATA;
 
 #define SERIAL_TAG 'lreS'
 
@@ -265,12 +270,19 @@ SerialSendByte(
 	IN PVOID Unused1,
 	IN PVOID Unused2);
 
-VOID NTAPI
-SerialCompleteIrp(
-	IN PKDPC Dpc,
-	IN PVOID pDeviceExtension, // real type PSERIAL_DEVICE_EXTENSION
-	IN PVOID pIrp, // real type PIRP
-	IN PVOID Unused);
+KDEFERRED_ROUTINE SerialEventDpc;
+
+VOID
+SerialSetWaitMask(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension,
+	IN ULONG WaitMask,
+	IN NTSTATUS Status);
+
+NTSTATUS
+SerialWaitOnMask(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension,
+	IN PIRP Irp,
+	OUT PULONG Events);
 
 KSERVICE_ROUTINE SerialInterruptService;
 
@@ -301,6 +313,17 @@ DRIVER_DISPATCH SerialPower;
 /************************************ rw.c */
 
 DRIVER_DISPATCH SerialRead;
+KDEFERRED_ROUTINE SerialReadTimeout;
+
+VOID
+SerialContinueReads(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension);
+
+VOID
+SerialAbortReads(
+	IN PSERIAL_DEVICE_EXTENSION DeviceExtension);
+
 DRIVER_DISPATCH SerialWrite;
+DRIVER_DISPATCH SerialFlush;
 
 #endif /* _SERIAL_PCH_ */

@@ -20,7 +20,7 @@ SerialClose(
 
 	TRACE_(SERIAL, "IRP_MJ_CLOSE\n");
 	pDeviceExtension = (PSERIAL_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
-	pDeviceExtension->IsOpened = FALSE;
+	InterlockedExchange(&pDeviceExtension->IsOpened, FALSE);
 
 	Irp->IoStatus.Information = 0;
 	Irp->IoStatus.Status = STATUS_SUCCESS;

@@ -572,8 +572,6 @@ SerialDeviceControl(
 		{
 			KIRQL Irql;
 			TRACE_(SERIAL, "IOCTL_SERIAL_PURGE\n");
-			/* FIXME: SERIAL_PURGE_RXABORT and SERIAL_PURGE_TXABORT
-			 * should stop current request */
 			if (LengthIn != sizeof(ULONG) || BufferIn == NULL)
 				Status = STATUS_INVALID_PARAMETER;
 			else
@@ -581,7 +579,10 @@ SerialDeviceControl(
 				ULONG PurgeMask = *(PULONG)BufferIn;
 
 				Status = STATUS_SUCCESS;
-				/* FIXME: use SERIAL_PURGE_RXABORT and SERIAL_PURGE_TXABORT flags */
+				/* Writes never wait, so SERIAL_PURGE_TXABORT has nothing to stop */
+				if (PurgeMask & SERIAL_PURGE_RXABORT)
+					SerialAbortReads(DeviceExtension);
+
 				if (PurgeMask & SERIAL_PURGE_RXCLEAR)
 				{
 					KeAcquireSpinLock(&DeviceExtension->InputBufferLock, &Irql);
@@ -734,9 +735,9 @@ SerialDeviceControl(
 		case IOCTL_SERIAL_SET_QUEUE_SIZE:
 		{
 			if (LengthIn < sizeof(SERIAL_QUEUE_SIZE ))
-				return STATUS_BUFFER_TOO_SMALL;
+				Status = STATUS_BUFFER_TOO_SMALL;
 			else if (BufferIn == NULL)
-				return STATUS_INVALID_PARAMETER;
+				Status = STATUS_INVALID_PARAMETER;
 			else
 			{
 				KIRQL Irql;
@@ -795,14 +796,10 @@ SerialDeviceControl(
 
 			if (LengthIn != sizeof(ULONG) || BufferIn == NULL)
 				Status = STATUS_INVALID_PARAMETER;
-			else if (DeviceExtension->WaitOnMaskIrp) /* FIXME: Race condition ; field may be currently in modification */
-			{
-				WARN_(SERIAL, "An IRP is already currently processed\n");
-				Status = STATUS_INVALID_PARAMETER;
-			}
 			else
 			{
-				DeviceExtension->WaitMask = *pWaitMask;
+				/* This also ends a wait for the events of the old mask */
+				SerialSetWaitMask(DeviceExtension, *pWaitMask, STATUS_SUCCESS);
 				Status = STATUS_SUCCESS;
 			}
 			break;
@@ -823,30 +820,17 @@ SerialDeviceControl(
 		}
 		case IOCTL_SERIAL_WAIT_ON_MASK:
 		{
-			PIRP WaitingIrp;
 			TRACE_(SERIAL, "IOCTL_SERIAL_WAIT_ON_MASK\n");
 
 			if (LengthOut != sizeof(ULONG) || BufferOut == NULL)
 				Status = STATUS_INVALID_PARAMETER;
 			else
 			{
-				IoMarkIrpPending(Irp);
-
-				WaitingIrp = InterlockedCompareExchangePointer(
-					(PVOID*)&DeviceExtension->WaitOnMaskIrp,
-					Irp,
-					NULL);
-
-				/* Check if an Irp is already pending */
-				if (WaitingIrp != NULL)
-				{
-					/* Unable to have a 2nd pending IRP for this IOCTL */
-					WARN_(SERIAL, "Unable to pend a second IRP for IOCTL_SERIAL_WAIT_ON_MASK\n");
-					Irp->IoStatus.Information = 0;
-					Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
-					IoCompleteRequest(Irp, IO_NO_INCREMENT);
-				}
-				return STATUS_PENDING;
+				Status = SerialWaitOnMask(DeviceExtension, Irp, (PULONG)BufferOut);
+				if (Status == STATUS_PENDING)
+					return Status;
+				if (NT_SUCCESS(Status))
+					Information = sizeof(ULONG);
 			}
 			break;
 		}

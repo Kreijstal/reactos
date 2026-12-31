@@ -93,6 +93,7 @@ IncreaseCircularBufferSize(
 	IN ULONG NewBufferSize)
 {
 	PUCHAR NewBuffer;
+	ULONG Count = 0;
 
 	TRACE_(SERIAL, "IncreaseCircularBufferSize(pBuffer %p, NewBufferSize %lu)\n", pBuffer, NewBufferSize);
 	ASSERT(pBuffer);
@@ -105,9 +106,13 @@ IncreaseCircularBufferSize(
 	NewBuffer = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, NewBufferSize * sizeof(UCHAR), SERIAL_TAG);
 	if (!NewBuffer)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	RtlCopyMemory(NewBuffer, pBuffer->Buffer, pBuffer->Length * sizeof(UCHAR));
+	/* The content may start at the end of the old buffer and go on at its start */
+	while (NT_SUCCESS(PopCircularBufferEntry(pBuffer, &NewBuffer[Count])))
+		Count++;
 	ExFreePoolWithTag(pBuffer->Buffer, SERIAL_TAG);
 	pBuffer->Buffer = NewBuffer;
 	pBuffer->Length = NewBufferSize;
+	pBuffer->ReadPosition = 0;
+	pBuffer->WritePosition = Count;
 	return STATUS_SUCCESS;
 }

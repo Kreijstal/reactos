@@ -31,7 +31,7 @@ SerialCreate(
 		goto ByeBye;
 	}
 
-	if(DeviceExtension->IsOpened)
+	if (InterlockedCompareExchange(&DeviceExtension->IsOpened, TRUE, FALSE))
 	{
 		WARN_(SERIAL, "COM%lu is already opened\n", DeviceExtension->ComPort);
 		Status = STATUS_ACCESS_DENIED;
@@ -39,7 +39,6 @@ SerialCreate(
 	}
 
 	INFO_(SERIAL, "Open COM%lu: successfull\n", DeviceExtension->ComPort);
-	DeviceExtension->IsOpened = TRUE;
 	Status = STATUS_SUCCESS;
 
 ByeBye:

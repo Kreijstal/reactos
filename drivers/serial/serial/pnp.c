@@ -75,10 +75,15 @@ SerialAddDeviceInternal(
 	IoInitializeRemoveLock(&DeviceExtension->RemoveLock, SERIAL_TAG, 0, 0);
 	KeInitializeSpinLock(&DeviceExtension->InputBufferLock);
 	KeInitializeSpinLock(&DeviceExtension->OutputBufferLock);
-	KeInitializeEvent(&DeviceExtension->InputBufferNotEmpty, NotificationEvent, FALSE);
+	KeInitializeSpinLock(&DeviceExtension->EventLock);
+	InitializeListHead(&DeviceExtension->ReadQueue);
+	KeInitializeTimer(&DeviceExtension->ReadTotalTimer);
+	KeInitializeTimer(&DeviceExtension->ReadIntervalTimer);
+	KeInitializeDpc(&DeviceExtension->ReadTotalDpc, SerialReadTimeout, DeviceExtension);
+	KeInitializeDpc(&DeviceExtension->ReadIntervalDpc, SerialReadTimeout, DeviceExtension);
 	KeInitializeDpc(&DeviceExtension->ReceivedByteDpc, SerialReceiveByte, DeviceExtension);
 	KeInitializeDpc(&DeviceExtension->SendByteDpc, SerialSendByte, DeviceExtension);
-	KeInitializeDpc(&DeviceExtension->CompleteIrpDpc, SerialCompleteIrp, DeviceExtension);
+	KeInitializeDpc(&DeviceExtension->EventDpc, SerialEventDpc, DeviceExtension);
 	Status = IoAttachDeviceToDeviceStackSafe(Fdo, Pdo, &DeviceExtension->LowerDevice);
 	if (!NT_SUCCESS(Status))
 	{
@@ -410,6 +415,10 @@ SerialReleasePort(
 	}
 
 	DeviceExtension->PnpState = dsStopped;
+
+	/* Nothing arrives any more */
+	SerialAbortReads(DeviceExtension);
+	SerialSetWaitMask(DeviceExtension, 0, STATUS_CANCELLED);
 }
 
 NTSTATUS NTAPI
@@ -578,6 +587,9 @@ SerialPnp(
 			Status = IoCallDriver(LowerDevice, Irp);
 
 			IoReleaseRemoveLockAndWait(&DeviceExtension->RemoveLock, Irp);
+
+			/* A timer or an interrupt may just have queued one */
+			KeFlushQueuedDpcs();
 
 			IoDetachDevice(LowerDevice);
 			FreeCircularBuffer(&DeviceExtension->InputBuffer);
