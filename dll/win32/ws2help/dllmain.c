@@ -148,8 +148,8 @@ Ws2HelpDllMain(
             LibraryHdl = hModule;
             Ws2helpProcessId = GetCurrentProcessId();
 
-            /* Improve Performance */
-            DisableThreadLibraryCalls(hModule);
+            /* No DisableThreadLibraryCalls() here: from Vista on this code is a
+             * part of ws2_32.dll, which frees the data of a thread at its end */
 
             /* Initialize startup CS */
             InitializeCriticalSection(&StartupSynchronization);

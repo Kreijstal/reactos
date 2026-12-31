@@ -154,6 +154,41 @@ Test_SendThread(
     closesocket(Listener);
 }
 
+static
+DWORD
+WINAPI
+CallThread(
+    _In_ PVOID Parameter)
+{
+    int Value, Length = sizeof(Value);
+
+    ok_int(getsockopt(ThreadSocket, SOL_SOCKET, SO_RCVBUF, (PCHAR)&Value, &Length), 0);
+    return 0;
+}
+
+/* What Winsock keeps for a thread goes away with it, such as a handle to it */
+static
+VOID
+Test_ThreadData(VOID)
+{
+    DWORD Before = 0, After = 0;
+    int i;
+
+    ThreadSocket = socket(AF_INET, SOCK_DGRAM, 0);
+    ok(ThreadSocket != INVALID_SOCKET, "No socket\n");
+
+    /* The first thread may load something */
+    RunThread(CallThread);
+
+    ok(GetProcessHandleCount(GetCurrentProcess(), &Before), "Error %lu\n", GetLastError());
+    for (i = 0; i < 50; i++)
+        RunThread(CallThread);
+    ok(GetProcessHandleCount(GetCurrentProcess(), &After), "Error %lu\n", GetLastError());
+    ok(After < Before + 25, "%lu handles before 50 threads, %lu after them\n", Before, After);
+
+    closesocket(ThreadSocket);
+}
+
 START_TEST(threadexit)
 {
     WSADATA WsaData;
@@ -162,5 +197,6 @@ START_TEST(threadexit)
     Test_BindThread();
     Test_SendThread(FALSE);
     Test_SendThread(TRUE);
+    Test_ThreadData();
     WSACleanup();
 }
