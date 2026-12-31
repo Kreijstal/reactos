@@ -94,6 +94,10 @@ CmpInitializeHive(
     Hive = ExAllocatePoolWithTag(NonPagedPool, sizeof(CMHIVE), TAG_CMHIVE);
     if (!Hive) return STATUS_INSUFFICIENT_RESOURCES;
 
+    /* Not every field is set below: the counts (open keys of an application
+       hive, uses, views) must start at 0 */
+    RtlZeroMemory(Hive, sizeof(*Hive));
+
     /* Setup null fields */
     Hive->UnloadEvent = NULL;
     Hive->RootKcb = NULL;

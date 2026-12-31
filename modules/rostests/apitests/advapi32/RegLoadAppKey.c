@@ -236,6 +236,71 @@ Test_ProcessPrivate(void)
         RegCloseKey(hApp1);
 }
 
+/* Leave memory of the nonpaged pool that is not zero behind: the data in a
+   pipe is kept there */
+static
+void
+DirtyNonPagedPool(void)
+{
+    static UCHAR Buffer[0x2000];
+    HANDLE hRead, hWrite;
+    DWORD Size, Done, i;
+
+    if (!CreatePipe(&hRead, &hWrite, NULL, 0x20000))
+    {
+        skip("CreatePipe failed with %lu\n", GetLastError());
+        return;
+    }
+
+    for (Size = 0x200; Size <= sizeof(Buffer); Size += 0x20)
+    {
+        FillMemory(Buffer, sizeof(Buffer), 0x41);
+        for (i = 0; i < 4; i++)
+            WriteFile(hWrite, Buffer, Size, &Done, NULL);
+        for (i = 0; i < 4; i++)
+            ReadFile(hRead, Buffer, Size, &Done, NULL);
+    }
+
+    CloseHandle(hRead);
+    CloseHandle(hWrite);
+}
+
+/* The hive goes with its last key each time, whatever was in the memory it
+   is described in */
+static
+void
+Test_Unload(void)
+{
+    HANDLE hFile;
+    HKEY hApp;
+    LSTATUS Error;
+    ULONG Round, Attempt;
+
+    for (Round = 0; Round < 20; Round++)
+    {
+        DirtyNonPagedPool();
+
+        Error = LoadAgain(&hApp, KEY_READ, 0);
+        ok(Error == ERROR_SUCCESS, "Round %lu: RegLoadAppKeyW returned %ld\n", Round, Error);
+        if (Error != ERROR_SUCCESS)
+            return;
+        RegCloseKey(hApp);
+
+        for (Attempt = 0; Attempt < 50; Attempt++)
+        {
+            hFile = CreateFileW(HiveFile, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+            if (hFile != INVALID_HANDLE_VALUE)
+                break;
+            Sleep(100);
+        }
+        ok(hFile != INVALID_HANDLE_VALUE, "Round %lu: the hive is still loaded, error %lu\n",
+           Round, GetLastError());
+        if (hFile == INVALID_HANDLE_VALUE)
+            return;
+        CloseHandle(hFile);
+    }
+}
+
 START_TEST(RegLoadAppKey)
 {
     static const PCWSTR LogSuffix[] = { L".LOG", L".LOG1", L".LOG2" };
@@ -268,6 +333,7 @@ START_TEST(RegLoadAppKey)
     Test_NameAccess();
     Test_Shared();
     Test_ProcessPrivate();
+    Test_Unload();
 
     /* The file is free once the hive is unloaded */
     for (Attempt = 0; Attempt < 50; Attempt++)
