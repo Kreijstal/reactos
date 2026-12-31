@@ -21,6 +21,7 @@ list(APPEND SOURCE
     CommitTwice.c
     DebugActiveProcessStop.c
     DebugFreeze.c
+    DebugLoadDll.c
     DebugSetContext.c
     DefaultActCtx.c
     DepPolicy.c

@@ -23,6 +23,7 @@ extern void func_CreateProcessWow64(void);
 extern void func_CreateRemoteThreadEx(void);
 extern void func_DebugActiveProcessStop(void);
 extern void func_DebugFreeze(void);
+extern void func_DebugLoadDll(void);
 extern void func_DebugSetContext(void);
 extern void func_DefaultActCtx(void);
 extern void func_DeviceIoControl(void);
@@ -148,6 +149,7 @@ const struct test winetest_testlist[] =
     { "CreateRemoteThreadEx",        func_CreateRemoteThreadEx },
     { "DebugActiveProcessStop",      func_DebugActiveProcessStop },
     { "DebugFreeze",                 func_DebugFreeze },
+    { "DebugLoadDll",                func_DebugLoadDll },
     { "DebugSetContext",             func_DebugSetContext },
     { "DefaultActCtx",               func_DefaultActCtx },
     { "DeviceIoControl",             func_DeviceIoControl },

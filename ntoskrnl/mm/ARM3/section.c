@@ -4087,10 +4087,11 @@ NtMapViewOfSection(
             MiNotifyImageView(Section, Process, SafeBaseAddress, SafeViewSize);
         }
 
-        /* Check if this is an image for the current process */
+        /* Check if this is an image for the current process. The loader doesn't
+         * map a DLL a second time to relocate it, so this is the only chance to
+         * report one that is not at its base. */
         if ((Section->u.Flags.Image) &&
-            (Process == PsGetCurrentProcess()) &&
-            (Status != STATUS_IMAGE_NOT_AT_BASE))
+            (Process == PsGetCurrentProcess()))
         {
             /* Notify the debugger */
             DbgkMapViewOfSection(Section,
