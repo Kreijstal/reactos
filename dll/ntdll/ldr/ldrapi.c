@@ -1494,6 +1494,9 @@ LdrUnloadDll(
             /* Release the context */
             RtlDeactivateActivationContextUnsafeFast(&ActCtx);
         }
+
+        /* DLLs that are going away don't need those they forward to any more */
+        LdrpReleaseForwarders();
     }
     else
     {

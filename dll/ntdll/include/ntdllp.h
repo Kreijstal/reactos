@@ -18,6 +18,7 @@
 #define LDRP_UPDATE_REFCOUNT   0x01
 #define LDRP_UPDATE_DEREFCOUNT 0x02
 #define LDRP_UPDATE_PIN        0x03
+#define LDRP_UPDATE_CHECK      0x04 /* Only set LdrpModuleIncomplete */
 
 /* Loader flags */
 #define IMAGE_LOADER_FLAGS_COMPLUS 0x00000001
@@ -147,6 +148,14 @@ LdrpLoadDll(IN BOOLEAN Redirected,
             IN PUNICODE_STRING DllName,
             OUT PVOID *BaseAddress,
             IN BOOLEAN CallInit);
+
+VOID
+LdrpRecordForwarder(
+    _In_ PVOID ExportBase,
+    _In_ PVOID ForwarderHandle);
+
+VOID
+LdrpReleaseForwarders(VOID);
 
 VOID NTAPI
 LdrpUpdateLoadCount2(IN PLDR_DATA_TABLE_ENTRY LdrEntry,

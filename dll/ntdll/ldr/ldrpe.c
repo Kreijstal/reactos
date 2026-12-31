@@ -1205,6 +1205,9 @@ FailurePath:
                                              FALSE);
             /* If this fails, then error out */
             if (!NT_SUCCESS(Status)) goto FailurePath;
+
+            /* The DLL has to stay as long as the one that forwards to it */
+            LdrpRecordForwarder(ExportBase, ForwarderHandle);
         }
         else
         {

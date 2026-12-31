@@ -117,6 +117,133 @@ LdrpCallInitRoutine(IN PDLL_INIT_ROUTINE EntryPoint,
     return EntryPoint(BaseAddress, Reason, Context);
 }
 
+/* Set by LDRP_UPDATE_CHECK if a module, or one it depends on, is still being loaded */
+static BOOLEAN LdrpModuleIncomplete;
+
+/* A DLL that forwards exports holds one reference to each DLL it forwards to */
+typedef struct _LDRP_FORWARDER_LINK
+{
+    struct _LDRP_FORWARDER_LINK *Next;
+    PLDR_DATA_TABLE_ENTRY Exporter;
+    PLDR_DATA_TABLE_ENTRY Target;
+} LDRP_FORWARDER_LINK, *PLDRP_FORWARDER_LINK;
+
+static PLDRP_FORWARDER_LINK LdrpForwarderLinks;
+
+static
+VOID
+LdrpClearModuleFlags(
+    _In_ ULONG Flags)
+{
+    PLIST_ENTRY ListHead = &NtCurrentPeb()->Ldr->InLoadOrderModuleList;
+    PLIST_ENTRY Entry;
+
+    for (Entry = ListHead->Flink; Entry != ListHead; Entry = Entry->Flink)
+        CONTAINING_RECORD(Entry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks)->Flags &= ~Flags;
+}
+
+/* Undoes what LdrpLoadDll did to the load counts for a DLL that was loaded already */
+static
+VOID
+LdrpDereferenceModule(
+    _In_ PLDR_DATA_TABLE_ENTRY LdrEntry)
+{
+    if (LdrEntry->LoadCount == 0xFFFF)
+        return;
+
+    ASSERT(LdrEntry->LoadCount != 0);
+    LdrpClearModuleFlags(LDRP_UNLOAD_IN_PROGRESS);
+    LdrEntry->LoadCount--;
+    LdrpUpdateLoadCount2(LdrEntry, LDRP_UPDATE_DEREFCOUNT);
+    LdrpClearModuleFlags(LDRP_UNLOAD_IN_PROGRESS);
+}
+
+/*
+ * Resolving a forwarded export has loaded the DLL it is in. Keep this reference
+ * until the forwarding DLL is unloaded, or give it back if there is one already.
+ */
+VOID
+LdrpRecordForwarder(
+    _In_ PVOID ExportBase,
+    _In_ PVOID ForwarderHandle)
+{
+    PLDR_DATA_TABLE_ENTRY Exporter, Target;
+    PLDRP_FORWARDER_LINK Link;
+
+    /* The load may be a part of another one, which has yet to count its references */
+    LdrpClearModuleFlags(LDRP_LOAD_IN_PROGRESS);
+
+    if (!LdrpCheckForLoadedDllHandle(ExportBase, &Exporter) ||
+        !LdrpCheckForLoadedDllHandle(ForwarderHandle, &Target))
+    {
+        return;
+    }
+
+    /* Locked modules are not counted */
+    if (Target->LoadCount == 0xFFFF || !(Target->Flags & LDRP_IMAGE_DLL))
+        return;
+
+    /*
+     * The references can only be given back if those to all imports have been
+     * taken. If not all of them are there yet, the DLL stays loaded.
+     */
+    LdrpModuleIncomplete = FALSE;
+    LdrpUpdateLoadCount2(Target, LDRP_UPDATE_CHECK);
+    LdrpClearModuleFlags(LDRP_LOAD_IN_PROGRESS);
+    if (LdrpModuleIncomplete)
+        return;
+
+    if (Exporter != Target)
+    {
+        for (Link = LdrpForwarderLinks; Link; Link = Link->Next)
+        {
+            if (Link->Exporter == Exporter && Link->Target == Target)
+                break;
+        }
+
+        if (!Link)
+        {
+            Link = RtlAllocateHeap(LdrpHeap, 0, sizeof(*Link));
+            if (Link)
+            {
+                Link->Exporter = Exporter;
+                Link->Target = Target;
+                Link->Next = LdrpForwarderLinks;
+                LdrpForwarderLinks = Link;
+            }
+            return;
+        }
+    }
+
+    LdrpDereferenceModule(Target);
+}
+
+/* Gives back the references of the forwarding DLLs that are about to be unloaded */
+VOID
+LdrpReleaseForwarders(VOID)
+{
+    PLDRP_FORWARDER_LINK *Previous, Link;
+    PLDR_DATA_TABLE_ENTRY Target;
+
+    Previous = &LdrpForwarderLinks;
+    while ((Link = *Previous) != NULL)
+    {
+        if (Link->Exporter->LoadCount != 0 || !Link->Exporter->InInitializationOrderLinks.Flink)
+        {
+            Previous = &Link->Next;
+            continue;
+        }
+
+        *Previous = Link->Next;
+        Target = Link->Target;
+        RtlFreeHeap(LdrpHeap, 0, Link);
+        LdrpDereferenceModule(Target);
+
+        /* This may have been the last reference to another forwarding DLL */
+        Previous = &LdrpForwarderLinks;
+    }
+}
+
 /* NOTE: This function is broken */
 VOID
 NTAPI
@@ -164,6 +291,18 @@ LdrpUpdateLoadCount3(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
             goto done;
 
         LdrEntry->Flags |= LDRP_UNLOAD_IN_PROGRESS;
+    }
+    else if (Flags == LDRP_UPDATE_CHECK)
+    {
+        /* Make sure the entry was not checked already */
+        if (LdrEntry->Flags & LDRP_LOAD_IN_PROGRESS)
+            goto done;
+
+        LdrEntry->Flags |= LDRP_LOAD_IN_PROGRESS;
+
+        /* Modules get into this list once their imports are loaded */
+        if (!LdrEntry->InInitializationOrderLinks.Flink)
+            LdrpModuleIncomplete = TRUE;
     }
 
     /* Go through all bound DLLs and dereference them */
@@ -245,6 +384,10 @@ LdrpUpdateLoadCount3(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
                         /* Recurse into this entry */
                         LdrpUpdateLoadCount3(Entry, Flags, UpdateString);
                     }
+                    else if (Flags == LDRP_UPDATE_CHECK)
+                    {
+                        LdrpModuleIncomplete = TRUE;
+                    }
                     else if (RedirectedDll)
                     {
                         DPRINT1("LDR: LdrpCheckForLoadedDll failed for redirected dll %wZ\n", RedirectedImportName);
@@ -318,6 +461,10 @@ LdrpUpdateLoadCount3(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 
                             /* Recurse into this entry */
                             LdrpUpdateLoadCount3(Entry, Flags, UpdateString);
+                        }
+                        else if (Flags == LDRP_UPDATE_CHECK)
+                        {
+                            LdrpModuleIncomplete = TRUE;
                         }
                         else if (RedirectedDll)
                         {
@@ -416,6 +563,10 @@ LdrpUpdateLoadCount3(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
 
                         /* Recurse */
                         LdrpUpdateLoadCount3(Entry, Flags, UpdateString);
+                    }
+                    else if (Flags == LDRP_UPDATE_CHECK)
+                    {
+                        LdrpModuleIncomplete = TRUE;
                     }
                     else if (RedirectedDll)
                     {
@@ -1775,8 +1926,25 @@ VOID
 NTAPI
 LdrpFinalizeAndDeallocateDataTableEntry(IN PLDR_DATA_TABLE_ENTRY Entry)
 {
+    PLDRP_FORWARDER_LINK *Previous, Link;
+
     /* Sanity check */
     ASSERT(Entry != NULL);
+
+    /* Nothing may refer to it any more */
+    Previous = &LdrpForwarderLinks;
+    while ((Link = *Previous) != NULL)
+    {
+        if (Link->Exporter == Entry || Link->Target == Entry)
+        {
+            *Previous = Link->Next;
+            RtlFreeHeap(LdrpHeap, 0, Link);
+        }
+        else
+        {
+            Previous = &Link->Next;
+        }
+    }
 
     /* Release the activation context if it exists and wasn't already released */
     if ((Entry->EntryPointActivationContext) &&
