@@ -133,6 +133,36 @@ TestLockedPage(
     }
 }
 
+/* A page without access is still mapped, so it can be paged out like others */
+static
+VOID
+TestHiddenPage(
+    _In_ volatile UCHAR *View,
+    _In_ BOOLEAN Private)
+{
+    PVOID Base = (PVOID)View;
+    SIZE_T Size = PAGE_SIZE, Same;
+    PFN_NUMBER Page;
+    ULONG OldProtect;
+    UCHAR First;
+    NTSTATUS Status;
+
+    if (Private)
+        RtlFillMemory((PVOID)View, PAGE_SIZE, 0xAA);
+    First = View[0];
+    Same = CountBytes(View, First);
+    Page = PageOfAddress((PVOID)View);
+
+    Status = ZwProtectVirtualMemory(ZwCurrentProcess(), &Base, &Size, PAGE_NOACCESS, &OldProtect);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = TryPageOut(Page);
+    trace("Without access: 0x%08lx\n", Status);
+    Status = ZwProtectVirtualMemory(ZwCurrentProcess(), &Base, &Size, PAGE_READONLY, &OldProtect);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_hex(OldProtect, PAGE_NOACCESS);
+    ok_eq_size(CountBytes(View, First), Same);
+}
+
 typedef enum _VIEW_TYPE
 {
     ViewData,           /* a page of the file */
@@ -291,6 +321,8 @@ START_TEST(MmPageOutLocked)
 
     TestLockedPage((PUCHAR)Base + PAGE_SIZE, TRUE);
     TestLockedPage((PUCHAR)Base + 2 * PAGE_SIZE, FALSE);
+    TestHiddenPage((PUCHAR)Base + 3 * PAGE_SIZE, TRUE);
+    TestHiddenPage((PUCHAR)Base + 4 * PAGE_SIZE, FALSE);
 
     ZwUnmapViewOfSection(ZwCurrentProcess(), Base);
 

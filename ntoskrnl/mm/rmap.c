@@ -61,6 +61,34 @@ MiIsPageHeld(PFN_NUMBER Page)
     return RefCount > 2;
 }
 
+/*
+ * Puts back a page that could not be paged out. A view can have pages without
+ * access and guard pages, which can't be mapped as such.
+ */
+static
+NTSTATUS
+MiRemapViewPage(
+    _In_ PEPROCESS Process,
+    _In_ PMEMORY_AREA MemoryArea,
+    _In_ PVOID Address,
+    _In_ PFN_NUMBER Page)
+{
+    PMM_REGION Region;
+    NTSTATUS Status;
+
+    Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
+                          &MemoryArea->SectionData.RegionListHead,
+                          Address, NULL);
+
+    if (!(Region->Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+        return MmCreateVirtualMapping(Process, Address, Region->Protect, Page);
+
+    Status = MmCreateVirtualMapping(Process, Address, PAGE_READONLY, Page);
+    if (NT_SUCCESS(Status))
+        MmSetPageProtect(Process, Address, Region->Protect);
+    return Status;
+}
+
 /* The caller holds a reference to the page */
 NTSTATUS
 NTAPI
@@ -206,11 +234,7 @@ GetEntry:
          * have locked the page until now. Without a mapping it can not. */
         if (MiIsPageHeld(Page))
         {
-            PMM_REGION Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
-                    &MemoryArea->SectionData.RegionListHead,
-                    Address, NULL);
-
-            Status = MmCreateVirtualMapping(Process, Address, Region->Protect, Page);
+            Status = MiRemapViewPage(Process, MemoryArea, Address, Page);
             if (!NT_SUCCESS(Status))
                 KeBugCheckEx(MEMORY_MANAGEMENT, Status, (ULONG_PTR)Address, (ULONG_PTR)__FILE__, __LINE__);
             MmInsertRmap(Page, Process, Address);
@@ -242,12 +266,8 @@ GetEntry:
                 SwapEntry = MmAllocSwapPage();
                 if (!SwapEntry)
                 {
-                    PMM_REGION Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
-                            &MemoryArea->SectionData.RegionListHead,
-                            Address, NULL);
-
                     /* We can't, so let this page in the Process VM */
-                    MmCreateVirtualMapping(Process, Address, Region->Protect, Page);
+                    MiRemapViewPage(Process, MemoryArea, Address, Page);
                     MmInsertRmap(Page, Process, Address);
                     MmSetDirtyPage(Process, Address);
 
@@ -278,16 +298,12 @@ GetEntry:
                 if (!NT_SUCCESS(Status))
                 {
                     /* We failed at saving the content of this page. Keep it in */
-                    PMM_REGION Region = MmFindRegion((PVOID)MA_GetStartingAddress(MemoryArea),
-                            &MemoryArea->SectionData.RegionListHead,
-                            Address, NULL);
-
                     /* This Swap Entry is useless to us */
                     MmSetSavedSwapEntryPage(Page, 0);
                     MmFreeSwapPage(SwapEntry);
 
                     /* We can't, so let this page in the Process VM */
-                    MmCreateVirtualMapping(Process, Address, Region->Protect, Page);
+                    MiRemapViewPage(Process, MemoryArea, Address, Page);
                     MmInsertRmap(Page, Process, Address);
                     MmSetDirtyPage(Process, Address);
 

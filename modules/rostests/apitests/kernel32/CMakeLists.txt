@@ -7,6 +7,7 @@ list(APPEND SOURCE
     ConditionVariable.c
     ConsoleCP.c
     ConsoleFont.c
+    CopyOnWriteProtect.c
     ConsoleCtrlHandler.c
     CreateProcess.c
     CreateProcessDos.c

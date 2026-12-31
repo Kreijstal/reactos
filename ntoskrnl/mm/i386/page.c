@@ -330,7 +330,12 @@ MmGetPfnForProcess(PEPROCESS Process,
     MiMakePdeExistAndMakeValid(MiAddressToPde(Address), Process, MM_NOIRQL);
 
     PointerPte = MiAddressToPte(Address);
-    Page = PointerPte->u.Hard.Valid ? PFN_FROM_PTE(PointerPte) : 0;
+
+    /* A page without access or a guard page is still mapped, see MmIsDisabledPage */
+    if (PointerPte->u.Hard.Valid || !FlagOn(PointerPte->u.Long, 0x800))
+        Page = PFN_FROM_PTE(PointerPte);
+    else
+        Page = 0;
 
     MiUnlockProcessWorkingSetShared(Process, PsGetCurrentThread());
     return Page;
@@ -457,7 +462,8 @@ MmDeleteVirtualMappingEx(
             }
         }
 
-        if (!IsPhysical && OldPte.u.Hard.Valid)
+        /* This includes pages without access, which are still mapped */
+        if (!IsPhysical && (OldPte.u.Long != 0))
         {
             PMMPFN Pfn1;
             KIRQL OldIrql;

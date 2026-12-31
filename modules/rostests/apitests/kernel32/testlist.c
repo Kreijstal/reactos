@@ -9,6 +9,7 @@ extern void func_CommitTwice(void);
 extern void func_ConditionVariable(void);
 extern void func_ConsoleCP(void);
 extern void func_ConsoleFont(void);
+extern void func_CopyOnWriteProtect(void);
 extern void func_ConsoleCtrlHandler(void);
 #if DLL_EXPORT_VERSION >= 0x0A00
 extern void func_PseudoConsole(void);
@@ -133,6 +134,7 @@ const struct test winetest_testlist[] =
     { "ConditionVariable",           func_ConditionVariable },
     { "ConsoleCP",                   func_ConsoleCP },
     { "ConsoleFont",                  func_ConsoleFont },
+    { "CopyOnWriteProtect", func_CopyOnWriteProtect },
     { "ConsoleCtrlHandler",          func_ConsoleCtrlHandler },
 #if DLL_EXPORT_VERSION >= 0x0A00
     { "PseudoConsole",               func_PseudoConsole },
