@@ -1849,6 +1849,12 @@ MmDereferenceSegment(PMM_SECTION_SEGMENT Segment)
     MmDereferenceSegmentWithLock(Segment, MM_NOIRQL);
 }
 
+VOID
+NTAPI
+MmZeroSegmentTail(
+    _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer,
+    _In_ PLARGE_INTEGER FileSize);
+
 NTSTATUS
 NTAPI
 MmExtendSection(

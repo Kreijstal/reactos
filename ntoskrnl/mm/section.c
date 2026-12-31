@@ -7533,6 +7533,48 @@ MmMakePagesDirty(
 }
 #endif
 
+/*
+ * A file got shorter: what the page with its new end holds behind that end is no
+ * longer part of the file, and nobody who maps the file may see it. The page isn't
+ * made dirty by this, the file system ignores this part of the file on the disk.
+ */
+VOID
+NTAPI
+MmZeroSegmentTail(
+    _In_ PSECTION_OBJECT_POINTERS SectionObjectPointer,
+    _In_ PLARGE_INTEGER FileSize)
+{
+    PMM_SECTION_SEGMENT Segment;
+    LARGE_INTEGER Offset;
+    ULONG_PTR Entry;
+    PUCHAR Address;
+    KIRQL OldIrql;
+    ULONG Start = (ULONG)(FileSize->QuadPart & (PAGE_SIZE - 1));
+
+    if (Start == 0)
+        return;
+
+    Segment = MiGrabDataSection(SectionObjectPointer);
+    if (!Segment)
+        return;
+
+    Offset.QuadPart = FileSize->QuadPart - Start;
+
+    MmLockSectionSegment(Segment);
+
+    /* A page that is not here, or only being read, comes with the new size */
+    Entry = MmGetPageEntrySectionSegment(Segment, &Offset);
+    if (Entry != 0 && !IS_SWAP_FROM_SSE(Entry))
+    {
+        Address = MiMapPageInHyperSpace(PsGetCurrentProcess(), PFN_FROM_SSE(Entry), &OldIrql);
+        RtlZeroMemory(Address + Start, PAGE_SIZE - Start);
+        MiUnmapPageInHyperSpace(PsGetCurrentProcess(), Address, OldIrql);
+    }
+
+    MmUnlockSectionSegment(Segment);
+    MmDereferenceSegment(Segment);
+}
+
 NTSTATUS
 NTAPI
 MmExtendSection(
@@ -7564,7 +7606,7 @@ MmExtendSection(
             if (Segment->RawLength.QuadPart < NewSize->QuadPart)
             {
                 Segment->RawLength = *NewSize;
-                Segment->Length.QuadPart = (NewSize->QuadPart + PAGE_SIZE - 1) & ~((LONGLONG)PAGE_SIZE);
+                Segment->Length.QuadPart = PAGE_ROUND_UP_64(NewSize->QuadPart);
             }
             MmUnlockSectionSegment(Segment);
         }

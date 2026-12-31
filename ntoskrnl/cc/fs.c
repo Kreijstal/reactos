@@ -344,7 +344,7 @@ CcSetFileSizes (
 {
     KIRQL OldIrql;
     PROS_SHARED_CACHE_MAP SharedCacheMap;
-    LARGE_INTEGER OldSectionSize;
+    LARGE_INTEGER OldSectionSize, OldFileSize;
 
     CCTRACE(CC_API_DEBUG, "FileObject=%p FileSizes=%p\n",
         FileObject, FileSizes);
@@ -368,10 +368,14 @@ CcSetFileSizes (
     /* Update the relevant fields */
     KeAcquireSpinLock(&SharedCacheMap->CacheMapLock, &OldIrql);
     OldSectionSize = SharedCacheMap->SectionSize;
+    OldFileSize = SharedCacheMap->FileSize;
     SharedCacheMap->SectionSize = FileSizes->AllocationSize;
     SharedCacheMap->FileSize = FileSizes->FileSize;
     SharedCacheMap->ValidDataLength = FileSizes->ValidDataLength;
     KeReleaseSpinLock(&SharedCacheMap->CacheMapLock, OldIrql);
+
+    if (FileSizes->FileSize.QuadPart < OldFileSize.QuadPart)
+        MmZeroSegmentTail(FileObject->SectionObjectPointer, &FileSizes->FileSize);
 
     if (FileSizes->AllocationSize.QuadPart < OldSectionSize.QuadPart)
     {
