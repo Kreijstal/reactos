@@ -406,6 +406,9 @@ typedef struct _QUEUED_REQUEST_REFERENCE
     BOOLEAN StrongOrdered;
     BOOLEAN WriteToDevice;
 
+    /* The SRB has the system address of the buffer, CallerDataBuffer is the one it came with */
+    BOOLEAN BufferMapped;
+
     /* This packet and its SRB extension came from the reserve, not from pool */
     BOOLEAN FromReserve;
 
@@ -450,6 +453,11 @@ VOID
 PortFreeLowBuffer(
     _In_ PFDO_DEVICE_EXTENSION FdoExtension,
     _In_ PUCHAR LowBuffer);
+
+BOOLEAN
+PortMiniportUsesBuffer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PSCSI_REQUEST_BLOCK Srb);
 
 BOOLEAN
 PortNeedsLowBuffer(

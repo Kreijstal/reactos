@@ -230,6 +230,40 @@ PortAllocateLowBuffers(
 }
 
 /**
+ * @brief Whether the miniport may access the buffer of the request with the processor.
+ */
+BOOLEAN
+PortMiniportUsesBuffer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PSCSI_REQUEST_BLOCK Srb)
+{
+    if (FdoExtension->Miniport.PortConfig.MapBuffers == STOR_MAP_NO_BUFFERS)
+    {
+        return FALSE;
+    }
+
+    if (FdoExtension->Miniport.PortConfig.MapBuffers == STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE ||
+        Srb->Function != SRB_FUNCTION_EXECUTE_SCSI)
+    {
+        return TRUE;
+    }
+
+    switch (Srb->Cdb[0])
+    {
+        case SCSIOP_READ6:
+        case SCSIOP_READ:
+        case SCSIOP_READ12:
+        case SCSIOP_READ16:
+        case SCSIOP_WRITE6:
+        case SCSIOP_WRITE:
+        case SCSIOP_WRITE12:
+        case SCSIOP_WRITE16:
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/**
  * @brief Whether the miniport may write to the buffer of the request with the processor.
  */
 BOOLEAN
@@ -248,21 +282,7 @@ PortNeedsLowBuffer(
         return FALSE;
     }
 
-    if (FdoExtension->Miniport.PortConfig.MapBuffers == STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE ||
-        Srb->Function != SRB_FUNCTION_EXECUTE_SCSI)
-    {
-        return TRUE;
-    }
-
-    switch (Srb->Cdb[0])
-    {
-        case SCSIOP_READ6:
-        case SCSIOP_READ:
-        case SCSIOP_READ12:
-        case SCSIOP_READ16:
-            return FALSE;
-    }
-    return TRUE;
+    return PortMiniportUsesBuffer(FdoExtension, Srb);
 }
 
 PUCHAR

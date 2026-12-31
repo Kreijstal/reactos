@@ -404,6 +404,29 @@ PortPdoIssueRequest(
         RequestReference->WriteToDevice =
             TEST_FLAG(RequestReference->Srb->SrbFlags, SRB_FLAGS_DATA_OUT);
 
+        /*
+         * The miniport may access this buffer from its interrupt, in any process:
+         * the address must be one of system space, not the one of the caller
+         */
+        if (RequestReference->LowBuffer == NULL &&
+            RequestReference->Srb->DataTransferLength != 0 &&
+            PortMiniportUsesBuffer(FdoExtension, RequestReference->Srb))
+        {
+            PVOID SystemBuffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+
+            if (SystemBuffer == NULL)
+            {
+                PortPdoFailUnmappedRequest(FdoExtension,
+                                           RequestReference,
+                                           STATUS_INSUFFICIENT_RESOURCES);
+                return STATUS_PENDING;
+            }
+
+            RequestReference->CallerDataBuffer = RequestReference->Srb->DataBuffer;
+            RequestReference->BufferMapped = TRUE;
+            RequestReference->Srb->DataBuffer = SystemBuffer;
+        }
+
         /* A virtual miniport has no DMA adapter and moves the buffer itself through the MDL */
         if (FdoExtension->Miniport.IsVirtual)
         {
@@ -878,6 +901,12 @@ PortCompleteRequest(
 
     DPRINT("Completing request: (%d:%d:%d) ReqRef %p Srb %p Irp %p Tag %x\n",
             Srb->PathId, Srb->TargetId, Srb->Lun, RequestReference, Srb, RequestReference->Irp, Srb->QueueTag);
+
+    if (RequestReference->BufferMapped)
+    {
+        Srb->DataBuffer = RequestReference->CallerDataBuffer;
+        RequestReference->BufferMapped = FALSE;
+    }
 
     /* Return SG list resources back to system */
     if (RequestReference->CallerSystemVa)
