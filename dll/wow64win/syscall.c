@@ -101,6 +101,7 @@ const SYSTEM_SERVICE_TABLE sdwhwin32 =
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((section(".text")))
 #else
+#pragma section(".text")
 __declspec(allocate(".text"))
 #endif
 static unsigned char ReadFsDwordImpl[] =
