@@ -229,7 +229,7 @@ Wow64InitEntrypointTranslation(VOID)
     wcscat(Directory64, Buffer);
     wcscat(Directory64, L"\\System32");
     
-    DPRINT1("Translation directories %ls and %ls\n", Directory32, Directory64);
+    DPRINT("Translation directories %ls and %ls\n", Directory32, Directory64);
     
     HANDLE hCurrentSection32 = NULL, hCurrentSection64 = NULL;
     

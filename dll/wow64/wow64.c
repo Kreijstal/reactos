@@ -12,7 +12,7 @@
 #include <ndk/rtlfuncs.h>
 #include <pseh/pseh2.h>
 
-//#define NDEBUG
+#define NDEBUG
 #include <debug.h>
 
 #include "entrypoint.h"
@@ -346,7 +346,7 @@ static void *build_wow64_parameters( const RTL_USER_PROCESS_PARAMETERS *params )
     dup_unicode_string( &params->ShellInfo, &dst, &wow64_params->ShellInfo );
     dup_unicode_string( &params->RuntimeData, &dst, &wow64_params->RuntimeData );
     
-    DPRINT1("WOW64: Converting native process parameters for image '%wZ', command line '%wZ'\n", 
+    DPRINT("WOW64: Converting native process parameters for image '%wZ', command line '%wZ'\n", 
             &params->ImagePathName, 
             &params->CommandLine);
 
@@ -744,7 +744,7 @@ Wow64WinHandler(ULONG syscallNum,
             ASSERT(FALSE);
         }
         
-        DPRINT1("Loaded service table %p from %p.\n", pServiceTable, Wow64WinDll);
+        DPRINT("Loaded service table %p from %p.\n", pServiceTable, Wow64WinDll);
     }
     
     HandlerTable = pServiceTable->ServiceTable;
@@ -1126,7 +1126,7 @@ Wow64DispatchSystemService(ULONG syscallNum,
             HANDLE hThread = get_handle(&pArgs);
             ULONG uCode = get_ulong(&pArgs);
             
-            DPRINT1("Terminating thread %p with a WOW64 call from %p\n", hThread, NtCurrentProcess());
+            DPRINT("Terminating thread %p with a WOW64 call from %p\n", hThread, NtCurrentProcess());
             
 #ifdef _M_ARM64
             Fex.ThreadTerm(hThread ? hThread : NtCurrentThread(), uCode);
@@ -1144,7 +1144,7 @@ Wow64DispatchSystemService(ULONG syscallNum,
             HANDLE hProcess = get_handle(&pArgs);
             ULONG uCode = get_ulong(&pArgs);
             
-            DPRINT1("Terminating process %p with a WOW64 call from %p\n", hProcess, NtCurrentProcess());
+            DPRINT("Terminating process %p with a WOW64 call from %p\n", hProcess, NtCurrentProcess());
             
 #ifdef _M_ARM64
             Fex.ProcessTerm(hProcess, FALSE, 0);
@@ -2557,14 +2557,14 @@ Wow64InitThread(PCONTEXT pContext)
     /* The kernel puts the TEB32 on the first page after the native TEB */
     WowTeb = PS_GET_TEB32_FROM_TEB(Teb);
 
-    DPRINT1("WOW64 TEB %p, TEB %p\n", WowTeb, Teb);
+    DPRINT("WOW64 TEB %p, TEB %p\n", WowTeb, Teb);
 
     WowTeb->NtTib.Self = PtrToUlong(WowTeb);
     
     WowTeb->NtTib.StackLimit = PtrToUlong(Teb->NtTib.StackLimit);
     WowTeb->NtTib.StackBase = PtrToUlong(Teb->NtTib.StackBase);
     WowTeb->DeallocationStack = PtrToUlong(Teb->DeallocationStack);
-    DPRINT1("WOW64: 64-bit StackBase=%p StackLimit=%p (truncated to 0x%lx / 0x%lx)\n",
+    DPRINT("WOW64: 64-bit StackBase=%p StackLimit=%p (truncated to 0x%lx / 0x%lx)\n",
             Teb->NtTib.StackBase, Teb->NtTib.StackLimit,
             PtrToUlong(Teb->NtTib.StackBase), PtrToUlong(Teb->NtTib.StackLimit));
     if ((ULONG_PTR)Teb->NtTib.StackBase > 0xFFFFFFFFULL)
@@ -2596,7 +2596,7 @@ Wow64InitThread(PCONTEXT pContext)
        load FS from it. */
     SetupFs(0x0053);
     ASSERT(__readfsdword(FIELD_OFFSET(NT_TIB32, Self)) == PtrToUlong(WowTeb));
-    DPRINT1("WOW64: FS loaded with selector 0x53, TEB32=%p\n", WowTeb);
+    DPRINT("WOW64: FS loaded with selector 0x53, TEB32=%p\n", WowTeb);
 
     /*
      * The thread was created with the stack for its 32-bit code. 64-bit code
@@ -2635,7 +2635,7 @@ Wow64InitThread(PCONTEXT pContext)
     WowTeb->ClientId.UniqueProcess = HandleToULong(Teb->ClientId.UniqueProcess);
     WowTeb->ClientId.UniqueThread = HandleToULong(Teb->ClientId.UniqueThread);
 
-    DPRINT1("Wow64 thread client id: %X:%X\n", WowTeb->ClientId.UniqueProcess, WowTeb->ClientId.UniqueThread);
+    DPRINT("Wow64 thread client id: %X:%X\n", WowTeb->ClientId.UniqueProcess, WowTeb->ClientId.UniqueThread);
 
     /* Move to the 64-bit stack. The context is on the other one, where the
        32-bit code will write over it. */

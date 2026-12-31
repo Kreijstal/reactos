@@ -101,7 +101,7 @@ wow64_NtRaiseException(UINT* pArgs)
 
     if (!FirstChance)
     {
-        DPRINT1("WOW64: unhandled 32-bit exception %08lx at %08lx\n",
+        DPRINT("WOW64: unhandled 32-bit exception %08lx at %08lx\n",
                 pRecord32->ExceptionCode, pRecord32->ExceptionAddress);
     }
 

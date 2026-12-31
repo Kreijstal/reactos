@@ -30,6 +30,7 @@
 #include <ntndk.h>
 #include "wine/struct32.h"
 
+#define NDEBUG
 #include <debug.h>
 
 #define WOW64_TLS_CPURESERVED      1
