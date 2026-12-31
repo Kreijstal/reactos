@@ -218,6 +218,34 @@ WSPGetOverlappedResult(
 }
 
 
+/* Gives a completion routine what Winsock documents, not what AFD returned */
+static
+VOID
+MsafdCallCompletionRoutine(
+    _In_ LPWSAOVERLAPPED_COMPLETION_ROUTINE CompletionRoutine,
+    _In_ PIO_STATUS_BLOCK IoStatusBlock)
+{
+    DWORD Error = NO_ERROR, Flags = 0;
+
+    switch (IoStatusBlock->Status)
+    {
+        case STATUS_RECEIVE_EXPEDITED:
+            Flags = MSG_OOB;
+            break;
+        case STATUS_RECEIVE_PARTIAL_EXPEDITED:
+            Flags = MSG_PARTIAL | MSG_OOB;
+            break;
+        case STATUS_RECEIVE_PARTIAL:
+            Flags = MSG_PARTIAL;
+            break;
+        default:
+            Error = TranslateNtStatusError(IoStatusBlock->Status);
+            break;
+    }
+
+    CompletionRoutine(Error, (DWORD)IoStatusBlock->Information, (LPWSAOVERLAPPED)IoStatusBlock, Flags);
+}
+
 static
 VOID
 NTAPI
@@ -244,7 +272,7 @@ MsafdRecvAPC(
     DereferenceSocket(Context->lpSocket);
 
     if (Context->lpCompletionRoutine)
-        Context->lpCompletionRoutine(IoStatusBlock->Status, IoStatusBlock->Information, (LPWSAOVERLAPPED)IoStatusBlock, 0);
+        MsafdCallCompletionRoutine(Context->lpCompletionRoutine, IoStatusBlock);
 
     HeapFree(GlobalHeap, 0, ApcContext);
 }
@@ -266,7 +294,7 @@ MsafdSendAPC(
     DereferenceSocket(Context->lpSocket);
 
     if (Context->lpCompletionRoutine)
-        Context->lpCompletionRoutine(IoStatusBlock->Status, IoStatusBlock->Information, (LPWSAOVERLAPPED)IoStatusBlock, 0);
+        MsafdCallCompletionRoutine(Context->lpCompletionRoutine, IoStatusBlock);
 
     /* Free IOCTL buffers */
     HeapFree(GlobalHeap, 0, ApcContext);
@@ -391,6 +419,7 @@ MsafdRecv(
             APCContext->lpOverlapped = lpOverlapped;
             ReferenceSocket(Socket);
             APCContext->lpSocket = Socket;
+            MsafdStayLoaded();
             Event = NULL;
         }
         else
@@ -427,6 +456,13 @@ MsafdRecv(
                                    sizeof(RecvInfo),
                                    NULL,
                                    0);
+
+    if (APCFunction && NT_ERROR(Status))
+    {
+        /* The request failed at once, so the APC does not run */
+        DereferenceSocket(APCContext->lpSocket);
+        HeapFree(GlobalHeap, 0, APCContext);
+    }
 
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
@@ -565,15 +601,12 @@ MsafdRecvFrom(
                        lpErrno);
     }
 
-    /* Bind us First */
+    /* Nothing can arrive on a socket without an address */
     if (Socket->SharedData->State == SocketOpen)
     {
-        Socket->HelperData->WSHGetWildcardSockaddr(Socket->HelperContext,
-            SocketAddress,
-            SocketAddressLength);
-        /* Bind it */
-        if (WSPBind(Handle, SocketAddress, *SocketAddressLength, lpErrno) == SOCKET_ERROR)
-            return SOCKET_ERROR;
+        if (lpErrno)
+            *lpErrno = WSAEINVAL;
+        return SOCKET_ERROR;
     }
     memset(&RecvInfo, 0, sizeof(RecvInfo));
 
@@ -651,6 +684,7 @@ MsafdRecvFrom(
             APCContext->lpOverlapped = lpOverlapped;
             ReferenceSocket(Socket);
             APCContext->lpSocket = Socket;
+            MsafdStayLoaded();
             Event = NULL;
         }
         else
@@ -687,6 +721,13 @@ MsafdRecvFrom(
                                     sizeof(RecvInfo),
                                     NULL,
                                     0);
+
+    if (APCFunction && NT_ERROR(Status))
+    {
+        /* The request failed at once, so the APC does not run */
+        DereferenceSocket(APCContext->lpSocket);
+        HeapFree(GlobalHeap, 0, APCContext);
+    }
 
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
@@ -871,6 +912,7 @@ MsafdSend(
             APCContext->lpOverlapped = lpOverlapped;
             ReferenceSocket(Socket);
             APCContext->lpSocket = Socket;
+            MsafdStayLoaded();
             APCContext->lpRemoteAddress = NULL;
             Event = NULL;
         }
@@ -908,6 +950,13 @@ MsafdSend(
                                     sizeof(SendInfo),
                                     NULL,
                                     0);
+
+    if (APCFunction && NT_ERROR(Status))
+    {
+        /* The request failed at once, so the APC does not run */
+        DereferenceSocket(APCContext->lpSocket);
+        HeapFree(GlobalHeap, 0, APCContext);
+    }
 
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)
@@ -1053,6 +1102,7 @@ MsafdSendTo(
     RemoteAddress = (PTRANSPORT_ADDRESS)Buffer;
 
     if (SocketAddressLength > 128 - sizeof(TRANSPORT_ADDRESS)) {
+        NtClose(SockEvent);
         *lpErrno = WSAEFAULT;
         return SOCKET_ERROR;
     }
@@ -1104,6 +1154,7 @@ MsafdSendTo(
             APCContext->lpOverlapped = lpOverlapped;
             ReferenceSocket(Socket);
             APCContext->lpSocket = Socket;
+            MsafdStayLoaded();
             APCContext->lpRemoteAddress = RemoteAddress;
             Event = NULL;
         }
@@ -1141,6 +1192,13 @@ MsafdSendTo(
                                    sizeof(SendInfo),
                                    NULL,
                                    0);
+
+    if (APCFunction && NT_ERROR(Status))
+    {
+        /* The request failed at once, so the APC does not run */
+        DereferenceSocket(APCContext->lpSocket);
+        HeapFree(GlobalHeap, 0, APCContext);
+    }
 
     /* Wait for completion if not overlapped */
     if (!lpOverlapped && Status == STATUS_PENDING)

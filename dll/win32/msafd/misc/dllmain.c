@@ -729,6 +729,28 @@ TranslateNtStatusError(NTSTATUS Status)
     }
 }
 
+/*
+ * An APC of ours runs when its thread next waits alertably, which can be long
+ * after WSACleanup() released this DLL. Nothing can release a reference after
+ * the last APC returned, so the DLL stays for good once it queues one.
+ */
+VOID
+MsafdStayLoaded(VOID)
+{
+    static LONG Pinned;
+    HMODULE hModule;
+
+    if (Pinned)
+        return;
+
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           (LPCWSTR)MsafdStayLoaded,
+                           &hModule))
+    {
+        Pinned = TRUE;
+    }
+}
+
 VOID
 MsafdWaitForAlert(
     _In_ HANDLE hObject)
@@ -2887,6 +2909,7 @@ MsafdConnect(
         }
         APCContext->lpSocket = Handle;
         APCFunction = &MsafdConnectAPC;
+        MsafdStayLoaded();
 
         IOSB = &APCContext->IoStatusBlock;
     }
@@ -2914,6 +2937,10 @@ MsafdConnect(
         }
         else
         {
+            /* The request failed at once, so the APC does not run */
+            if (NT_ERROR(Status))
+                HeapFree(GlobalHeap, 0, APCContext);
+
             /* HACK: Allow APC to be processed */
             SleepEx(0, TRUE);
         }
@@ -4828,7 +4855,12 @@ MsafdInfoAPC(
     TRACE("MsafdInfoAPC(%p %lx %lx)\n", ApcContext, IoStatusBlock->Status, IoStatusBlock->Information);
 
     if (Context->lpCompletionRoutine)
-        Context->lpCompletionRoutine(IoStatusBlock->Status, IoStatusBlock->Information, Context->lpOverlapped, 0);
+    {
+        Context->lpCompletionRoutine(TranslateNtStatusError(IoStatusBlock->Status),
+                                     (DWORD)IoStatusBlock->Information,
+                                     Context->lpOverlapped,
+                                     0);
+    }
 
     /* Free IOCTL buffer */
     HeapFree(GlobalHeap, 0, Context->lpInfoData);
@@ -4904,6 +4936,7 @@ GetSocketInformation(PSOCKET_INFORMATION Socket,
         APCContext->lpOverlapped = Overlapped;
         APCContext->lpInfoData = InfoData;
         APCFunction = &MsafdInfoAPC;
+        MsafdStayLoaded();
 
         if (!CompletionRoutine)
             Event = Overlapped->hEvent;
@@ -4956,6 +4989,12 @@ GetSocketInformation(PSOCKET_INFORMATION Socket,
     {
         /* When using APC, this will be freed by the APC function */
         HeapFree(GlobalHeap, 0, InfoData);
+    }
+    else if (NT_ERROR(Status))
+    {
+        /* The request failed at once, so the APC does not run */
+        HeapFree(GlobalHeap, 0, InfoData);
+        HeapFree(GlobalHeap, 0, APCContext);
     }
 
     return TranslateNtStatusError(Status);
@@ -5044,6 +5083,7 @@ SetSocketInformation(PSOCKET_INFORMATION Socket,
         APCContext->lpOverlapped = Overlapped;
         APCContext->lpInfoData = InfoData;
         APCFunction = &MsafdInfoAPC;
+        MsafdStayLoaded();
 
         if (!CompletionRoutine)
             Event = Overlapped->hEvent;
@@ -5079,6 +5119,12 @@ SetSocketInformation(PSOCKET_INFORMATION Socket,
     {
         /* When using APC, this will be freed by the APC function */
         HeapFree(GlobalHeap, 0, InfoData);
+    }
+    else if (NT_ERROR(Status))
+    {
+        /* The request failed at once, so the APC does not run */
+        HeapFree(GlobalHeap, 0, InfoData);
+        HeapFree(GlobalHeap, 0, APCContext);
     }
 
     return TranslateNtStatusError(Status);

@@ -15,6 +15,7 @@ extern void func_cancelrace(void);
 extern void func_close(void);
 extern void func_closeaddr(void);
 extern void func_closerace(void);
+extern void func_completion(void);
 extern void func_connecttimeout(void);
 extern void func_duprace(void);
 extern void func_getaddrinfo(void);
@@ -63,6 +64,7 @@ const struct test winetest_testlist[] =
     { "close", func_close },
     { "closeaddr", func_closeaddr },
     { "closerace", func_closerace },
+    { "completion", func_completion },
     { "connecttimeout", func_connecttimeout },
     { "duprace", func_duprace },
     { "getaddrinfo", func_getaddrinfo },

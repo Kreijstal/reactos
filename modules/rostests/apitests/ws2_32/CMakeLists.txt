@@ -12,6 +12,7 @@ list(APPEND SOURCE
     close.c
     closeaddr.c
     closerace.c
+    completion.c
     connecttimeout.c
     duprace.c
     getaddrinfo.c

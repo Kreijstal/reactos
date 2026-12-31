@@ -567,6 +567,9 @@ MsafdReturnWithErrno(
 }
 
 VOID
+MsafdStayLoaded(VOID);
+
+VOID
 MsafdWaitForAlert(
     _In_ HANDLE hObject);
 
