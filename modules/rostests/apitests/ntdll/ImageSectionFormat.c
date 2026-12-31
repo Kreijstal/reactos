@@ -8,16 +8,28 @@
 #include "precomp.h"
 
 static UCHAR Buffer[0x1000];
-static HANDLE File;
+
+/* Every image gets a new file: what was mapped once may stay in memory */
+static HANDLE CreateImageFile(void)
+{
+    WCHAR TempPath[MAX_PATH], Path[MAX_PATH];
+    HANDLE File;
+    DWORD Written;
+
+    GetTempPathW(_countof(TempPath), TempPath);
+    GetTempFileNameW(TempPath, L"isf", 0, Path);
+    File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, 0, NULL, CREATE_ALWAYS,
+                       FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
+    ok(WriteFile(File, Buffer, sizeof(Buffer), &Written, NULL), "WriteFile failed: %lu\n", GetLastError());
+    return File;
+}
 
 static NTSTATUS CreateImage(PSECTION_IMAGE_INFORMATION Info)
 {
     NTSTATUS Status;
     HANDLE Section;
-    DWORD Written;
-
-    SetFilePointer(File, 0, NULL, FILE_BEGIN);
-    ok(WriteFile(File, Buffer, sizeof(Buffer), &Written, NULL), "WriteFile failed: %lu\n", GetLastError());
+    HANDLE File = CreateImageFile();
 
     Status = NtCreateSection(&Section, SECTION_QUERY | SECTION_MAP_READ, NULL, NULL, PAGE_READONLY, SEC_IMAGE, File);
     if (NT_SUCCESS(Status))
@@ -30,12 +42,44 @@ static NTSTATUS CreateImage(PSECTION_IMAGE_INFORMATION Info)
         }
         NtClose(Section);
     }
+    CloseHandle(File);
     return Status;
+}
+
+static void CheckContents(void)
+{
+    NTSTATUS Status;
+    HANDLE Section;
+    HANDLE File = CreateImageFile();
+    PUCHAR Base = NULL;
+    SIZE_T ViewSize = 0;
+
+    Status = NtCreateSection(&Section, SECTION_QUERY | SECTION_MAP_READ, NULL, NULL, PAGE_READONLY, SEC_IMAGE, File);
+    ok(Status == STATUS_SUCCESS, "NtCreateSection failed: 0x%lx\n", Status);
+    if (!NT_SUCCESS(Status))
+    {
+        CloseHandle(File);
+        return;
+    }
+    Status = NtMapViewOfSection(Section, NtCurrentProcess(), (PVOID *)&Base, 0, 0, NULL, &ViewSize, ViewShare, 0, PAGE_READONLY);
+    ok(NT_SUCCESS(Status), "NtMapViewOfSection failed: 0x%lx\n", Status);
+    if (NT_SUCCESS(Status))
+    {
+        ok(Base[0x300] == 0, "After the headers: 0x%x\n", Base[0x300]);
+        ok(Base[0xfff] == 0, "End of the headers page: 0x%x\n", Base[0xfff]);
+        ok(Base[0x1000] == 0x22, "Start of the section: 0x%x\n", Base[0x1000]);
+        ok(Base[0x1040] == 0x33, "Data of the section: 0x%x\n", Base[0x1040]);
+        ok(Base[0x1060] == 0x11, "After the data: 0x%x\n", Base[0x1060]);
+        ok(Base[0x11ff] == 0x11, "End of the sector: 0x%x\n", Base[0x11ff]);
+        ok(Base[0x1200] == 0, "After the sector: 0x%x\n", Base[0x1200]);
+        NtUnmapViewOfSection(NtCurrentProcess(), Base);
+    }
+    NtClose(Section);
+    CloseHandle(File);
 }
 
 START_TEST(ImageSectionFormat)
 {
-    WCHAR TempPath[MAX_PATH], Path[MAX_PATH];
     SECTION_IMAGE_INFORMATION Info;
     PIMAGE_DOS_HEADER DosHeader = (PIMAGE_DOS_HEADER)Buffer;
     PIMAGE_NT_HEADERS NtHeaders = (PIMAGE_NT_HEADERS)(Buffer + 0x80);
@@ -44,14 +88,6 @@ START_TEST(ImageSectionFormat)
     WORD Machine = RtlImageNtHeader(GetModuleHandleW(NULL))->FileHeader.Machine;
     NTSTATUS Status, Expected;
     UINT i;
-
-    GetTempPathW(_countof(TempPath), TempPath);
-    GetTempFileNameW(TempPath, L"isf", 0, Path);
-    File = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE, 0, NULL, CREATE_ALWAYS,
-                       FILE_FLAG_DELETE_ON_CLOSE, NULL);
-    ok(File != INVALID_HANDLE_VALUE, "CreateFile failed: %lu\n", GetLastError());
-    if (File == INVALID_HANDLE_VALUE)
-        return;
 
     DosHeader->e_magic = IMAGE_DOS_SIGNATURE;
     DosHeader->e_lfanew = 0x80;
@@ -89,6 +125,24 @@ START_TEST(ImageSectionFormat)
     ok(Info.CheckSum == 0x12345678, "CheckSum 0x%lx\n", Info.CheckSum);
 #endif
 
+    /* A section begins in the file at a multiple of 0x200, and is read up to one */
+    SectionHeader->PointerToRawData = 0x440;
+    SectionHeader->SizeOfRawData = 0x20;
+    NtHeaders->OptionalHeader.SizeOfHeaders = 0x300;
+    FillMemory(Buffer + 0x300, sizeof(Buffer) - 0x300, 0x11);
+    FillMemory(Buffer + 0x400, 0x40, 0x22);
+    FillMemory(Buffer + 0x440, 0x20, 0x33);
+    CheckContents();
+
+    /* The image has to be large enough for its sections */
+    NtHeaders->OptionalHeader.SizeOfImage = 0x1000;
+    Status = CreateImage(NULL);
+    ok(Status == STATUS_INVALID_IMAGE_FORMAT, "SizeOfImage 0x1000: 0x%lx\n", Status);
+    NtHeaders->OptionalHeader.SizeOfImage = 0x1001;
+    Status = CreateImage(NULL);
+    ok(Status == STATUS_SUCCESS, "SizeOfImage 0x1001: 0x%lx\n", Status);
+    NtHeaders->OptionalHeader.SizeOfImage = 0x2000;
+
     /* Code for other processors, or for none */
     NtHeaders->FileHeader.Machine = 0xdead;
     Status = CreateImage(NULL);
@@ -114,6 +168,4 @@ START_TEST(ImageSectionFormat)
         Status = CreateImage(NULL);
         ok(Status == Expected, "NE type %u: 0x%lx\n", i, Status);
     }
-
-    CloseHandle(File);
 }

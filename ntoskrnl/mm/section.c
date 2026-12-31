@@ -395,6 +395,9 @@ MiWritePage(PMM_SECTION_SEGMENT Segment,
 }
 
 
+/* Image sections begin at a multiple of this in the file */
+#define IMAGE_SECTOR_SIZE 0x200
+
 /*
  * Tells which kind of program has another signature than PE: Win16, OS/2, or
  * something that only MS-DOS can run.
@@ -457,7 +460,6 @@ NTSTATUS NTAPI PeFmtCreateSection(IN CONST VOID * FileHeader,
     LARGE_INTEGER lnOffset;
     PVOID pBuffer;
     SIZE_T nPrevVirtualEndOfSegment = 0;
-    ULONG nFileSizeOfHeaders = 0;
     ULONG i;
     ULONG AlignedLength;
 
@@ -965,9 +967,6 @@ l_ReadHeaderFromFile:
 
 //  ASSERT(IsAligned(cbHeadersSize, nFileAlignment));
 
-    if(!AlignUp(&nFileSizeOfHeaders, cbHeadersSize, nFileAlignment))
-        DIE(("Cannot align the size of the section headers\n"));
-
     nPrevVirtualEndOfSegment = ALIGN_UP_BY(cbHeadersSize, nSectionAlignment);
     if (nPrevVirtualEndOfSegment < cbHeadersSize)
         DIE(("Cannot align the size of the section headers\n"));
@@ -975,7 +974,8 @@ l_ReadHeaderFromFile:
     pssSegments[0].Image.FileOffset = 0;
     pssSegments[0].Protection = PAGE_READONLY;
     pssSegments[0].Length.QuadPart = nPrevVirtualEndOfSegment;
-    pssSegments[0].RawLength.QuadPart = nFileSizeOfHeaders;
+    /* What follows SizeOfHeaders in the file is not visible in memory */
+    pssSegments[0].RawLength.QuadPart = cbHeadersSize;
     pssSegments[0].Image.VirtualAddress = 0;
     pssSegments[0].Image.Characteristics = 0;
     pssSegments[0].WriteCopy = TRUE;
@@ -1021,6 +1021,11 @@ l_ReadHeaderFromFile:
             /* conversion */
             pssSegments[i].Image.FileOffset = pishSectionHeaders[i].PointerToRawData;
             pssSegments[i].RawLength.QuadPart = pishSectionHeaders[i].SizeOfRawData;
+
+            /* Like Windows, read a section from the start of the disk sector
+             * it begins in; packed programs depend on it */
+            pssSegments[i].RawLength.QuadPart += pssSegments[i].Image.FileOffset % IMAGE_SECTOR_SIZE;
+            pssSegments[i].Image.FileOffset -= pssSegments[i].Image.FileOffset % IMAGE_SECTOR_SIZE;
         }
         else
         {
@@ -1060,6 +1065,15 @@ l_ReadHeaderFromFile:
         nPrevVirtualEndOfSegment = (ULONG_PTR)(pssSegments[i].Image.VirtualAddress + pssSegments[i].Length.QuadPart);
         if (nPrevVirtualEndOfSegment < pssSegments[i].Image.VirtualAddress)
             DIE(("The image is too large\n"));
+    }
+
+    /* The sections have to fit into the size the image claims to have */
+    if (nSectionAlignment >= PAGE_SIZE &&
+        ImageSectionObject->ImageSize != 0 &&
+        nPrevVirtualEndOfSegment > PAGE_ROUND_UP((SIZE_T)ImageSectionObject->ImageSize))
+    {
+        DIE(("The sections end at %Ix, after SizeOfImage %x\n",
+             nPrevVirtualEndOfSegment, ImageSectionObject->ImageSize));
     }
 
     if (nSectionAlignment < PAGE_SIZE)
@@ -4146,6 +4160,20 @@ ExeFmtpCreateImageSection(PFILE_OBJECT FileObject,
                 LastSegment->Image.FileOffset + LastSegment->RawLength.QuadPart,
                 EndOfFile.QuadPart);
         return STATUS_INVALID_IMAGE_FORMAT;
+    }
+
+    /* Sections are read up to the end of their last disk sector, as far as
+     * the file goes. The first segment is the headers. */
+    for (i = 1; i < ImageSectionObject->NrSegments; i++)
+    {
+        PMM_SECTION_SEGMENT Segment = &ImageSectionObject->Segments[i];
+        LONGLONG RawEnd = Segment->Image.FileOffset + Segment->RawLength.QuadPart;
+
+        if (Segment->RawLength.QuadPart == 0 || RawEnd >= EndOfFile.QuadPart)
+            continue;
+
+        RawEnd = min(ALIGN_UP_BY((ULONG64)RawEnd, IMAGE_SECTOR_SIZE), (ULONG64)EndOfFile.QuadPart);
+        Segment->RawLength.QuadPart = RawEnd - Segment->Image.FileOffset;
     }
 
     /* A flat image maps the file 1:1; what lies past its end reads as zeroes */
