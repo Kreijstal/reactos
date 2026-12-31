@@ -174,8 +174,10 @@ CmpDelayCloseWorker(IN PVOID Context)
     }
     else
     {
-        /* We didn't process all things, so reschedule for the next time */
-        CmpArmDelayedCloseTimer();
+        /* We didn't process all things: go on at once, letting others at the
+           locks in between. Waiting for the timer again would let the list
+           grow without limit while many keys are being used. */
+        ExQueueWorkItem(&CmpDelayCloseWorkItem, DelayedWorkQueue);
     }
 
     /* Release the delayed close table lock */
@@ -359,7 +361,7 @@ CmpDelayDerefKeyControlBlock(IN PCM_KEY_CONTROL_BLOCK Kcb)
     {
         /* Yes, we have no work item, setup the interval */
         CmpDelayDerefKCBWorkItemActive = TRUE;
-        Timeout.QuadPart = CmpDelayDerefKCBIntervalInSeconds * -10000000;
+        Timeout.QuadPart = Int32x32To64(CmpDelayDerefKCBIntervalInSeconds, -10000000);
         KeSetTimer(&CmpDelayDerefKCBTimer, Timeout, &CmpDelayDerefKCBDpc);
     }
 
@@ -378,7 +380,7 @@ CmpArmDelayedCloseTimer(VOID)
     CmpDelayCloseWorkItemActive = TRUE;
 
     /* Setup the interval */
-    Timeout.QuadPart = CmpDelayCloseIntervalInSeconds * -10000000;
+    Timeout.QuadPart = Int32x32To64(CmpDelayCloseIntervalInSeconds, -10000000);
     KeSetTimer(&CmpDelayCloseTimer, Timeout, &CmpDelayCloseDpc);
 }
 
