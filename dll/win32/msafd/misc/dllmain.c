@@ -5252,7 +5252,7 @@ BOOLEAN SockCreateOrReferenceAsyncThread(VOID)
 {
     HANDLE hAsyncThread;
     DWORD AsyncThreadId;
-    HANDLE AsyncEvent;
+    HMODULE hModule;
     OBJECT_HANDLE_FLAG_INFORMATION HandleFlags;
     NTSTATUS Status;
 
@@ -5284,20 +5284,33 @@ BOOLEAN SockCreateOrReferenceAsyncThread(VOID)
                                         sizeof(HandleFlags));
     }
 
-    /* Create the Async Event */
-    Status = NtCreateEvent(&AsyncEvent,
-                           EVENT_ALL_ACCESS,
-                           NULL,
-                           NotificationEvent,
-                           FALSE);
+    /*
+     * The thread needs this DLL as long as it runs: WSACleanup() unloads the
+     * provider, and the requests that end with the last socket still wake the
+     * thread up afterwards.
+     */
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            (LPCWSTR)SockAsyncThread,
+                            &hModule))
+    {
+        ERR("Failed to reference the DLL: %lu\n", GetLastError());
+        return FALSE;
+    }
 
     /* Create the Async Thread */
     hAsyncThread = CreateThread(NULL,
                                 0,
                                 SockAsyncThread,
-                                NULL,
+                                hModule,
                                 0,
                                 &AsyncThreadId);
+
+    if (!hAsyncThread)
+    {
+        ERR("Failed to create the thread: %lu\n", GetLastError());
+        FreeLibrary(hModule);
+        return FALSE;
+    }
 
     /* Close the Handle */
     NtClose(hAsyncThread);
@@ -5340,6 +5353,7 @@ SockAsyncThread(PVOID ThreadParam)
     } while ((Status != STATUS_TIMEOUT));
 
     /* The Thread has Ended */
+    FreeLibraryAndExitThread(ThreadParam, 0);
     return 0;
 }
 

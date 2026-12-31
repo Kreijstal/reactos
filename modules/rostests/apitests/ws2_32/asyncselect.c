@@ -204,14 +204,60 @@ static void Test_ReadWhilePosting(void)
     Table.lpWSPCloseSocket(Listener, &Error);
 }
 
-static void RunPosting(void)
+/*
+ * WSACleanup() unloads the provider. The request that waits for the events of
+ * the socket ends with the last handle of the socket, on a thread of the
+ * provider. A second handle makes sure that this is after the cleanup.
+ */
+static void Test_Cleanup(void)
+{
+    SOCKET Client, Server;
+    HANDLE Handle;
+    WSADATA Data;
+    HWND hwnd;
+    char Byte;
+    int i;
+
+    hwnd = CreateWindowExW(0, L"static", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
+    ok(hwnd != NULL, "CreateWindowEx failed: %lu\n", GetLastError());
+
+    for (i = 0; i < 3; i++)
+    {
+        /* The first time it is started already */
+        if (i > 0)
+            ok(WSAStartup(MAKEWORD(2, 2), &Data) == 0, "%d: WSAStartup failed\n", i);
+
+        Handle = NULL;
+        if (CreatePair(&Client, &Server))
+        {
+            ok(WSAAsyncSelect(Server, hwnd, WM_ASYNC, FD_READ) == 0, "%d: WSAAsyncSelect: %d\n", i, WSAGetLastError());
+            Byte = (char)i;
+            ok(send(Client, &Byte, 1, 0) == 1, "%d: send: %d\n", i, WSAGetLastError());
+            ok(WaitForMessage(hwnd, FD_READ, 3000), "%d: no FD_READ message\n", i);
+            Byte = (char)~i;
+            ok(recv(Server, &Byte, 1, 0) == 1 && Byte == (char)i, "%d: recv: %d\n", i, WSAGetLastError());
+            ok(DuplicateHandle(GetCurrentProcess(), (HANDLE)Server, GetCurrentProcess(), &Handle,
+                               0, FALSE, DUPLICATE_SAME_ACCESS), "%d: DuplicateHandle: %lu\n", i, GetLastError());
+            closesocket(Client);
+            closesocket(Server);
+        }
+        ok(WSACleanup() == 0, "%d: WSACleanup: %d\n", i, WSAGetLastError());
+        Sleep(100);
+        if (Handle)
+            CloseHandle(Handle);
+        Sleep(200);
+    }
+    DestroyWindow(hwnd);
+}
+
+static void RunChild(PCSTR Name)
 {
     char Path[MAX_PATH], CommandLine[MAX_PATH + 30];
     STARTUPINFOA Startup = { sizeof(Startup) };
     PROCESS_INFORMATION Info;
 
     GetModuleFileNameA(NULL, Path, sizeof(Path));
-    sprintf(CommandLine, "\"%s\" asyncselect posting", Path);
+    sprintf(CommandLine, "\"%s\" asyncselect %s", Path, Name);
     if (!CreateProcessA(NULL, CommandLine, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Info))
     {
         ok(0, "CreateProcess failed: %lu\n", GetLastError());
@@ -241,7 +287,13 @@ START_TEST(asyncselect)
         WSACleanup();
         return;
     }
-    RunPosting();
+    if (strstr(GetCommandLineA(), " cleanup"))
+    {
+        Test_Cleanup();
+        return;
+    }
+    RunChild("posting");
+    RunChild("cleanup");
 
     hwnd = CreateWindowExW(0, L"static", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL);
     ok(hwnd != NULL, "CreateWindowEx failed: %lu\n", GetLastError());
