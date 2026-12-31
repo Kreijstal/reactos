@@ -671,11 +671,9 @@ FUNC KiXmmException
     test eax, eax
     jge KiXmmExit
 
-    /* Dispatch the exception */
-    mov r8d, [rbp + KTRAP_FRAME_MxCsr]
-    DispatchException eax, 2, 0, r8, 0
-
-    // FIXME: STATUS_FLOAT_MULTIPLE_TRAPS / STATUS_FLOAT_MULTIPLE_FAULTS
+    /* Dispatch the exception. DispatchException clears r8. */
+    mov ecx, [rbp + KTRAP_FRAME_MxCsr]
+    DispatchException eax, 2, 0, rcx, 0
 
 KiXmmExit:
     /* Return, delivering pending user APCs like KiExceptionExit */

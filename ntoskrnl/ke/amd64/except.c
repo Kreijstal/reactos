@@ -1085,5 +1085,9 @@ KiXmmExceptionHandler(
         ASSERT(FALSE);
     }
 
+    /* 32-bit code gets the code a 32-bit system has for all of them */
+    if (TrapFrame->SegCs == (KGDT64_R3_CMCODE | RPL_MASK))
+        ExceptionCode = STATUS_FLOAT_MULTIPLE_TRAPS;
+
     return ExceptionCode;
 }

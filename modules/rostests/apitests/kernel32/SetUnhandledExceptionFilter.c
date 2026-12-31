@@ -80,6 +80,8 @@ static LONG WINAPI ExceptionFilterSSEException(LPEXCEPTION_POINTERS exp)
 #else
     ULONG ExpectedExceptionCode = STATUS_FLOAT_MULTIPLE_TRAPS;
 #endif
+    ULONG MxCsr;
+    BOOL IsWow64 = FALSE;
 
     trace("Exception raised while dividing by 0.\n");
 
@@ -92,6 +94,19 @@ static LONG WINAPI ExceptionFilterSSEException(LPEXCEPTION_POINTERS exp)
     }
 
     ok((ctx->ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL, "Context does not contain control register.\n");
+
+    /* A 64-bit kernel passes MXCSR too */
+#ifdef _M_IX86
+    MxCsr = *(PULONG)&ctx->ExtendedRegisters[24];
+    IsWow64Process(GetCurrentProcess(), &IsWow64);
+#else
+    MxCsr = ctx->MxCsr;
+    IsWow64 = TRUE;
+#endif
+    ok(rec->NumberParameters == (IsWow64 ? 2 : 1), "Got %lu parameters\n", rec->NumberParameters);
+    ok(rec->ExceptionInformation[0] == 0, "Got 0x%Ix\n", rec->ExceptionInformation[0]);
+    if (rec->NumberParameters == 2)
+        ok(rec->ExceptionInformation[1] == MxCsr, "Got 0x%Ix, expected 0x%lx\n", rec->ExceptionInformation[1], MxCsr);
 
     ExceptionCaught = TRUE;
 
