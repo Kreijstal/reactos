@@ -373,8 +373,8 @@ WaitForRemoteDatabaseSemaphore(IN PDEVICE_EXTENSION DeviceExtension)
     NTSTATUS Status;
     LARGE_INTEGER Timeout;
 
-    /* Wait for 7 minutes */
-    Timeout.QuadPart = 0xFA0A1F00;
+    /* Wait for 10 seconds. A positive time would be a date, and that one is long over */
+    Timeout.QuadPart = Int32x32To64(-10, 10000000);
     Status = KeWaitForSingleObject(&(DeviceExtension->RemoteDatabaseLock), Executive, KernelMode, FALSE, &Timeout);
     if (Status != STATUS_TIMEOUT)
     {
@@ -761,6 +761,7 @@ ReconcileThisDatabaseWithMasterWorker(IN PVOID Parameter)
         DatabaseHandle = OpenRemoteDatabase(DeviceInformation, TRUE);
         if (DatabaseHandle == 0)
         {
+            ZwClose(Handle);
             KeReleaseSemaphore(&DeviceExtension->DeviceLock, IO_NO_INCREMENT, 1, FALSE);
             goto ReleaseRDS;
         }
@@ -1371,6 +1372,15 @@ QueryVolumeName(IN HANDLE RootDirectory,
         return Status;
     }
 
+    /* Any other kind of reparse point has no volume name */
+    if (ReparseDataBuffer->ReparseTag != IO_REPARSE_TAG_MOUNT_POINT ||
+        ReparseDataBuffer->MountPointReparseBuffer.SubstituteNameLength < sizeof(WCHAR))
+    {
+        FreePool(ReparseDataBuffer);
+        ZwClose(Handle);
+        return STATUS_INVALID_PARAMETER;
+    }
+
     /* Check that name can fit in buffer */
     if (ReparseDataBuffer->MountPointReparseBuffer.SubstituteNameLength + sizeof(UNICODE_NULL) > SymbolicName->MaximumLength)
     {
@@ -1444,6 +1454,7 @@ QueryVolumeName(IN HANDLE RootDirectory,
 
     if (!NT_SUCCESS(Status))
     {
+        FreePool(FileNameInfo);
         return Status;
     }
 
@@ -1453,6 +1464,7 @@ QueryVolumeName(IN HANDLE RootDirectory,
     VolumeName->Buffer = AllocatePool(VolumeName->MaximumLength);
     if (!VolumeName->Buffer)
     {
+        FreePool(FileNameInfo);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
@@ -1691,159 +1703,6 @@ ReconcileAllDatabasesWithMaster(IN PDEVICE_EXTENSION DeviceExtension)
 /*
  * @implemented
  */
-VOID
-NTAPI
-CreateRemoteDatabaseWorker(IN PDEVICE_OBJECT DeviceObject,
-                           IN PVOID Context)
-{
-    NTSTATUS Status;
-    HANDLE Database = 0;
-    UNICODE_STRING DatabaseName;
-    PMIGRATE_WORK_ITEM WorkItem;
-    IO_STATUS_BLOCK IoStatusBlock;
-    OBJECT_ATTRIBUTES ObjectAttributes;
-    PDEVICE_INFORMATION DeviceInformation;
-
-    UNREFERENCED_PARAMETER(DeviceObject);
-
-    /* Extract context */
-    WorkItem = Context;
-    DeviceInformation = WorkItem->DeviceInformation;
-
-    /* Reconstruct appropriate string */
-    DatabaseName.Length = 0;
-    DatabaseName.MaximumLength = DeviceInformation->DeviceName.Length
-                                 + RemoteDatabase.Length
-                                 + sizeof(UNICODE_NULL);
-    DatabaseName.Buffer = AllocatePool(DatabaseName.MaximumLength);
-    if (DatabaseName.Buffer == NULL)
-    {
-        Status = STATUS_INSUFFICIENT_RESOURCES;
-        goto Cleanup;
-    }
-
-    /* Create the required folder (in which the database will be stored
-     * \System Volume Information at root of the volume
-     */
-    Status = RtlCreateSystemVolumeInformationFolder(&(DeviceInformation->DeviceName));
-    if (!NT_SUCCESS(Status))
-    {
-        goto Cleanup;
-    }
-
-    /* Finish initiating strings */
-    RtlAppendUnicodeStringToString(&DatabaseName, &DeviceInformation->DeviceName);
-    RtlAppendUnicodeStringToString(&DatabaseName, &RemoteDatabase);
-    DatabaseName.Buffer[DatabaseName.Length / sizeof(WCHAR)] = UNICODE_NULL;
-
-    /* Create database */
-    InitializeObjectAttributes(&ObjectAttributes,
-                               &DatabaseName,
-                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                               NULL,
-                               NULL);
-
-    Status = IoCreateFile(&Database,
-                          SYNCHRONIZE | READ_CONTROL | FILE_WRITE_ATTRIBUTES |
-                          FILE_READ_ATTRIBUTES | FILE_WRITE_EA | FILE_READ_EA |
-                          FILE_APPEND_DATA | FILE_WRITE_DATA | FILE_READ_DATA,
-                          &ObjectAttributes,
-                          &IoStatusBlock,
-                          NULL,
-                          FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_HIDDEN,
-                          0,
-                          FILE_CREATE,
-                          FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT,
-                          NULL,
-                          0,
-                          CreateFileTypeNone,
-                          NULL,
-                          IO_STOP_ON_SYMLINK | IO_NO_PARAMETER_CHECKING);
-    if (!NT_SUCCESS(Status))
-    {
-        if (Status == STATUS_STOPPED_ON_SYMLINK)
-        {
-            DPRINT1("Attempt to exploit CVE-2015-1769. See CORE-10216\n");
-        }
-
-        Database = 0;
-        goto Cleanup;
-    }
-
-Cleanup:
-    if (DatabaseName.Buffer)
-    {
-        FreePool(DatabaseName.Buffer);
-    }
-
-    if (NT_SUCCESS(Status))
-    {
-        DeviceInformation->Migrated = 1;
-    }
-    else if (Database != 0)
-    {
-        ZwClose(Database);
-    }
-
-    IoFreeWorkItem(WorkItem->WorkItem);
-
-    WorkItem->WorkItem = NULL;
-    WorkItem->Status = Status;
-    WorkItem->Database = Database;
-
-    KeSetEvent(WorkItem->Event, 0, FALSE);
-}
-
-/*
- * @implemented
- */
-NTSTATUS
-CreateRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
-                     IN OUT PHANDLE Database)
-{
-    KEVENT Event;
-    NTSTATUS Status;
-    PMIGRATE_WORK_ITEM WorkItem;
-
-    KeInitializeEvent(&Event, NotificationEvent, FALSE);
-
-    /* Allocate a work item dedicated to migration */
-    WorkItem = AllocatePool(sizeof(MIGRATE_WORK_ITEM));
-    if (!WorkItem)
-    {
-        *Database = 0;
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    RtlZeroMemory(WorkItem, sizeof(MIGRATE_WORK_ITEM));
-    WorkItem->Event = &Event;
-    WorkItem->DeviceInformation = DeviceInformation;
-    WorkItem->WorkItem = IoAllocateWorkItem(DeviceInformation->DeviceExtension->DeviceObject);
-    if (!WorkItem->WorkItem)
-    {
-        FreePool(WorkItem);
-        *Database = 0;
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    /* And queue it */
-    IoQueueWorkItem(WorkItem->WorkItem,
-                    CreateRemoteDatabaseWorker,
-                    DelayedWorkQueue,
-                    WorkItem);
-
-    KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
-    Status = WorkItem->Status;
-
-    *Database = (NT_SUCCESS(Status) ? WorkItem->Database : 0);
-
-    FreePool(WorkItem);
-    return Status;
-}
-
-/*
- * @implemented
- */
 HANDLE
 OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
                    IN BOOLEAN MigrateDatabase)
@@ -1886,7 +1745,7 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     /* Only a migration may create the database, with its folder: a mere
      * open, as when a volume is reconciled, must not write to a volume that
      * has none, such as a FAT one */
-    CreateDisposition = (MigrateDatabase && DeviceInformation->Migrated == 0) ? FILE_OPEN_IF : FILE_OPEN;
+    CreateDisposition = MigrateDatabase ? FILE_OPEN_IF : FILE_OPEN;
     if (CreateDisposition == FILE_OPEN_IF)
     {
         Status = RtlCreateSystemVolumeInformationFolder(&DeviceInformation->DeviceName);
@@ -1919,10 +1778,9 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
         DPRINT1("Attempt to exploit CVE-2015-1769. See CORE-10216\n");
     }
 
-    /* If base it to be migrated and was opened successfully, go ahead */
-    if (MigrateDatabase && NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status))
     {
-        CreateRemoteDatabase(DeviceInformation, &Database);
+        Database = 0;
     }
 
     IoSetThreadHardErrorMode(PreviousMode);
@@ -2110,7 +1968,7 @@ DeleteNoDriveLetterEntryRoutine(IN PWSTR ValueName,
     }
 
     /* And then, if unique ID matching, delete entry */
-    if (RtlCompareMemory(UniqueId->UniqueId, ValueData, ValueLength) != ValueLength)
+    if (RtlCompareMemory(UniqueId->UniqueId, ValueData, ValueLength) == ValueLength)
     {
         RtlDeleteRegistryValue(RTL_REGISTRY_ABSOLUTE,
                                DatabasePath,

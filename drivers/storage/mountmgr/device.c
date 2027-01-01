@@ -1680,6 +1680,18 @@ MountMgrVolumeArrivalNotification(IN PDEVICE_EXTENSION DeviceExtension,
     return Status;
 }
 
+/* Checks that a name or an ID lies in the input buffer */
+static
+BOOLEAN
+IsInInputBuffer(IN PIO_STACK_LOCATION Stack,
+                IN ULONG Offset,
+                IN USHORT Length)
+{
+    ULONG InputLength = Stack->Parameters.DeviceIoControl.InputBufferLength;
+
+    return (Length <= InputLength && Offset <= InputLength - Length);
+}
+
 /*
  * @implemented
  */
@@ -1737,8 +1749,9 @@ MountMgrQueryPoints(IN PDEVICE_EXTENSION DeviceExtension,
     }
 
     /* We can't go beyond */
-    if (((ULONG)MountPoint->SymbolicLinkNameLength + MountPoint->UniqueIdLength +
-        MountPoint->DeviceNameLength) > Stack->Parameters.DeviceIoControl.InputBufferLength)
+    if (!IsInInputBuffer(Stack, MountPoint->SymbolicLinkNameOffset, MountPoint->SymbolicLinkNameLength) ||
+        !IsInInputBuffer(Stack, MountPoint->UniqueIdOffset, MountPoint->UniqueIdLength) ||
+        !IsInInputBuffer(Stack, MountPoint->DeviceNameOffset, MountPoint->DeviceNameLength))
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -1896,10 +1909,11 @@ MountMgrDeletePoints(IN PDEVICE_EXTENSION DeviceExtension,
         if (Link == 0 && !CreateNoDrive)
         {
             /* Then, delete everything */
-            UniqueId = AllocatePool(MountPoints->MountPoints[Link].UniqueIdLength);
+            UniqueId = AllocatePool(MountPoints->MountPoints[Link].UniqueIdLength + sizeof(MOUNTDEV_UNIQUE_ID));
             if (UniqueId)
             {
-                RtlCopyMemory(UniqueId,
+                UniqueId->UniqueIdLength = MountPoints->MountPoints[Link].UniqueIdLength;
+                RtlCopyMemory(UniqueId->UniqueId,
                               (PMOUNTDEV_UNIQUE_ID)((ULONG_PTR)MountPoints + MountPoints->MountPoints[Link].UniqueIdOffset),
                               MountPoints->MountPoints[Link].UniqueIdLength);
 
@@ -2020,6 +2034,7 @@ MountMgrVolumeMountPointChanged(IN PDEVICE_EXTENSION DeviceExtension,
     POBJECT_NAME_INFORMATION ObjectNameInfoPtr = NULL;
     UNICODE_STRING SourceVolumeName, TargetDeviceName;
 
+    SourceDeviceName->Buffer = NULL;
     Stack = IoGetCurrentIrpStackLocation(Irp);
 
     /* Validate input */
@@ -2030,8 +2045,15 @@ MountMgrVolumeMountPointChanged(IN PDEVICE_EXTENSION DeviceExtension,
 
     VolumeMountPoint = (PMOUNTMGR_VOLUME_MOUNT_POINT)Irp->AssociatedIrp.SystemBuffer;
 
-    if (((ULONG)VolumeMountPoint->SourceVolumeNameLength + VolumeMountPoint->TargetVolumeNameLength) <
-        Stack->Parameters.DeviceIoControl.InputBufferLength)
+    if (!IsInInputBuffer(Stack, VolumeMountPoint->SourceVolumeNameOffset, VolumeMountPoint->SourceVolumeNameLength) ||
+        !IsInInputBuffer(Stack, VolumeMountPoint->TargetVolumeNameOffset, VolumeMountPoint->TargetVolumeNameLength))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* Names are made of whole characters, at even addresses */
+    if ((VolumeMountPoint->SourceVolumeNameOffset | VolumeMountPoint->SourceVolumeNameLength |
+         VolumeMountPoint->TargetVolumeNameOffset | VolumeMountPoint->TargetVolumeNameLength) & 1)
     {
         return STATUS_INVALID_PARAMETER;
     }
@@ -2220,6 +2242,15 @@ Cleanup:
         ObDereferenceObject(FileObject);
     }
 
+    ZwClose(Handle);
+
+    /* The caller gets the name only together with the others */
+    if (!NT_SUCCESS(Status) && SourceDeviceName->Buffer)
+    {
+        FreePool(SourceDeviceName->Buffer);
+        SourceDeviceName->Buffer = NULL;
+    }
+
     return Status;
 }
 
@@ -2305,6 +2336,10 @@ MountMgrVolumeMountPointCreated(IN PDEVICE_EXTENSION DeviceExtension,
             FreePool(SourceSymbolicName.Buffer);
             return Status;
         }
+    }
+    else
+    {
+        FreePool(LinkTarget.Buffer);
     }
 
     FreePool(SourceDeviceName.Buffer);
@@ -2414,7 +2449,7 @@ MountMgrVolumeMountPointCreated(IN PDEVICE_EXTENSION DeviceExtension,
             FreePool(UniqueId);
             FreePool(SourceSymbolicName.Buffer);
             CloseRemoteDatabase(RemoteDatabase);
-            return Status;
+            return STATUS_INSUFFICIENT_RESOURCES;
         }
 
         /* To associate it with the device */
@@ -2545,6 +2580,10 @@ MountMgrVolumeMountPointDeleted(IN PDEVICE_EXTENSION DeviceExtension,
             return Status;
         }
     }
+    else
+    {
+        FreePool(LinkTarget.Buffer);
+    }
 
     FreePool(SourceDeviceName.Buffer);
 
@@ -2592,7 +2631,7 @@ MountMgrVolumeMountPointDeleted(IN PDEVICE_EXTENSION DeviceExtension,
 
     /* Dereference ourselves */
     DatabaseEntry->EntryReferences--;
-    if (DatabaseEntry->EntryReferences == 0)
+    if (DatabaseEntry->EntryReferences != 0)
     {
         /* If we're still referenced, just update the entry */
         Status = WriteRemoteDatabaseEntry(RemoteDatabase, Offset, DatabaseEntry);

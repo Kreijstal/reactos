@@ -23,6 +23,58 @@ TraceMountPoint(
           (PWCHAR)((ULONG_PTR)MountPoints + MountPoint->DeviceNameOffset));
 }
 
+/* A name or an ID that is not in the input buffer */
+static
+VOID
+TestBadOffsets(
+    _In_ HANDLE MountMgrHandle)
+{
+    static const ULONG Offsets[] =
+    {
+        0x7FFFFFF0, 0xFFFFFFF0, 0xFFFFFFFE, 0x10000000,
+        sizeof(MOUNTMGR_MOUNT_POINT) + 2, sizeof(MOUNTMGR_MOUNT_POINT) + 16
+    };
+    struct
+    {
+        MOUNTMGR_MOUNT_POINT Point;
+        WCHAR Name[8];
+    } Input;
+    ULONG Buffer[1024];
+    DWORD BytesReturned, i, Field;
+    BOOL Ret;
+
+    for (Field = 0; Field < 3; ++Field)
+    {
+        for (i = 0; i < _countof(Offsets); ++i)
+        {
+            ZeroMemory(&Input, sizeof(Input));
+            if (Field == 0)
+            {
+                Input.Point.SymbolicLinkNameOffset = Offsets[i];
+                Input.Point.SymbolicLinkNameLength = sizeof(Input.Name);
+            }
+            else if (Field == 1)
+            {
+                Input.Point.UniqueIdOffset = Offsets[i];
+                Input.Point.UniqueIdLength = sizeof(Input.Name);
+            }
+            else
+            {
+                Input.Point.DeviceNameOffset = Offsets[i];
+                Input.Point.DeviceNameLength = sizeof(Input.Name);
+            }
+
+            SetLastError(0xdeadbeef);
+            Ret = DeviceIoControl(MountMgrHandle, IOCTL_MOUNTMGR_QUERY_POINTS,
+                                  &Input, sizeof(Input), Buffer, sizeof(Buffer),
+                                  &BytesReturned, NULL);
+            ok(!Ret, "Field %lu, offset 0x%lx: success\n", Field, Offsets[i]);
+            ok(GetLastError() == ERROR_INVALID_PARAMETER, "Field %lu, offset 0x%lx: error %lu\n",
+               Field, Offsets[i], GetLastError());
+        }
+    }
+}
+
 START_TEST(QueryPoints)
 {
     BOOL Ret;
@@ -112,5 +164,6 @@ START_TEST(QueryPoints)
     ok(LastError == ERROR_FILE_NOT_FOUND, "Unexpected failure: %lu\n", LastError);
 
 Done:
+    TestBadOffsets(MountMgrHandle);
     CloseHandle(MountMgrHandle);
 }

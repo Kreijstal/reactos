@@ -58,7 +58,6 @@ typedef struct _DEVICE_INFORMATION
     BOOLEAN NeedsReconcile;
     BOOLEAN NoDatabase;
     BOOLEAN SkipNotifications;
-    ULONG Migrated;
     LONG MountState;
     PVOID TargetDeviceNotificationEntry;
     ULONG_PTR NotificationId; // context of the target device notification
@@ -129,15 +128,6 @@ typedef struct _RECONCILE_WORK_ITEM
     PVOID Context;
     RECONCILE_WORK_ITEM_CONTEXT;
 } RECONCILE_WORK_ITEM, *PRECONCILE_WORK_ITEM;
-
-typedef struct _MIGRATE_WORK_ITEM
-{
-    PIO_WORKITEM WorkItem;
-    PDEVICE_INFORMATION DeviceInformation;
-    PKEVENT Event;
-    NTSTATUS Status;
-    HANDLE Database;
-} MIGRATE_WORK_ITEM, *PMIGRATE_WORK_ITEM;
 
 typedef struct _UNIQUE_ID_WORK_ITEM
 {
