@@ -1347,8 +1347,16 @@ wow64_NtCreateThread(UINT* pArgs)
                             &InitialTeb,
                             bCreateSuspended);
 
-    pClientId32->UniqueProcess = HandleToUlong(ClientId.UniqueProcess);
-    pClientId32->UniqueThread = HandleToUlong(ClientId.UniqueThread);
+    if (!NT_SUCCESS(Status))
+    {
+        return Status;
+    }
+
+    if (pClientId32)
+    {
+        pClientId32->UniqueProcess = HandleToUlong(ClientId.UniqueProcess);
+        pClientId32->UniqueThread = HandleToUlong(ClientId.UniqueThread);
+    }
     *phThread32 = HandleToUlong(hThread);
 
     return Status;

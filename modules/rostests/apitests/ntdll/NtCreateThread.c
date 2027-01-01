@@ -162,6 +162,39 @@ START_TEST(NtCreateThread)
     RtlFillMemory(&TestThreadStartupContext, sizeof(TestThreadStartupContext), 0xCC);
     InitializeTestContext(&Context);
 
+    /* A failure leaves the output alone */
+    ThreadHandle = UlongToHandle(0x55555555);
+    ClientId.UniqueProcess = ClientId.UniqueThread = UlongToHandle(0x55555555);
+    Status = NtCreateThread(&ThreadHandle,
+                            THREAD_ALL_ACCESS,
+                            NULL,
+                            NtCurrentThread(),
+                            &ClientId,
+                            &Context,
+                            &InitialTeb,
+                            TRUE);
+    ok(!NT_SUCCESS(Status), "Status = 0x%lx\n", Status);
+    ok_ptr(ThreadHandle, UlongToHandle(0x55555555));
+    ok_ptr(ClientId.UniqueProcess, UlongToHandle(0x55555555));
+    ok_ptr(ClientId.UniqueThread, UlongToHandle(0x55555555));
+
+    /* The client ID is optional */
+    Status = NtCreateThread(&ThreadHandle,
+                            THREAD_ALL_ACCESS,
+                            NULL,
+                            NtCurrentProcess(),
+                            NULL,
+                            &Context,
+                            &InitialTeb,
+                            TRUE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        NtTerminateThread(ThreadHandle, STATUS_SUCCESS);
+        WaitForSingleObject(ThreadHandle, INFINITE);
+        CloseHandle(ThreadHandle);
+    }
+
     Status = NtCreateThread(&ThreadHandle,
                             THREAD_ALL_ACCESS,
                             NULL,
