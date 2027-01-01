@@ -14,375 +14,347 @@
 
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(PAGE, Ext2QueryEa)
+#pragma alloc_text(PAGE, Ext2QueryEaSize)
+#pragma alloc_text(PAGE, Ext2ApplyEaList)
 #pragma alloc_text(PAGE, Ext2SetEa)
 #pragma alloc_text(PAGE, Ext2IsEaNameValid)
 #endif
 
-// Ea iterator
-struct EaIterator {
-	// Return only an entry
-	BOOLEAN ReturnSingleEntry;
+/*
+ * Linux keeps the attributes of programs in the "user" name space, only these are
+ * visible as EAs. The names stay as they are, but Windows programs can expect that
+ * upper and lower case make no difference.
+ */
 
-	// Is the buffer overflowing?
-	BOOL OverFlow;
-
-	// FILE_FULL_EA_INFORMATION output buffer
-	PFILE_FULL_EA_INFORMATION FullEa;
-	PFILE_FULL_EA_INFORMATION LastFullEa;
-
-	// UserBuffer's size
-	ULONG UserBufferLength;
-
-	// Remaining UserBuffer's size
-	ULONG RemainingUserBufferLength;
-
-	// Start scanning from this EA
-	ULONG EaIndex;
-
-	// Next EA index returned by Ext2IterateAllEa
-	ULONG EaIndexCounter;
-};
-
-static int Ext2IterateAllEa(struct ext4_xattr_ref *xattr_ref, struct ext4_xattr_item *item, BOOL is_last)
+static BOOLEAN
+Ext2IsSameEaName(
+    IN PCSTR    Name1,
+    IN PCSTR    Name2,
+    IN ULONG    Length
+)
 {
-	struct EaIterator *pEaIterator = xattr_ref->iter_arg;
-	ULONG EaEntrySize = 4 + 1 + 1 + 2 + item->name_len + 1 + item->data_size;
-	ASSERT(pEaIterator);
-	if (!is_last && !pEaIterator->ReturnSingleEntry)
-		EaEntrySize = ALIGN_UP(EaEntrySize, ULONG);
+    while (Length--) {
+        if (RtlUpperChar(*Name1++) != RtlUpperChar(*Name2++))
+            return FALSE;
+    }
+    return TRUE;
+}
 
-	// Start iteration from index specified
-	if (pEaIterator->EaIndexCounter < pEaIterator->EaIndex) {
-		pEaIterator->EaIndexCounter++;
-		return EXT4_XATTR_ITERATE_CONT;
-	}
-	pEaIterator->EaIndexCounter++;
+static struct ext4_xattr_item *
+Ext2NextEa(
+    IN struct ext4_xattr_ref   *XattrRef,
+    IN struct ext4_xattr_item  *Previous
+)
+{
+    struct list_head *Node = Previous ? Previous->list_node.next : XattrRef->ordered_list.next;
 
-	if (EaEntrySize > pEaIterator->RemainingUserBufferLength) {
-		pEaIterator->OverFlow = TRUE;
-		return EXT4_XATTR_ITERATE_STOP;
-	}
-	pEaIterator->FullEa->NextEntryOffset = 0;
-	pEaIterator->FullEa->Flags = 0;
-	pEaIterator->FullEa->EaNameLength = (UCHAR)item->name_len;
-	pEaIterator->FullEa->EaValueLength = (USHORT)item->data_size;
-	RtlCopyMemory(&pEaIterator->FullEa->EaName[0],
-		item->name,
-		item->name_len);
-	RtlCopyMemory(&pEaIterator->FullEa->EaName[0] + item->name_len + 1,
-		item->data,
-		item->data_size);
+    for (; Node != &XattrRef->ordered_list; Node = Node->next) {
+        struct ext4_xattr_item *Item = list_entry(Node, struct ext4_xattr_item, list_node);
 
-	// Link FullEa and LastFullEa together
-	if (pEaIterator->LastFullEa) {
-		pEaIterator->LastFullEa->NextEntryOffset = (ULONG)
-			((PCHAR)pEaIterator->FullEa - (PCHAR)pEaIterator->LastFullEa);
-	}
+        if (Item->name_index == EXT4_XATTR_INDEX_USER && Item->data_size <= MAXUSHORT)
+            return Item;
+    }
+    return NULL;
+}
 
-	pEaIterator->LastFullEa = pEaIterator->FullEa;
-	pEaIterator->FullEa = (PFILE_FULL_EA_INFORMATION)
-			((PCHAR)pEaIterator->FullEa + EaEntrySize);
-	pEaIterator->RemainingUserBufferLength -= EaEntrySize;
+/* The name with the same case wins */
+static struct ext4_xattr_item *
+Ext2FindEa(
+    IN struct ext4_xattr_ref   *XattrRef,
+    IN PCSTR                    Name,
+    IN ULONG                    NameLength
+)
+{
+    struct ext4_xattr_item *Item, *Found = NULL;
 
-	if (pEaIterator->ReturnSingleEntry)
-		return EXT4_XATTR_ITERATE_STOP;
+    for (Item = Ext2NextEa(XattrRef, NULL); Item; Item = Ext2NextEa(XattrRef, Item)) {
+        if (Item->name_len != NameLength)
+            continue;
+        if (RtlCompareMemory(Item->name, Name, NameLength) == NameLength)
+            return Item;
+        if (!Found && Ext2IsSameEaName(Item->name, Name, NameLength))
+            Found = Item;
+    }
+    return Found;
+}
 
-	return EXT4_XATTR_ITERATE_CONT;
+/* Collects the FILE_FULL_EA_INFORMATION entries in the buffer of the caller */
+typedef struct _EXT2_EA_OUTPUT {
+    PUCHAR  Buffer;
+    ULONG   Length;
+    ULONG   Used;       /* up to the end of the last entry */
+    ULONG   Last;       /* offset of the last entry */
+    ULONG   Count;
+} EXT2_EA_OUTPUT, *PEXT2_EA_OUTPUT;
+
+static BOOLEAN
+Ext2AddEa(
+    IN PEXT2_EA_OUTPUT  Output,
+    IN PCSTR            Name,
+    IN UCHAR            NameLength,
+    IN PVOID            Value,
+    IN USHORT           ValueLength
+)
+{
+    PFILE_FULL_EA_INFORMATION FullEa;
+    ULONG Start = ALIGN_UP(Output->Used, ULONG);
+    ULONG Size = FIELD_OFFSET(FILE_FULL_EA_INFORMATION, EaName) + NameLength + 1 + ValueLength;
+
+    if (Start > Output->Length || Size > Output->Length - Start)
+        return FALSE;
+
+    if (Output->Count != 0) {
+        RtlZeroMemory(Output->Buffer + Output->Used, Start - Output->Used);
+        FullEa = (PFILE_FULL_EA_INFORMATION)(Output->Buffer + Output->Last);
+        FullEa->NextEntryOffset = Start - Output->Last;
+    }
+
+    FullEa = (PFILE_FULL_EA_INFORMATION)(Output->Buffer + Start);
+    FullEa->NextEntryOffset = 0;
+    FullEa->Flags = 0;
+    FullEa->EaNameLength = NameLength;
+    FullEa->EaValueLength = ValueLength;
+    RtlCopyMemory(FullEa->EaName, Name, NameLength);
+    FullEa->EaName[NameLength] = ANSI_NULL;
+    if (ValueLength != 0)
+        RtlCopyMemory(FullEa->EaName + NameLength + 1, Value, ValueLength);
+
+    Output->Last = Start;
+    Output->Used = Start + Size;
+    Output->Count++;
+    return TRUE;
+}
+
+NTSTATUS
+Ext2QueryEaSize(
+    IN PEXT2_IRP_CONTEXT    IrpContext,
+    IN PEXT2_VCB            Vcb,
+    IN PEXT2_MCB            Mcb,
+    OUT PULONG              EaSize
+)
+{
+    struct ext4_xattr_ref   XattrRef;
+    struct ext4_xattr_item *Item;
+    ULONG                   Size = 0;
+    NTSTATUS                Status;
+
+    Status = Ext2WinntError(ext4_fs_get_xattr_ref(IrpContext, Vcb, Mcb, &XattrRef));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The size of the packed list: a length, then flags, lengths, name and value of each EA */
+    for (Item = Ext2NextEa(&XattrRef, NULL); Item; Item = Ext2NextEa(&XattrRef, Item))
+        Size += 1 + 1 + 2 + (ULONG)Item->name_len + 1 + (ULONG)Item->data_size;
+    if (Size != 0)
+        Size += sizeof(ULONG);
+
+    ext4_fs_put_xattr_ref(&XattrRef);
+    *EaSize = Size;
+    return STATUS_SUCCESS;
+}
+
+/* EAs are attributes of files and directories, not of volumes or the driver itself */
+static BOOLEAN
+Ext2IsEaObject(
+    IN PEXT2_IRP_CONTEXT    IrpContext
+)
+{
+    PEXT2_FCB   Fcb = IrpContext->Fcb;
+
+    return !IsExt2FsDevice(IrpContext->DeviceObject) &&
+           Fcb != NULL && IrpContext->Ccb != NULL &&
+           Fcb->Identifier.Type == EXT2FCB &&
+           Fcb->Identifier.Size == sizeof(EXT2_FCB) &&
+           Fcb->Mcb != NULL;
+}
+
+/* All names of the list in the order of the caller, also those the file does not have */
+static NTSTATUS
+Ext2QueryEaList(
+    IN struct ext4_xattr_ref   *XattrRef,
+    IN PUCHAR                   EaList,
+    IN ULONG                    EaListLength,
+    IN BOOLEAN                  ReturnSingleEntry,
+    IN PEXT2_EA_OUTPUT          Output
+)
+{
+    ULONG Offset = 0;
+
+    for (;;) {
+
+        PFILE_GET_EA_INFORMATION GetEa = (PFILE_GET_EA_INFORMATION)(EaList + Offset);
+        struct ext4_xattr_item *Item;
+        ULONG Remaining = EaListLength - Offset;
+        OEM_STRING Name;
+
+        if (Remaining < FIELD_OFFSET(FILE_GET_EA_INFORMATION, EaName) ||
+            Remaining < (ULONG)FIELD_OFFSET(FILE_GET_EA_INFORMATION, EaName) + GetEa->EaNameLength) {
+            return STATUS_EA_LIST_INCONSISTENT;
+        }
+
+        Name.Length = Name.MaximumLength = GetEa->EaNameLength;
+        Name.Buffer = GetEa->EaName;
+        if (!Ext2IsEaNameValid(Name))
+            return STATUS_INVALID_EA_NAME;
+
+        /* An EA that does not exist is returned with an empty value */
+        Item = Ext2FindEa(XattrRef, GetEa->EaName, GetEa->EaNameLength);
+        if (!Ext2AddEa(Output, GetEa->EaName, GetEa->EaNameLength,
+                       Item ? Item->data : NULL, Item ? (USHORT)Item->data_size : 0)) {
+            return Output->Count ? STATUS_BUFFER_OVERFLOW : STATUS_BUFFER_TOO_SMALL;
+        }
+
+        if (ReturnSingleEntry || GetEa->NextEntryOffset == 0)
+            return STATUS_SUCCESS;
+        if (GetEa->NextEntryOffset > Remaining ||
+            GetEa->NextEntryOffset != ALIGN_UP(GetEa->NextEntryOffset, ULONG)) {
+            return STATUS_EA_LIST_INCONSISTENT;
+        }
+        Offset += GetEa->NextEntryOffset;
+    }
+}
+
+/* The EAs from *Index on, the first one has the number 1. *Index becomes the next one to return. */
+static NTSTATUS
+Ext2QueryEaIndex(
+    IN struct ext4_xattr_ref   *XattrRef,
+    IN BOOLEAN                  IndexSpecified,
+    IN BOOLEAN                  ReturnSingleEntry,
+    IN OUT PULONG               Index,
+    IN PEXT2_EA_OUTPUT          Output
+)
+{
+    struct ext4_xattr_item *Item = Ext2NextEa(XattrRef, NULL);
+    ULONG Number;
+
+    if (!Item)
+        return STATUS_NO_EAS_ON_FILE;
+
+    if (IndexSpecified && *Index == 0)
+        return STATUS_NONEXISTENT_EA_ENTRY;
+
+    for (Number = 1; Item && Number < *Index; Number++)
+        Item = Ext2NextEa(XattrRef, Item);
+
+    if (!Item)
+        return (IndexSpecified && Number != *Index) ? STATUS_NONEXISTENT_EA_ENTRY : STATUS_NO_MORE_EAS;
+
+    for (; Item; Item = Ext2NextEa(XattrRef, Item)) {
+
+        if (!Ext2AddEa(Output, Item->name, (UCHAR)Item->name_len,
+                       Item->data, (USHORT)Item->data_size)) {
+            *Index = Number;
+            return Output->Count ? STATUS_BUFFER_OVERFLOW : STATUS_BUFFER_TOO_SMALL;
+        }
+        Number++;
+        if (ReturnSingleEntry)
+            break;
+    }
+
+    *Index = Number;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
 Ext2QueryEa (
-	IN PEXT2_IRP_CONTEXT    IrpContext
+    IN PEXT2_IRP_CONTEXT    IrpContext
 )
 {
-	PIRP                Irp = NULL;
-	PIO_STACK_LOCATION  IrpSp;
+    PIRP                    Irp = IrpContext->Irp;
+    PEXTENDED_IO_STACK_LOCATION IrpSp;
+    PEXT2_FCB               Fcb = IrpContext->Fcb;
+    PEXT2_CCB               Ccb = IrpContext->Ccb;
+    PEXT2_VCB               Vcb;
 
-	PDEVICE_OBJECT      DeviceObject;
+    BOOLEAN                 MainResourceAcquired = FALSE;
+    BOOLEAN                 XattrRefAcquired = FALSE;
+    BOOLEAN                 IndexSpecified;
+    BOOLEAN                 ReturnSingleEntry;
 
-	PEXT2_VCB           Vcb = NULL;
-	PEXT2_FCB           Fcb = NULL;
-	PEXT2_CCB           Ccb = NULL;
-	PEXT2_MCB           Mcb = NULL;
+    struct ext4_xattr_ref   XattrRef;
+    EXT2_EA_OUTPUT          Output = { 0 };
+    ULONG                   Index;
+    NTSTATUS                Status = STATUS_UNSUCCESSFUL;
 
-	PUCHAR  UserEaList;
-	ULONG   UserEaListLength;
-	ULONG   UserEaIndex;
+    _SEH2_TRY {
 
-	BOOLEAN RestartScan;
-	BOOLEAN ReturnSingleEntry;
-	BOOLEAN IndexSpecified;
+        Irp->IoStatus.Information = 0;
 
-	BOOLEAN             MainResourceAcquired = FALSE;
-	BOOLEAN             XattrRefAcquired = FALSE;
+        if (!Ext2IsEaObject(IrpContext)) {
+            Status = STATUS_INVALID_PARAMETER;
+            _SEH2_LEAVE;
+        }
 
-	NTSTATUS            Status = STATUS_UNSUCCESSFUL;
+        Vcb = Fcb->Vcb;
+        IrpSp = (PEXTENDED_IO_STACK_LOCATION)IoGetCurrentIrpStackLocation(Irp);
+        ReturnSingleEntry = BooleanFlagOn(IrpSp->Flags, SL_RETURN_SINGLE_ENTRY);
+        IndexSpecified = BooleanFlagOn(IrpSp->Flags, SL_INDEX_SPECIFIED);
 
-	struct ext4_xattr_ref xattr_ref;
-	PCHAR UserBuffer;
+        Output.Length = IrpSp->Parameters.QueryEa.Length;
+        Output.Buffer = Ext2GetUserBuffer(Irp);
+        if (!Output.Buffer && Output.Length != 0) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            _SEH2_LEAVE;
+        }
 
-	ULONG UserBufferLength = 0;
-	ULONG RemainingUserBufferLength = 0;
+        //
+        // We do not allow multiple instance gaining EA access to the same file
+        //
+        if (!ExAcquireResourceExclusiveLite(
+                &Fcb->MainResource,
+                IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT))) {
+            Status = STATUS_PENDING;
+            _SEH2_LEAVE;
+        }
+        MainResourceAcquired = TRUE;
 
-	PFILE_FULL_EA_INFORMATION FullEa, LastFullEa = NULL;
+        Status = Ext2WinntError(ext4_fs_get_xattr_ref(IrpContext, Vcb, Fcb->Mcb, &XattrRef));
+        if (!NT_SUCCESS(Status))
+            _SEH2_LEAVE;
+        XattrRefAcquired = TRUE;
 
-	_SEH2_TRY {
+        if (IrpSp->Parameters.QueryEa.EaList != NULL) {
 
-		Ccb = IrpContext->Ccb;
-		ASSERT(Ccb != NULL);
-		ASSERT((Ccb->Identifier.Type == EXT2CCB) &&
-			(Ccb->Identifier.Size == sizeof(EXT2_CCB)));
-		DeviceObject = IrpContext->DeviceObject;
-		Vcb = (PEXT2_VCB)DeviceObject->DeviceExtension;
-		Fcb = IrpContext->Fcb;
-		Mcb = Fcb->Mcb;
-		Irp = IrpContext->Irp;
-		IrpSp = IoGetCurrentIrpStackLocation(Irp);
+            Status = Ext2QueryEaList(&XattrRef,
+                                     (PUCHAR)IrpSp->Parameters.QueryEa.EaList,
+                                     IrpSp->Parameters.QueryEa.EaListLength,
+                                     ReturnSingleEntry,
+                                     &Output);
 
-		Irp->IoStatus.Information = 0;
+        } else if (IndexSpecified) {
 
-		//
-		// Receive input parameter from caller
-		//
-		UserBuffer = Ext2GetUserBuffer(Irp);
-		if (!UserBuffer) {
-			Status = STATUS_INSUFFICIENT_RESOURCES;
-			_SEH2_LEAVE;
-		}
-		UserBufferLength = IrpSp->Parameters.QueryEa.Length;
-		RemainingUserBufferLength = UserBufferLength;
-		UserEaList = IrpSp->Parameters.QueryEa.EaList;
-		UserEaListLength = IrpSp->Parameters.QueryEa.EaListLength;
-		UserEaIndex = IrpSp->Parameters.QueryEa.EaIndex;
-		RestartScan = BooleanFlagOn(IrpSp->Flags, SL_RESTART_SCAN);
-		ReturnSingleEntry = BooleanFlagOn(IrpSp->Flags, SL_RETURN_SINGLE_ENTRY);
-		IndexSpecified = BooleanFlagOn(IrpSp->Flags, SL_INDEX_SPECIFIED);
+            Index = IrpSp->Parameters.QueryEa.EaIndex;
+            Status = Ext2QueryEaIndex(&XattrRef, TRUE, ReturnSingleEntry, &Index, &Output);
+            if (Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW)
+                Ccb->EaIndex = Index;
 
-		if (!Mcb)
-			_SEH2_LEAVE;
+        } else {
 
-		//
-		// We do not allow multiple instance gaining EA access to the same file
-		//
-		if (!ExAcquireResourceExclusiveLite(
-			&Fcb->MainResource,
-			IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT))) {
-			Status = STATUS_PENDING;
-			_SEH2_LEAVE;
-		}
-		MainResourceAcquired = TRUE;
+            Index = BooleanFlagOn(IrpSp->Flags, SL_RESTART_SCAN) ? 1 : max(Ccb->EaIndex, 1);
+            Status = Ext2QueryEaIndex(&XattrRef, FALSE, ReturnSingleEntry, &Index, &Output);
+            Ccb->EaIndex = Index;
+        }
 
-		Status = Ext2WinntError(ext4_fs_get_xattr_ref(IrpContext, Vcb, Fcb->Mcb, &xattr_ref));
-		if (!NT_SUCCESS(Status)) {
-			DbgPrint("ext4_fs_get_xattr_ref() failed!\n");
-			_SEH2_LEAVE;
-		}
+    } _SEH2_FINALLY {
 
-		FullEa = (PFILE_FULL_EA_INFORMATION)UserBuffer;
+        if (XattrRefAcquired)
+            ext4_fs_put_xattr_ref(&XattrRef);
 
-		XattrRefAcquired = TRUE;
+        if (MainResourceAcquired)
+            ExReleaseResourceLite(&Fcb->MainResource);
 
-		if (RemainingUserBufferLength)
-			RtlZeroMemory(FullEa, RemainingUserBufferLength);
+        if (!_SEH2_AbnormalTermination()) {
+            if (Status == STATUS_PENDING || Status == STATUS_CANT_WAIT) {
+                Status = Ext2QueueRequest(IrpContext);
+            } else {
+                if (Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW)
+                    Irp->IoStatus.Information = Output.Used;
+                Ext2CompleteIrpContext(IrpContext, Status);
+            }
+        }
+    } _SEH2_END;
 
-		if (UserEaList != NULL) {
-			int i = 0;
-			PFILE_GET_EA_INFORMATION GetEa;
-			for (GetEa = (PFILE_GET_EA_INFORMATION)&UserEaList[0];
-					GetEa < (PFILE_GET_EA_INFORMATION)((PUCHAR)UserEaList
-					+ UserEaListLength);
-				GetEa = (GetEa->NextEntryOffset == 0
-					? (PFILE_GET_EA_INFORMATION)MAXUINT_PTR
-					: (PFILE_GET_EA_INFORMATION)((PUCHAR)GetEa
-						+ GetEa->NextEntryOffset))) {
-
-				size_t ItemSize;
-				OEM_STRING Str;
-				ULONG EaEntrySize;
-				BOOL is_last = !GetEa->NextEntryOffset;
-
-				Str.MaximumLength = Str.Length = GetEa->EaNameLength;
-				Str.Buffer = &GetEa->EaName[0];
-
-				//
-				// At the moment we only need to know whether the item exists
-				// and its size.
-				//
-				Status = Ext2WinntError(ext4_fs_get_xattr(&xattr_ref,
-					EXT4_XATTR_INDEX_USER,
-					Str.Buffer,
-					Str.Length,
-					NULL,
-					0,
-					&ItemSize));
-				if (!NT_SUCCESS(Status))
-					continue;
-
-				//
-				//  We were not able to locate the name therefore we must
-				//  dummy up a entry for the query.  The needed Ea size is
-				//  the size of the name + 4 (next entry offset) + 1 (flags)
-				//  + 1 (name length) + 2 (value length) + the name length +
-				//  1 (null byte) + Data Size.
-				//
-				EaEntrySize = 4 + 1 + 1 + 2 + GetEa->EaNameLength + 1 + ItemSize;
-				if (!is_last)
-					EaEntrySize = ALIGN_UP(EaEntrySize, ULONG);
-
-				if (EaEntrySize > RemainingUserBufferLength) {
-
-					Status = i ? STATUS_BUFFER_OVERFLOW : STATUS_BUFFER_TOO_SMALL;
-					_SEH2_LEAVE;
-				}
-				FullEa->NextEntryOffset = 0;
-				FullEa->Flags = 0;
-				FullEa->EaNameLength = GetEa->EaNameLength;
-				FullEa->EaValueLength = (USHORT)ItemSize;
-				RtlCopyMemory(&FullEa->EaName[0],
-					&GetEa->EaName[0],
-					GetEa->EaNameLength);
-
-				//
-				// This query must succeed, or is guarenteed to succeed
-				// since we are only looking up
-				// an EA entry in a in-memory tree structure.
-				// Otherwise that means someone might be operating on
-				// the xattr_ref without acquiring Inode lock.
-				//
-				ASSERT(NT_SUCCESS(Ext2WinntError(
-					ext4_fs_get_xattr(&xattr_ref,
-						EXT4_XATTR_INDEX_USER,
-						Str.Buffer,
-						Str.Length,
-						&FullEa->EaName[0] + FullEa->EaNameLength + 1,
-						ItemSize,
-						&ItemSize
-				))));
-				FullEa->EaValueLength = (USHORT)ItemSize;
-
-				// Link FullEa and LastFullEa together
-				if (LastFullEa)
-					LastFullEa->NextEntryOffset = (ULONG)((PCHAR)FullEa -
-                                                          (PCHAR)LastFullEa);
-
-				LastFullEa = FullEa;
-				FullEa = (PFILE_FULL_EA_INFORMATION)
-					((PCHAR)FullEa + EaEntrySize);
-				RemainingUserBufferLength -= EaEntrySize;
-				i++;
-			}
-		} else if (IndexSpecified) {
-			struct EaIterator EaIterator;
-			//
-			//  The user supplied an index into the Ea list.
-			//
-			if (RemainingUserBufferLength)
-				RtlZeroMemory(FullEa, RemainingUserBufferLength);
-
-			EaIterator.OverFlow = FALSE;
-			EaIterator.RemainingUserBufferLength = UserBufferLength;
-			// In this case, return only an entry.
-			EaIterator.ReturnSingleEntry = TRUE;
-			EaIterator.FullEa = (PFILE_FULL_EA_INFORMATION)UserBuffer;
-			EaIterator.LastFullEa = NULL;
-			EaIterator.UserBufferLength = UserBufferLength;
-			EaIterator.EaIndex = UserEaIndex;
-			EaIterator.EaIndexCounter = 1;
-
-			xattr_ref.iter_arg = &EaIterator;
-			ext4_fs_xattr_iterate(&xattr_ref, Ext2IterateAllEa);
-
-			RemainingUserBufferLength = EaIterator.RemainingUserBufferLength;
-
-			Status = STATUS_SUCCESS;
-
-			// It seems that the item isn't found
-			if (RemainingUserBufferLength == UserBufferLength)
-				Status = STATUS_OBJECTID_NOT_FOUND;
-
-			if (EaIterator.OverFlow) {
-				if (RemainingUserBufferLength == UserBufferLength)
-					Status = STATUS_BUFFER_TOO_SMALL;
-				else
-					Status = STATUS_BUFFER_OVERFLOW;
-			}
-
-		} else {
-			struct EaIterator EaIterator;
-			//
-			//  Else perform a simple scan, taking into account the restart
-			//  flag and the position of the next Ea stored in the Ccb.
-			//
-			if (RestartScan)
-				Ccb->EaIndex = 1;
-
-			if (RemainingUserBufferLength)
-				RtlZeroMemory(FullEa, RemainingUserBufferLength);
-
-			EaIterator.OverFlow = FALSE;
-			EaIterator.RemainingUserBufferLength = UserBufferLength;
-			EaIterator.ReturnSingleEntry = ReturnSingleEntry;
-			EaIterator.FullEa = (PFILE_FULL_EA_INFORMATION)UserBuffer;
-			EaIterator.LastFullEa = NULL;
-			EaIterator.UserBufferLength = UserBufferLength;
-			EaIterator.EaIndex = Ccb->EaIndex;
-			EaIterator.EaIndexCounter = 1;
-
-			xattr_ref.iter_arg = &EaIterator;
-			ext4_fs_xattr_iterate(&xattr_ref, Ext2IterateAllEa);
-
-			RemainingUserBufferLength = EaIterator.RemainingUserBufferLength;
-
-			if (Ccb->EaIndex < EaIterator.EaIndexCounter)
-				Ccb->EaIndex = EaIterator.EaIndexCounter;
-
-			Status = STATUS_SUCCESS;
-
-			if (EaIterator.OverFlow) {
-				if (RemainingUserBufferLength == UserBufferLength)
-					Status = STATUS_BUFFER_TOO_SMALL;
-				else
-					Status = STATUS_BUFFER_OVERFLOW;
-			}
-
-		}
-	}
-	_SEH2_FINALLY {
-
-		if (XattrRefAcquired) {
-			if (!NT_SUCCESS(Status)) {
-				xattr_ref.dirty = FALSE;
-				ext4_fs_put_xattr_ref(&xattr_ref);
-			}
-			else
-				Status = Ext2WinntError(ext4_fs_put_xattr_ref(&xattr_ref));
-		}
-
-		if (MainResourceAcquired) {
-			ExReleaseResourceLite(&Fcb->MainResource);
-		}
-
-		if (NT_SUCCESS(Status)) {
-			Ext2NotifyReportChange(
-				IrpContext,
-				Vcb,
-				Mcb,
-				FILE_NOTIFY_CHANGE_EA,
-				FILE_ACTION_MODIFIED);
-			Irp->IoStatus.Information = UserBufferLength - RemainingUserBufferLength;
-		}
-
-		if (!_SEH2_AbnormalTermination()) {
-			if (Status == STATUS_PENDING || Status == STATUS_CANT_WAIT) {
-				Status = Ext2QueueRequest(IrpContext);
-			}
-			else {
-				Ext2CompleteIrpContext(IrpContext, Status);
-			}
-		}
-	} _SEH2_END;
-
-	return Status;
+    return Status;
 }
 
 BOOLEAN
@@ -415,7 +387,8 @@ Ext2IsEaNameValid(
 		//
 		if (FsRtlIsLeadDbcsCharacter(Char)) {
 
-			ASSERT(Index != (ULONG)(Name.Length - 1));
+			if (Index == (ULONG)(Name.Length - 1))
+				return FALSE;
 			Index += 1;
 			continue;
 		}
@@ -432,173 +405,168 @@ Ext2IsEaNameValid(
 	return TRUE;
 }
 
+/*
+ * Changes the attributes in memory: an EA replaces the one with the same name, an EA
+ * without a value removes it, and all the others stay. IoCheckEaBufferValidity has
+ * checked the list. The caller writes the result to the disk or drops it.
+ */
 NTSTATUS
-Ext2SetEa (
-	IN PEXT2_IRP_CONTEXT    IrpContext
+Ext2ApplyEaList(
+    IN struct ext4_xattr_ref       *XattrRef,
+    IN PFILE_FULL_EA_INFORMATION    EaList,
+    OUT PULONG_PTR                  ErrorOffset
 )
 {
-	PIRP                Irp = NULL;
-	PIO_STACK_LOCATION  IrpSp;
+    PFILE_FULL_EA_INFORMATION FullEa;
+    NTSTATUS Status = STATUS_SUCCESS;
 
-	PDEVICE_OBJECT      DeviceObject;
+    for (FullEa = EaList; ;
+         FullEa = (PFILE_FULL_EA_INFORMATION)((PUCHAR)FullEa + FullEa->NextEntryOffset)) {
 
-	PEXT2_VCB           Vcb = NULL;
-	PEXT2_FCB           Fcb = NULL;
-	PEXT2_CCB           Ccb = NULL;
-	PEXT2_MCB           Mcb = NULL;
+        struct ext4_xattr_item *Item;
+        OEM_STRING Name;
 
-	BOOLEAN             MainResourceAcquired = FALSE;
-	BOOLEAN             FcbLockAcquired = FALSE;
-	BOOLEAN             XattrRefAcquired = FALSE;
+        Name.Length = Name.MaximumLength = FullEa->EaNameLength;
+        Name.Buffer = FullEa->EaName;
+        if (!Ext2IsEaNameValid(Name)) {
+            *ErrorOffset = (PUCHAR)FullEa - (PUCHAR)EaList;
+            return STATUS_INVALID_EA_NAME;
+        }
 
-	NTSTATUS            Status = STATUS_UNSUCCESSFUL;
+        Item = Ext2FindEa(XattrRef, Name.Buffer, Name.Length);
+        if (Item) {
+            ext4_fs_remove_xattr(XattrRef, EXT4_XATTR_INDEX_USER, Item->name, Item->name_len);
+        }
 
-	struct ext4_xattr_ref xattr_ref;
-	PCHAR UserBuffer;
-	ULONG UserBufferLength;
+        if (FullEa->EaValueLength != 0) {
+            Status = Ext2WinntError(ext4_fs_set_xattr(XattrRef,
+                                                      EXT4_XATTR_INDEX_USER,
+                                                      Name.Buffer,
+                                                      Name.Length,
+                                                      FullEa->EaName + FullEa->EaNameLength + 1,
+                                                      FullEa->EaValueLength,
+                                                      FALSE));
+            if (!NT_SUCCESS(Status)) {
+                /* There is room for one block of attributes only */
+                if (Status == STATUS_DISK_FULL)
+                    Status = STATUS_EA_TOO_LARGE;
+                *ErrorOffset = (PUCHAR)FullEa - (PUCHAR)EaList;
+                return Status;
+            }
+        }
 
-	PFILE_FULL_EA_INFORMATION FullEa;
+        if (FullEa->NextEntryOffset == 0)
+            return STATUS_SUCCESS;
+    }
+}
 
-	_SEH2_TRY {
+NTSTATUS
+Ext2SetEa (
+    IN PEXT2_IRP_CONTEXT    IrpContext
+)
+{
+    PIRP                    Irp = IrpContext->Irp;
+    PEXTENDED_IO_STACK_LOCATION IrpSp;
+    PEXT2_FCB               Fcb = IrpContext->Fcb;
+    PEXT2_VCB               Vcb = NULL;
+    PEXT2_MCB               Mcb = NULL;
 
-		Ccb = IrpContext->Ccb;
-		ASSERT(Ccb != NULL);
-		ASSERT((Ccb->Identifier.Type == EXT2CCB) &&
-			(Ccb->Identifier.Size == sizeof(EXT2_CCB)));
-		DeviceObject = IrpContext->DeviceObject;
-		Vcb = (PEXT2_VCB)DeviceObject->DeviceExtension;
-		Fcb = IrpContext->Fcb;
-		Mcb = Fcb->Mcb;
-		Irp = IrpContext->Irp;
-		IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    BOOLEAN                 MainResourceAcquired = FALSE;
+    BOOLEAN                 XattrRefAcquired = FALSE;
 
-		Irp->IoStatus.Information = 0;
+    struct ext4_xattr_ref   XattrRef;
+    PFILE_FULL_EA_INFORMATION EaList;
+    LARGE_INTEGER           SysTime;
+    ULONG_PTR               ErrorOffset = 0;
+    ULONG                   Offset = 0;
+    NTSTATUS                Status = STATUS_UNSUCCESSFUL;
 
-		//
-		// Receive input parameter from caller
-		//
-		UserBufferLength = IrpSp->Parameters.SetEa.Length;
-		UserBuffer = Irp->UserBuffer;
+    _SEH2_TRY {
 
-		// Check if the EA buffer provided is valid
-		Status = IoCheckEaBufferValidity((PFILE_FULL_EA_INFORMATION)UserBuffer,
-			UserBufferLength,
-			(PULONG)&Irp->IoStatus.Information);
-		if (!NT_SUCCESS(Status))
-			_SEH2_LEAVE;
+        Irp->IoStatus.Information = 0;
 
-		ExAcquireResourceExclusiveLite(&Vcb->FcbLock, TRUE);
-		FcbLockAcquired = TRUE;
+        if (!Ext2IsEaObject(IrpContext)) {
+            Status = STATUS_INVALID_PARAMETER;
+            _SEH2_LEAVE;
+        }
 
-		if (!Mcb)
-			_SEH2_LEAVE;
+        Vcb = Fcb->Vcb;
+        Mcb = Fcb->Mcb;
+        IrpSp = (PEXTENDED_IO_STACK_LOCATION)IoGetCurrentIrpStackLocation(Irp);
 
-		//
-		// We do not allow multiple instance gaining EA access to the same file
-		//
-		if (!ExAcquireResourceExclusiveLite(
-			&Fcb->MainResource,
-			IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT))) {
-			Status = STATUS_PENDING;
-			_SEH2_LEAVE;
-		}
-		MainResourceAcquired = TRUE;
+        if (IsVcbReadOnly(Vcb)) {
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+            _SEH2_LEAVE;
+        }
 
-		Status = Ext2WinntError(ext4_fs_get_xattr_ref(IrpContext, Vcb, Fcb->Mcb, &xattr_ref));
-		if (!NT_SUCCESS(Status)) {
-			DbgPrint("ext4_fs_get_xattr_ref() failed!\n");
-			_SEH2_LEAVE;
-		}
+        //
+        // The I/O manager always gives us a copy, the caller can change his own buffer
+        // at any time.
+        //
+        EaList = Irp->AssociatedIrp.SystemBuffer;
+        if (EaList == NULL) {
+            Status = STATUS_INVALID_PARAMETER;
+            _SEH2_LEAVE;
+        }
 
-		XattrRefAcquired = TRUE;
+        Status = IoCheckEaBufferValidity(EaList, IrpSp->Parameters.SetEa.Length, &Offset);
+        if (!NT_SUCCESS(Status)) {
+            ErrorOffset = Offset;
+            _SEH2_LEAVE;
+        }
 
-		//
-		// Remove all existing EA entries.
-		//
-		ext4_xattr_purge_items(&xattr_ref);
-		xattr_ref.dirty = TRUE;
-		Status = STATUS_SUCCESS;
+        //
+        // We do not allow multiple instance gaining EA access to the same file
+        //
+        if (!ExAcquireResourceExclusiveLite(
+                &Fcb->MainResource,
+                IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT))) {
+            Status = STATUS_PENDING;
+            _SEH2_LEAVE;
+        }
+        MainResourceAcquired = TRUE;
 
-		// Iterate the whole EA buffer to do inspection
-		for (FullEa = (PFILE_FULL_EA_INFORMATION)UserBuffer;
-			FullEa < (PFILE_FULL_EA_INFORMATION)&UserBuffer[UserBufferLength];
-			FullEa = (PFILE_FULL_EA_INFORMATION)(FullEa->NextEntryOffset == 0 ?
-				&UserBuffer[UserBufferLength] :
-				(PCHAR)FullEa + FullEa->NextEntryOffset)) {
+        Status = Ext2WinntError(ext4_fs_get_xattr_ref(IrpContext, Vcb, Mcb, &XattrRef));
+        if (!NT_SUCCESS(Status))
+            _SEH2_LEAVE;
+        XattrRefAcquired = TRUE;
 
-			OEM_STRING EaName;
+        Status = Ext2ApplyEaList(&XattrRef, EaList, &ErrorOffset);
+        if (NT_SUCCESS(Status) && XattrRef.dirty) {
+            KeQuerySystemTime(&SysTime);
+            Mcb->Inode.i_ctime = Ext2LinuxTime(SysTime);
+        }
 
-			EaName.MaximumLength = EaName.Length = FullEa->EaNameLength;
-			EaName.Buffer = &FullEa->EaName[0];
+    } _SEH2_FINALLY {
 
-			// Check if EA's name is valid
-			if (!Ext2IsEaNameValid(EaName)) {
-				Irp->IoStatus.Information = (PCHAR)FullEa - UserBuffer;
-				Status = STATUS_INVALID_EA_NAME;
-				_SEH2_LEAVE;
-			}
-		}
+        if (XattrRefAcquired) {
+            if (NT_SUCCESS(Status) && !_SEH2_AbnormalTermination()) {
+                Status = Ext2WinntError(ext4_fs_put_xattr_ref(&XattrRef));
+            } else {
+                XattrRef.dirty = FALSE;
+                ext4_fs_put_xattr_ref(&XattrRef);
+            }
+        }
 
-		// Now add EA entries to the inode
-		for (FullEa = (PFILE_FULL_EA_INFORMATION)UserBuffer;
-			FullEa < (PFILE_FULL_EA_INFORMATION)&UserBuffer[UserBufferLength];
-			FullEa = (PFILE_FULL_EA_INFORMATION)(FullEa->NextEntryOffset == 0 ?
-				&UserBuffer[UserBufferLength] :
-				(PCHAR)FullEa + FullEa->NextEntryOffset)) {
+        if (MainResourceAcquired)
+            ExReleaseResourceLite(&Fcb->MainResource);
 
-				int ret;
-				OEM_STRING EaName;
+        if (!_SEH2_AbnormalTermination()) {
+            if (Status == STATUS_PENDING || Status == STATUS_CANT_WAIT) {
+                Status = Ext2QueueRequest(IrpContext);
+            } else {
+                if (NT_SUCCESS(Status)) {
+                    Ext2NotifyReportChange(IrpContext,
+                                           Vcb,
+                                           Mcb,
+                                           FILE_NOTIFY_CHANGE_EA,
+                                           FILE_ACTION_MODIFIED);
+                }
+                Irp->IoStatus.Information = ErrorOffset;
+                Ext2CompleteIrpContext(IrpContext, Status);
+            }
+        }
+    } _SEH2_END;
 
-				EaName.MaximumLength = EaName.Length = FullEa->EaNameLength;
-				EaName.Buffer = &FullEa->EaName[0];
-
-				Status = Ext2WinntError(ret =
-					ext4_fs_set_xattr_ordered(&xattr_ref,
-						EXT4_XATTR_INDEX_USER,
-						EaName.Buffer,
-						EaName.Length,
-						&FullEa->EaName[0] + FullEa->EaNameLength + 1,
-						FullEa->EaValueLength));
-				if (!NT_SUCCESS(Status))
-					_SEH2_LEAVE;
-
-		}
-	} _SEH2_FINALLY {
-
-		if (XattrRefAcquired) {
-			if (!NT_SUCCESS(Status)) {
-				xattr_ref.dirty = FALSE;
-				ext4_fs_put_xattr_ref(&xattr_ref);
-			} else
-				Status = Ext2WinntError(ext4_fs_put_xattr_ref(&xattr_ref));
-		}
-
-		if (FcbLockAcquired) {
-			ExReleaseResourceLite(&Vcb->FcbLock);
-			FcbLockAcquired = FALSE;
-		}
-
-		if (MainResourceAcquired) {
-			ExReleaseResourceLite(&Fcb->MainResource);
-		}
-
-		if (NT_SUCCESS(Status)) {
-			Ext2NotifyReportChange(
-				IrpContext,
-				Vcb,
-				Mcb,
-				FILE_NOTIFY_CHANGE_EA,
-				FILE_ACTION_MODIFIED);
-		}
-
-		if (!_SEH2_AbnormalTermination()) {
-			if (Status == STATUS_PENDING || Status == STATUS_CANT_WAIT) {
-				Status = Ext2QueueRequest(IrpContext);
-			}
-			else {
-				Ext2CompleteIrpContext(IrpContext, Status);
-			}
-		}
-	} _SEH2_END;
-	return Status;
+    return Status;
 }

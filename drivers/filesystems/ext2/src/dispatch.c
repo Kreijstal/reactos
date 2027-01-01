@@ -132,10 +132,6 @@ Ext2LockIrp (
         ULONG Length = ((PEXTENDED_IO_STACK_LOCATION) IrpSp)->Parameters.QueryEa.Length;
         Ext2LockUserBuffer(Irp, Length, IoWriteAccess);
 
-    } else if (IrpContext->MajorFunction == IRP_MJ_SET_EA) {
-        ULONG Length = ((PEXTENDED_IO_STACK_LOCATION) IrpSp)->Parameters.SetEa.Length;
-        Ext2LockUserBuffer(Irp, Length, IoReadAccess);
-
     } else if ( (IrpContext->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL) &&
                 (IrpContext->MinorFunction == IRP_MN_USER_FS_REQUEST) ) {
         PEXTENDED_IO_STACK_LOCATION EIrpSp = (PEXTENDED_IO_STACK_LOCATION)IrpSp;

@@ -1673,6 +1673,23 @@ Ext2BuildRequest (
 // ea.c
 //
 
+struct ext4_xattr_ref;
+
+NTSTATUS
+Ext2ApplyEaList(
+    IN struct ext4_xattr_ref *XattrRef,
+    IN PFILE_FULL_EA_INFORMATION EaList,
+    OUT PULONG_PTR ErrorOffset
+);
+
+NTSTATUS
+Ext2QueryEaSize(
+    IN PEXT2_IRP_CONTEXT    IrpContext,
+    IN PEXT2_VCB            Vcb,
+    IN PEXT2_MCB            Mcb,
+    OUT PULONG              EaSize
+);
+
 NTSTATUS
 Ext2QueryEa(
 	IN PEXT2_IRP_CONTEXT    IrpContext

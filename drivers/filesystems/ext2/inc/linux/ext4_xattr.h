@@ -88,6 +88,9 @@ struct ext4_xattr_entry {
 
 #define EXT4_GOOD_OLD_INODE_SIZE	EXT2_GOOD_OLD_INODE_SIZE
 
+/* The fixed fields behind the old inode, as Linux and mke2fs reserve them */
+#define EXT4_DEFAULT_EXTRA_ISIZE	32
+
 #define EXT4_XATTR_PAD_BITS		2
 #define EXT4_XATTR_PAD		(1<<EXT4_XATTR_PAD_BITS)
 #define EXT4_XATTR_ROUND		(EXT4_XATTR_PAD-1)
@@ -198,6 +201,10 @@ const char *ext4_get_xattr_name_prefix(__u8 name_index,
 				       size_t *ret_prefix_len);
 
 void ext4_xattr_purge_items(struct ext4_xattr_ref *xattr_ref);
+
+void ext4_fs_purge_xattr_index(struct ext4_xattr_ref *ref, __u8 name_index);
+
+int ext4_fs_free_xattr_block(PEXT2_IRP_CONTEXT IrpContext, PEXT2_VCB fs, PEXT2_MCB inode_ref);
 
 #endif
 /**

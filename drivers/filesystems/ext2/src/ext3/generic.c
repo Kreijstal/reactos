@@ -469,8 +469,8 @@ void Ext2DecodeInode(struct inode *dst, struct ext3_inode *src)
     dst->i_dtime = src->i_dtime;
     dst->i_blocks = ext3_inode_blocks(src, dst);
     memcpy(&dst->i_block[0], &src->i_block[0], sizeof(__u32) * 15);
-    if (EXT3_HAS_RO_COMPAT_FEATURE(dst->i_sb,
-                                   EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE))
+    /* Every large inode has this field, the feature only promises a minimum */
+    if (((PEXT2_VCB)dst->i_sb->s_priv)->InodeSize > EXT2_GOOD_OLD_INODE_SIZE)
         dst->i_extra_isize = src->i_extra_isize;
     else
         dst->i_extra_isize = 0;
@@ -494,12 +494,11 @@ void Ext2EncodeInode(struct ext3_inode *dst,  struct inode *src)
     dst->i_ctime = src->i_ctime;
     dst->i_mtime = src->i_mtime;
     dst->i_dtime = src->i_dtime;
-    dst->i_extra_isize = src->i_extra_isize;
     ASSERT(src->i_sb);
     ext3_inode_blocks_set(dst, src);
     memcpy(&dst->i_block[0], &src->i_block[0], sizeof(__u32) * 15);
-    if (EXT3_HAS_RO_COMPAT_FEATURE(src->i_sb,
-                                   EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE))
+    /* Small inodes end before this field */
+    if (((PEXT2_VCB)src->i_sb->s_priv)->InodeSize > EXT2_GOOD_OLD_INODE_SIZE)
         dst->i_extra_isize = src->i_extra_isize;
 }
 

@@ -685,6 +685,7 @@ Ext2OverwriteEa(
 	PEXT2_IRP_CONTEXT    IrpContext,
 	PEXT2_VCB Vcb,
 	PEXT2_FCB Fcb,
+	BOOLEAN Created,
 	PIO_STATUS_BLOCK Iosb
 )
 {
@@ -696,7 +697,6 @@ Ext2OverwriteEa(
     BOOLEAN             XattrRefAcquired = FALSE;
     NTSTATUS            Status = STATUS_UNSUCCESSFUL;
 
-    PFILE_FULL_EA_INFORMATION FullEa;
     PCHAR EaBuffer;
     ULONG EaBufferLength;
 
@@ -713,11 +713,15 @@ Ext2OverwriteEa(
             _SEH2_LEAVE;
 
         //
-        // Return peacefully if there is no EaBuffer provided.
+        // Without an EaBuffer a new file has nothing to do here, and an
+        // overwritten one only loses the EAs it had.
         //
-        if (!EaBuffer) {
-            Status = STATUS_SUCCESS;
-            _SEH2_LEAVE;
+        if (!EaBuffer || !EaBufferLength) {
+            EaBuffer = NULL;
+            if (Created) {
+                Status = STATUS_SUCCESS;
+                _SEH2_LEAVE;
+            }
         }
 
 		//
@@ -733,13 +737,18 @@ Ext2OverwriteEa(
         //
         // Check Ea Buffer validity.
         //
-        Status = IoCheckEaBufferValidity((PFILE_FULL_EA_INFORMATION)EaBuffer,
-                                          EaBufferLength, (PULONG)&Iosb->Information);
-        if (!NT_SUCCESS(Status))
-            _SEH2_LEAVE;
+        if (EaBuffer) {
+            Status = IoCheckEaBufferValidity((PFILE_FULL_EA_INFORMATION)EaBuffer,
+                                              EaBufferLength, (PULONG)&Iosb->Information);
+            if (!NT_SUCCESS(Status))
+                _SEH2_LEAVE;
+        }
 
         Status = Ext2WinntError(ext4_fs_get_xattr_ref(IrpContext, Vcb, Fcb->Mcb, &xattr_ref));
         if (!NT_SUCCESS(Status)) {
+            // Damaged attributes don't keep anybody from overwriting the data
+            if (!EaBuffer)
+                Status = STATUS_SUCCESS;
             DbgPrint("ext4_fs_get_xattr_ref() failed!\n");
             _SEH2_LEAVE;
         }
@@ -747,68 +756,14 @@ Ext2OverwriteEa(
         XattrRefAcquired = TRUE;
 
         //
-        // Remove all existing EA entries.
+        // The new list replaces the old one. Attributes of other kinds (access
+        // control lists, security labels) are none of our business.
         //
-        ext4_xattr_purge_items(&xattr_ref);
-        xattr_ref.dirty = TRUE;
-        Status = STATUS_SUCCESS;
+        ext4_fs_purge_xattr_index(&xattr_ref, EXT4_XATTR_INDEX_USER);
 
-        // Iterate the whole EA buffer to do inspection
-        for (FullEa = (PFILE_FULL_EA_INFORMATION)EaBuffer;
-            FullEa < (PFILE_FULL_EA_INFORMATION)&EaBuffer[EaBufferLength];
-            FullEa = (PFILE_FULL_EA_INFORMATION)(FullEa->NextEntryOffset == 0 ?
-                &EaBuffer[EaBufferLength] :
-                (PCHAR)FullEa + FullEa->NextEntryOffset)) {
-
-            OEM_STRING EaName;
-
-            EaName.MaximumLength = EaName.Length = FullEa->EaNameLength;
-            EaName.Buffer = &FullEa->EaName[0];
-
-            // Check if EA's name is valid
-            if (!Ext2IsEaNameValid(EaName)) {
-                Status = STATUS_INVALID_EA_NAME;
-                _SEH2_LEAVE;
-            }
-        }
-
-        // Now add EA entries to the inode
-        for (FullEa = (PFILE_FULL_EA_INFORMATION)EaBuffer;
-            FullEa < (PFILE_FULL_EA_INFORMATION)&EaBuffer[EaBufferLength];
-            FullEa = (PFILE_FULL_EA_INFORMATION)(FullEa->NextEntryOffset == 0 ?
-                &EaBuffer[EaBufferLength] :
-                (PCHAR)FullEa + FullEa->NextEntryOffset)) {
-
-            int ret;
-            OEM_STRING EaName;
-
-            EaName.MaximumLength = EaName.Length = FullEa->EaNameLength;
-            EaName.Buffer = &FullEa->EaName[0];
-
-            Status = Ext2WinntError(ret =
-                ext4_fs_set_xattr(&xattr_ref,
-                    EXT4_XATTR_INDEX_USER,
-                    EaName.Buffer,
-                    EaName.Length,
-                    &FullEa->EaName[0] + FullEa->EaNameLength + 1,
-                    FullEa->EaValueLength,
-                    TRUE));
-            if (!NT_SUCCESS(Status) && ret != -ENODATA)
-                _SEH2_LEAVE;
-
-            if (ret == -ENODATA) {
-                Status = Ext2WinntError(
-                    ext4_fs_set_xattr(&xattr_ref,
-                        EXT4_XATTR_INDEX_USER,
-                        EaName.Buffer,
-                        EaName.Length,
-                        &FullEa->EaName[0] + FullEa->EaNameLength + 1,
-                        FullEa->EaValueLength,
-                        FALSE));
-                if (!NT_SUCCESS(Status))
-                    _SEH2_LEAVE;
-
-            }
+        if (EaBuffer) {
+            Status = Ext2ApplyEaList(&xattr_ref, (PFILE_FULL_EA_INFORMATION)EaBuffer,
+                                     &Iosb->Information);
         }
     }
     _SEH2_FINALLY {
@@ -1452,7 +1407,7 @@ Openit:
                 //  This file is just created.
                 //
 
-				Status = Ext2OverwriteEa(IrpContext, Vcb, Fcb, &Irp->IoStatus);
+				Status = Ext2OverwriteEa(IrpContext, Vcb, Fcb, TRUE, &Irp->IoStatus);
 				if (!NT_SUCCESS(Status)) {
 					Ext2DeleteFile(IrpContext, Vcb, Fcb, Mcb);
 					_SEH2_LEAVE;
@@ -2092,8 +2047,13 @@ Ext2CreateInode(
     } else {
         DbgBreak();
     }
-	if (le16_to_cpu(es->s_want_extra_isize))
-		Inode.i_extra_isize = le16_to_cpu(es->s_want_extra_isize);
+    if (Vcb->InodeSize >= EXT4_GOOD_OLD_INODE_SIZE + EXT4_DEFAULT_EXTRA_ISIZE) {
+        Inode.i_extra_isize = le16_to_cpu(es->s_want_extra_isize);
+        if (Inode.i_extra_isize == 0 || (Inode.i_extra_isize & EXT4_XATTR_ROUND) ||
+            Inode.i_extra_isize > Vcb->InodeSize - EXT4_GOOD_OLD_INODE_SIZE) {
+            Inode.i_extra_isize = EXT4_DEFAULT_EXTRA_ISIZE;
+        }
+    }
 
     /* Force using extent */
     if (IsFlagOn(SUPER_BLOCK->s_feature_incompat, EXT4_FEATURE_INCOMPAT_EXTENTS)) {
@@ -2190,5 +2150,5 @@ Ext2SupersedeOrOverWriteFile(
     Ext2SaveInode(IrpContext, Vcb, Fcb->Inode);
 
     // See if we need to overwrite EA of the file
-    return Ext2OverwriteEa(IrpContext, Vcb, Fcb, &IrpContext->Irp->IoStatus);
+    return Ext2OverwriteEa(IrpContext, Vcb, Fcb, FALSE, &IrpContext->Irp->IoStatus);
 }

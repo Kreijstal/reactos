@@ -35,15 +35,6 @@ extern PEXT2_GLOBAL Ext2Global;
 #pragma alloc_text(PAGE, Ext2DeleteFile)
 #endif
 
-static int Ext2IterateAllEa(struct ext4_xattr_ref *xattr_ref, struct ext4_xattr_item *item, BOOL is_last)
-{
-    PULONG EaSize = xattr_ref->iter_arg;
-    ULONG EaEntrySize = 4 + 1 + 1 + 2 + item->name_len + 1 + item->data_size;
-
-    *EaSize += EaEntrySize - 4;
-    return EXT4_XATTR_ITERATE_CONT;
-}
-
 NTSTATUS
 Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
 {
@@ -220,7 +211,6 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
 
         case FileEaInformation:
         {
-            struct ext4_xattr_ref xattr_ref;
             PFILE_EA_INFORMATION FileEaInformation;
 
             if (Length < sizeof(FILE_EA_INFORMATION)) {
@@ -229,18 +219,9 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             }
 
             FileEaInformation = (PFILE_EA_INFORMATION) Buffer;
-            FileEaInformation->EaSize = 0;
-
-            Status = Ext2WinntError(ext4_fs_get_xattr_ref(IrpContext, Vcb, Fcb->Mcb, &xattr_ref));
+            Status = Ext2QueryEaSize(IrpContext, Vcb, Mcb, &FileEaInformation->EaSize);
             if (!NT_SUCCESS(Status))
                 _SEH2_LEAVE;
-
-            xattr_ref.iter_arg = &FileEaInformation->EaSize;
-            ext4_fs_xattr_iterate(&xattr_ref, Ext2IterateAllEa);
-            ext4_fs_put_xattr_ref(&xattr_ref);
-
-            if (FileEaInformation->EaSize)
-                FileEaInformation->EaSize += 4;
 
             Irp->IoStatus.Information = sizeof(FILE_EA_INFORMATION);
             Status = STATUS_SUCCESS;
@@ -364,8 +345,9 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             // The "inode number"
             FileInternalInformation->IndexNumber.QuadPart = (LONGLONG)Mcb->Inode.i_ino;
 
-            // Romfs doesn't have any extended attributes
-            FileEaInformation->EaSize = 0;
+            // The other information is still useful if the attributes are damaged
+            if (!NT_SUCCESS(Ext2QueryEaSize(IrpContext, Vcb, Mcb, &FileEaInformation->EaSize)))
+                FileEaInformation->EaSize = 0;
 
             FilePositionInformation->CurrentByteOffset =
                 FileObject->CurrentByteOffset;
@@ -2053,6 +2035,12 @@ Ext2DeleteFile(
                         Mcb->Inode.i_size = Size.QuadPart;
                     }
                 }
+            }
+
+            /* the attribute block belongs to the inode */
+            if (ext4_fs_free_xattr_block(IrpContext, Vcb, Mcb) != 0) {
+                DEBUG(DL_ERR, ("Ext2DeleteFile: attribute block of inode %u not freed\n",
+                               Mcb->Inode.i_ino));
             }
 
             /* set delete time and free the inode */
