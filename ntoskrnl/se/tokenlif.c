@@ -788,8 +788,9 @@ SepDuplicateToken(
              * group (that is, the group has SE_GROUP_MANDATORY attribute)
              * by standards it's always enabled and no one can disable it.
              */
-            if (AccessToken->UserAndGroups[GroupsIndex].Attributes == 0 ||
-                (AccessToken->UserAndGroups[GroupsIndex].Attributes & SE_GROUP_ENABLED) == 0)
+            /* Groups for deny only stay, otherwise the token would be allowed more than before */
+            if ((AccessToken->UserAndGroups[GroupsIndex].Attributes &
+                 (SE_GROUP_ENABLED | SE_GROUP_USE_FOR_DENY_ONLY)) == 0)
             {
                 /*
                  * If this group is an administrators group
@@ -800,9 +801,19 @@ SepDuplicateToken(
                  * this group.
                  */
                 if (RtlEqualSid(SeAliasAdminsSid,
-                                &AccessToken->UserAndGroups[GroupsIndex].Sid))
+                                AccessToken->UserAndGroups[GroupsIndex].Sid))
                 {
                     AccessToken->TokenFlags &= ~TOKEN_HAS_ADMIN_GROUP;
+                }
+
+                /* The default owner must still be the same SID, or the user if it goes away */
+                if (AccessToken->DefaultOwnerIndex == GroupsIndex)
+                {
+                    AccessToken->DefaultOwnerIndex = 0;
+                }
+                else if (AccessToken->DefaultOwnerIndex > GroupsIndex)
+                {
+                    AccessToken->DefaultOwnerIndex--;
                 }
 
                 /*
@@ -946,7 +957,6 @@ SepPerformTokenFiltering(
     ULONG GroupsInToken, GroupsInList;
     BOOLEAN WantPrivilegesDisabled;
     BOOLEAN FoundPrivilege;
-    BOOLEAN FoundGroup;
 
     PAGED_CODE();
 
@@ -959,7 +969,6 @@ SepPerformTokenFiltering(
 
     /* Assume we haven't found anything */
     FoundPrivilege = FALSE;
-    FoundGroup = FALSE;
 
     /*
      * Take the size that we need for filtered token
@@ -1423,11 +1432,9 @@ SepPerformTokenFiltering(
             for (GroupsInList = 0; GroupsInList < RegularGroupsSidCount; GroupsInList++)
             {
                 /* Does this group SID exist in the token? */
-                if (RtlEqualSid(&AccessToken->UserAndGroups[GroupsInToken].Sid,
-                                &SidsToBeDisabled[GroupsInList].Sid))
+                if (RtlEqualSid(AccessToken->UserAndGroups[GroupsInToken].Sid,
+                                SidsToBeDisabled[GroupsInList].Sid))
                 {
-                    /* Mark that we found it */
-                    FoundGroup = TRUE;
                     break;
                 }
             }
@@ -1439,45 +1446,38 @@ SepPerformTokenFiltering(
                 continue;
             }
 
-            /* If we have found the group, disable it */
-            if (FoundGroup)
+            /*
+             * If the acess token belongs to the administrators
+             * group and this is the target group, we must take
+             * away TOKEN_HAS_ADMIN_GROUP flag from the token.
+             */
+            if (RtlEqualSid(SeAliasAdminsSid,
+                            AccessToken->UserAndGroups[GroupsInToken].Sid))
             {
-                /*
-                 * If the acess token belongs to the administrators
-                 * group and this is the target group, we must take
-                 * away TOKEN_HAS_ADMIN_GROUP flag from the token.
-                 */
-                if (RtlEqualSid(SeAliasAdminsSid,
-                                &AccessToken->UserAndGroups[GroupsInToken].Sid))
-                {
-                    AccessToken->TokenFlags &= ~TOKEN_HAS_ADMIN_GROUP;
-                }
-
-                /*
-                 * If the target group that we have found it is the
-                 * owner then from now on it no longer is but the user.
-                 * Therefore assign the default owner index as the user.
-                 */
-                if (AccessToken->DefaultOwnerIndex == GroupsInToken)
-                {
-                    AccessToken->DefaultOwnerIndex = 0;
-                }
-
-                /*
-                 * The principle of disabling a group SID is by
-                 * taking away SE_GROUP_ENABLED_BY_DEFAULT and
-                 * SE_GROUP_ENABLED attributes and assign
-                 * SE_GROUP_USE_FOR_DENY_ONLY. This renders
-                 * SID a "Deny only" SID.
-                 */
-                AccessToken->UserAndGroups[GroupsInToken].Attributes &= ~(SE_GROUP_ENABLED | SE_GROUP_ENABLED_BY_DEFAULT);
-                AccessToken->UserAndGroups[GroupsInToken].Attributes |= SE_GROUP_USE_FOR_DENY_ONLY;
-
-                /* Adjust the index and continue with the next group */
-                GroupsInToken--;
-                FoundGroup = FALSE;
-                continue;
+                AccessToken->TokenFlags &= ~TOKEN_HAS_ADMIN_GROUP;
             }
+
+            /*
+             * If the target group that we have found it is the
+             * owner then from now on it no longer is but the user.
+             * Therefore assign the default owner index as the user.
+             */
+            if (AccessToken->DefaultOwnerIndex == GroupsInToken)
+            {
+                AccessToken->DefaultOwnerIndex = 0;
+            }
+
+            /*
+             * The principle of disabling a group SID is by
+             * taking away all attributes that allow something
+             * and assign SE_GROUP_USE_FOR_DENY_ONLY. This renders
+             * SID a "Deny only" SID.
+             */
+            AccessToken->UserAndGroups[GroupsInToken].Attributes &= ~(SE_GROUP_MANDATORY |
+                                                                      SE_GROUP_ENABLED |
+                                                                      SE_GROUP_ENABLED_BY_DEFAULT |
+                                                                      SE_GROUP_OWNER);
+            AccessToken->UserAndGroups[GroupsInToken].Attributes |= SE_GROUP_USE_FOR_DENY_ONLY;
         }
     }
 
@@ -1570,9 +1570,9 @@ SeFilterToken(
 
     /* Call the internal API */
     Status = SepPerformTokenFiltering(ExistingToken,
-                                      PrivilegesToDelete->Privileges,
-                                      SidsToDisable->Groups,
-                                      RestrictedSids->Groups,
+                                      PrivilegesToDelete ? PrivilegesToDelete->Privileges : NULL,
+                                      SidsToDisable ? SidsToDisable->Groups : NULL,
+                                      RestrictedSids ? RestrictedSids->Groups : NULL,
                                       PrivilegesCount,
                                       SidsCount,
                                       RestrictedSidsCount,

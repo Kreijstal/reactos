@@ -68,6 +68,27 @@ FilterToken(VOID)
                            &FilteredToken);
     ok_irql(PASSIVE_LEVEL);
     ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        /* Only restricting SIDs make a restricted token */
+        ok_eq_uint(SeTokenIsRestricted(FilteredToken), SeTokenIsRestricted(Token));
+        ok_eq_uint(SeTokenIsAdmin(FilteredToken), SeTokenIsAdmin(Token));
+    }
+
+    /* Without the group of the administrators it is not the token of one */
+    SidsToDisable.Groups[0].Sid = SeExports->SeAliasAdminsSid;
+    Status = SeFilterToken(Token,
+                           0,
+                           &SidsToDisable,
+                           NULL,
+                           NULL,
+                           &FilteredToken);
+    ok_irql(PASSIVE_LEVEL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok_eq_uint(SeTokenIsAdmin(FilteredToken), FALSE);
+    }
 
     /*
      * Add a restricted SID but we're going to fail...
