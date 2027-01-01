@@ -681,22 +681,6 @@ HidBthControlTransaction(
 }
 
 static
-VOID
-HidBthReportPayload(
-    _In_ PHID_XFER_PACKET Packet,
-    _Out_ const UCHAR **Data,
-    _Out_ PULONG Length)
-{
-    *Data = Packet->reportBuffer;
-    *Length = Packet->reportBufferLen;
-    if (!Packet->reportId && *Length && !Packet->reportBuffer[0])
-    {
-        (*Data)++;
-        (*Length)--;
-    }
-}
-
-static
 NTSTATUS
 HidBthGetReport(
     _In_ PHIDBTH_DEVICE_EXTENSION Extension,
@@ -721,11 +705,8 @@ HidBthSetReport(
     _In_ UCHAR Type,
     _In_ PHID_XFER_PACKET Packet)
 {
-    const UCHAR *Data;
-    ULONG Length;
-
-    HidBthReportPayload(Packet, &Data, &Length);
-    return HidBthControlTransaction(Extension, HIDP_SET_REPORT | Type, Data, Length, NULL, NULL);
+    return HidBthControlTransaction(Extension, HIDP_SET_REPORT | Type,
+                                    Packet->reportBuffer, Packet->reportBufferLen, NULL, NULL);
 }
 
 static
@@ -734,11 +715,8 @@ HidBthWriteReport(
     _In_ PHIDBTH_DEVICE_EXTENSION Extension,
     _In_ PHID_XFER_PACKET Packet)
 {
-    const UCHAR *Data;
-    ULONG Length;
-
-    HidBthReportPayload(Packet, &Data, &Length);
-    return HidBthSend(Extension, HidBthInterrupt, HIDP_DATA | HIDP_REPORT_OUTPUT, Data, Length);
+    return HidBthSend(Extension, HidBthInterrupt, HIDP_DATA | HIDP_REPORT_OUTPUT,
+                      Packet->reportBuffer, Packet->reportBufferLen);
 }
 
 static

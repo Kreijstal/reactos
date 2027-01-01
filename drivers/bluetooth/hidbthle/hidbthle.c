@@ -760,17 +760,21 @@ HidBthLeGetReport(
     _Inout_ PHID_XFER_PACKET Packet)
 {
     PHIDBTHLE_REPORT Report = HidBthLeFindReport(Extension, Type, Packet->reportId);
+    ULONG Offset = Packet->reportId ? 1 : 0;
     ULONG Length;
     NTSTATUS Status;
 
     if (!Report || !Report->Readable)
         return STATUS_INVALID_PARAMETER;
-    if (!Packet->reportBuffer || Packet->reportBufferLen < 1)
+    if (!Packet->reportBuffer || Packet->reportBufferLen <= Offset)
         return STATUS_BUFFER_TOO_SMALL;
-    Packet->reportBuffer[0] = Report->Id;
-    Status = HidBthLeRead(Extension, Report->ValueHandle, Packet->reportBuffer + 1, Packet->reportBufferLen - 1, &Length);
+
+    /* The value has no report ID, but the buffer begins with it if the device uses report IDs */
+    if (Offset)
+        Packet->reportBuffer[0] = Report->Id;
+    Status = HidBthLeRead(Extension, Report->ValueHandle, Packet->reportBuffer + Offset, Packet->reportBufferLen - Offset, &Length);
     if (NT_SUCCESS(Status))
-        Packet->reportBufferLen = 1 + Length;
+        Packet->reportBufferLen = Offset + Length;
     return Status;
 }
 
@@ -789,7 +793,7 @@ HidBthLeSetReport(
 
     if (!Report || (!Report->Writable && !Report->WritableWithoutResponse))
         return STATUS_INVALID_PARAMETER;
-    if (Length && Data[0] == Packet->reportId)
+    if (Packet->reportId && Length)
     {
         Data++;
         Length--;

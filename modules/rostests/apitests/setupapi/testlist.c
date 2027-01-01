@@ -9,6 +9,7 @@ extern void func_devclass(void);
 extern void func_DeviceInterfaceAlias(void);
 extern void func_DevicePowerData(void);
 extern void func_DevQuery(void);
+extern void func_HidRequests(void);
 extern void func_InfCacheRefresh(void);
 extern void func_InterfacePresent(void);
 extern void func_ProfileItems(void);
@@ -39,6 +40,7 @@ const struct test winetest_testlist[] =
     { "DeviceInterfaceAlias", func_DeviceInterfaceAlias },
     { "DevicePowerData", func_DevicePowerData },
     { "DevQuery", func_DevQuery },
+    { "HidRequests", func_HidRequests },
     { "InfCacheRefresh", func_InfCacheRefresh },
     { "InterfacePresent", func_InterfacePresent },
     { "ProfileItems", func_ProfileItems },

@@ -270,15 +270,12 @@ HidI2cFetchReport(
     ULONG CommandLength;
     ULONG ResponseLength;
     ULONG ReportLength;
-    ULONG Skip;
     NTSTATUS Status;
 
     if (!Packet->reportBuffer || !Packet->reportBufferLen)
         return STATUS_INVALID_PARAMETER;
-    Skip = Packet->reportId ? 0 : 1;
-    if (Packet->reportBufferLen <= Skip || Packet->reportBufferLen > HIDI2C_MAXIMUM_REPORT_LENGTH)
-        return STATUS_INVALID_PARAMETER;
-    ResponseLength = sizeof(USHORT) + Packet->reportBufferLen - Skip;
+    /* The buffer begins with the report ID only if the device uses report IDs, like the response */
+    ResponseLength = sizeof(USHORT) + min(Packet->reportBufferLen, HIDI2C_MAXIMUM_REPORT_LENGTH);
     Response = ExAllocatePoolWithTag(NonPagedPool, ResponseLength, HIDI2C_TAG);
     if (!Response)
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -299,10 +296,8 @@ HidI2cFetchReport(
         else
         {
             ReportLength = min(ReportLength, ResponseLength) - sizeof(USHORT);
-            if (Skip)
-                Packet->reportBuffer[0] = 0;
-            RtlCopyMemory(Packet->reportBuffer + Skip, Response + sizeof(USHORT), ReportLength);
-            Packet->reportBufferLen = ReportLength + Skip;
+            RtlCopyMemory(Packet->reportBuffer, Response + sizeof(USHORT), ReportLength);
+            Packet->reportBufferLen = ReportLength;
         }
     }
     ExFreePoolWithTag(Response, HIDI2C_TAG);
@@ -325,7 +320,8 @@ HidI2cSendReport(
 
     if (!Packet->reportBuffer || !Packet->reportBufferLen)
         return STATUS_INVALID_PARAMETER;
-    DataLength = Packet->reportBufferLen - 1;
+    /* The buffer begins with the report ID only if the device uses report IDs, like the data sent */
+    DataLength = Packet->reportBufferLen;
     if (DataLength > HIDI2C_MAXIMUM_REPORT_LENGTH)
         return STATUS_INVALID_BUFFER_SIZE;
     Command = ExAllocatePoolWithTag(NonPagedPool, DataLength + HIDI2C_COMMAND_HEADER_LENGTH, HIDI2C_TAG);
@@ -345,9 +341,7 @@ HidI2cSendReport(
     }
     LengthOffset = Length;
     Length += sizeof(USHORT);
-    if (Packet->reportId)
-        Command[Length++] = Packet->reportId;
-    RtlCopyMemory(Command + Length, Packet->reportBuffer + 1, DataLength);
+    RtlCopyMemory(Command + Length, Packet->reportBuffer, DataLength);
     Length += DataLength;
     Command[LengthOffset] = (UCHAR)(Length - LengthOffset);
     Command[LengthOffset + 1] = (UCHAR)((Length - LengthOffset) >> 8);

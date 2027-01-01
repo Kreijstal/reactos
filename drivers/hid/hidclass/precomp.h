@@ -9,6 +9,14 @@
 
 #define HIDCLASS_TAG 'CdiH'
 
+/* Number of input reports that are kept for a file */
+#define HIDCLASS_MIN_INPUT_BUFFERS      2
+#define HIDCLASS_DEFAULT_INPUT_BUFFERS  32
+#define HIDCLASS_MAX_INPUT_BUFFERS      512
+
+/* US English, the language of the strings that programs ask for */
+#define HIDCLASS_STRING_LANGUAGE        0x0409
+
 typedef struct
 {
     PDRIVER_OBJECT DriverObject;
@@ -200,6 +208,9 @@ typedef struct __HIDCLASS_FILEOP_CONTEXT__
     ULONG DesiredAccess;
     ULONG ShareAccess;
 
+    /* Only remembered, every read goes to the device itself */
+    ULONG NumInputBuffers;
+
 } HIDCLASS_FILEOP_CONTEXT, *PHIDCLASS_FILEOP_CONTEXT;
 
 typedef struct
@@ -302,6 +313,7 @@ HidClassPDO_GetReportDescription(
 PHIDP_REPORT_IDS
 HidClassPDO_GetReportDescriptionByReportID(
     PHIDP_DEVICE_DESC DeviceDescription,
+    ULONG CollectionNumber,
     UCHAR ReportID);
 
 #endif /* _HIDCLASS_PCH_ */

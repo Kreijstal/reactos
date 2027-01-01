@@ -233,7 +233,6 @@ ClassDeviceControl(
         default:
             WARN_(CLASS_NAME, "IRP_MJ_DEVICE_CONTROL / unknown I/O control code 0x%lx\n",
                 IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.IoControlCode);
-            ASSERT(FALSE);
             break;
     }
 

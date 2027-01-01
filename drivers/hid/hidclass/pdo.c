@@ -67,16 +67,19 @@ HidClassPDO_GetReportDescription(
     return NULL;
 }
 
+/* Programs choose the report ID, so it is no mistake of the driver if there is none */
 PHIDP_REPORT_IDS
 HidClassPDO_GetReportDescriptionByReportID(
     PHIDP_DEVICE_DESC DeviceDescription,
+    ULONG CollectionNumber,
     UCHAR ReportID)
 {
     ULONG Index;
 
     for (Index = 0; Index < DeviceDescription->ReportIDsLength; Index++)
     {
-        if (DeviceDescription->ReportIDs[Index].ReportID == ReportID)
+        if (DeviceDescription->ReportIDs[Index].ReportID == ReportID &&
+            DeviceDescription->ReportIDs[Index].CollectionNumber == CollectionNumber)
         {
             //
             // found report id
@@ -89,7 +92,6 @@ HidClassPDO_GetReportDescriptionByReportID(
     // failed to find report id
     //
     DPRINT1("[HIDCLASS] GetReportDescriptionByReportID ReportID %x not found\n", ReportID);
-    ASSERT(FALSE);
     return NULL;
 }
 
