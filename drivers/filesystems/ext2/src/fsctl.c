@@ -907,6 +907,32 @@ Ext2QueryRetrievalPointers (
 }
 
 
+/* Adds the clusters up to NextVcn to the caller's list */
+static
+NTSTATUS
+Ext2AddRetrievalPointer (
+    IN PIRP                         Irp,
+    IN PRETRIEVAL_POINTERS_BUFFER   RPSB,
+    IN ULONG                        MaxCount,
+    IN OUT PULONG                   Count,
+    IN LONGLONG                     NextVcn,
+    IN LONGLONG                     Lcn
+)
+{
+    if (*Count >= MaxCount) {
+        return STATUS_BUFFER_OVERFLOW;
+    }
+
+    RPSB->Extents[*Count].NextVcn.QuadPart = NextVcn;
+    RPSB->Extents[*Count].Lcn.QuadPart = Lcn;
+    RPSB->ExtentCount = ++(*Count);
+    Irp->IoStatus.Information = FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents) +
+                                *Count * sizeof(RPSB->Extents[0]);
+
+    return STATUS_SUCCESS;
+}
+
+
 NTSTATUS
 Ext2GetRetrievalPointers (
     IN PEXT2_IRP_CONTEXT IrpContext
@@ -929,11 +955,15 @@ Ext2GetRetrievalPointers (
     PEXT2_EXTENT        Chain = NULL;
     PEXT2_EXTENT        Extent = NULL;
 
+    LARGE_INTEGER       StartingVcn;
     LONGLONG            Vbn = 0;
+    LONGLONG            Vcn = 0;
+    LONGLONG            EndVcn = 0;
+    LONGLONG            ExtentVcn = 0;
     ULONG               Length = 0;
-    ULONG               i = 0;
+    ULONG               MaxCount = 0;
+    ULONG               Count = 0;
 
-    ULONG               UsedSize = 0;
     ULONG               InputSize;
     ULONG               OutputSize;
 
@@ -1003,6 +1033,32 @@ Ext2GetRetrievalPointers (
             _SEH2_LEAVE;
         }
 
+        /* The input is only valid in the context of the caller */
+        SetFlag(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT);
+        SVIB = (PSTARTING_VCN_INPUT_BUFFER)
+               EIrpSp->Parameters.FileSystemControl.Type3InputBuffer;
+        _SEH2_TRY {
+            if (Irp->RequestorMode != KernelMode) {
+                ProbeForRead(SVIB, InputSize, sizeof(UCHAR));
+            }
+            RtlCopyMemory(&StartingVcn, &SVIB->StartingVcn, sizeof(StartingVcn));
+        } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+            Status = STATUS_INVALID_USER_BUFFER;
+        } _SEH2_END;
+        if (!NT_SUCCESS(Status)) {
+            _SEH2_LEAVE;
+        }
+
+        Status = Ext2LockUserBuffer(Irp, OutputSize, IoWriteAccess);
+        if (!NT_SUCCESS(Status)) {
+            _SEH2_LEAVE;
+        }
+        RPSB = (PRETRIEVAL_POINTERS_BUFFER) Ext2GetUserBuffer(Irp);
+        if (RPSB == NULL) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            _SEH2_LEAVE;
+        }
+
         if (!ExAcquireResourceExclusiveLite (
                     &Fcb->MainResource, Ext2CanIWait())) {
             Status = STATUS_PENDING;
@@ -1010,40 +1066,25 @@ Ext2GetRetrievalPointers (
         }
         FcbResourceAcquired = TRUE;
 
-        SVIB = (PSTARTING_VCN_INPUT_BUFFER)
-               EIrpSp->Parameters.FileSystemControl.Type3InputBuffer;
-        RPSB = (PRETRIEVAL_POINTERS_BUFFER) Ext2GetUserBuffer(Irp);
-
-        /* probe user buffer */
-
-        _SEH2_TRY {
-            if (Irp->RequestorMode != KernelMode) {
-                ProbeForRead (SVIB, InputSize,  sizeof(UCHAR));
-                ProbeForWrite(RPSB, OutputSize, sizeof(UCHAR));
-            }
-        } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-            Status = STATUS_INVALID_USER_BUFFER;
-        } _SEH2_END;
-
-        if (!NT_SUCCESS(Status)) {
-            _SEH2_LEAVE;
-        }
-
-        UsedSize = FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents[0]);
-
-        /* request size beyonds whole file size ? */
-        DEBUG(DL_DBG, ("Ext2GetRetrievalPointers: Startin from Vbn: %I64xh\n",
-                       SVIB->StartingVcn.QuadPart));
-        Vbn = (SVIB->StartingVcn.QuadPart << BLOCK_BITS);
-        if (Vbn >= Fcb->Header.AllocationSize.QuadPart ) {
+        /* start beyond the whole file size ? */
+        EndVcn = Fcb->Header.AllocationSize.QuadPart >> BLOCK_BITS;
+        Vcn = StartingVcn.QuadPart;
+        if (Vcn < 0 || Vcn >= EndVcn) {
             Status = STATUS_END_OF_FILE;
             _SEH2_LEAVE;
         }
 
+        RPSB->ExtentCount = 0;
+        RPSB->StartingVcn.QuadPart = Vcn;
+        MaxCount = (OutputSize - FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents)) /
+                   sizeof(RPSB->Extents[0]);
+
         /* now building all the request extents */
+        Vbn = Vcn << BLOCK_BITS;
         while (Vbn < Fcb->Header.AllocationSize.QuadPart) {
 
             ASSERT(Chain == NULL);
+
             Length = 0x80000000; /* 2g bytes */
             if (Fcb->Header.AllocationSize.QuadPart < Vbn + Length) {
                 Length = (ULONG)(Fcb->Header.AllocationSize.QuadPart - Vbn);
@@ -1065,74 +1106,41 @@ Ext2GetRetrievalPointers (
             }
 
             /* fill user buffer of RETRIEVAL_POINTERS_BUFFER */
-            Extent = Chain;
-            while (Extent) {
+            for (Extent = Chain; Extent; Extent = Extent->Next) {
 
                 DEBUG(DL_MAP, ("Ext2GetRetrievalPointers: %wZ %d Vbn = %I64xh Lbn = %I64xh\n",
-                               &Fcb->Mcb->FullName, i,
+                               &Fcb->Mcb->FullName, Count,
                                ((Vbn + Extent->Offset) >> BLOCK_BITS),
                                Extent->Lba));
 
-                RPSB->Extents[i].Lcn.QuadPart = (Extent->Lba >> BLOCK_BITS);
-                RPSB->Extents[i].NextVcn.QuadPart = ((Vbn + Extent->Offset + Extent->Length) >> BLOCK_BITS);
-                if (i == 0) {
-                    RPSB->StartingVcn.QuadPart = ((Vbn + Extent->Offset) >> BLOCK_BITS);
-                } else {
-                    ASSERT(RPSB->Extents[i-1].NextVcn.QuadPart == ((Vbn + Extent->Offset) >> BLOCK_BITS));
+                /* the extents leave out what is not allocated */
+                ExtentVcn = (Vbn + Extent->Offset) >> BLOCK_BITS;
+                if (ExtentVcn > Vcn) {
+                    Status = Ext2AddRetrievalPointer(Irp, RPSB, MaxCount, &Count, ExtentVcn, -1);
+                    if (Status != STATUS_SUCCESS) {
+                        _SEH2_LEAVE;
+                    }
                 }
-                if (UsedSize + sizeof(RETRIEVAL_POINTERS_BUFFER) > OutputSize) {
-                    Status = STATUS_BUFFER_OVERFLOW;
+
+                Vcn = (Vbn + Extent->Offset + Extent->Length + BLOCK_SIZE - 1) >> BLOCK_BITS;
+                Status = Ext2AddRetrievalPointer(Irp, RPSB, MaxCount, &Count, Vcn,
+                                                 Extent->Lba >> BLOCK_BITS);
+                if (Status != STATUS_SUCCESS) {
                     _SEH2_LEAVE;
                 }
-                UsedSize += sizeof(LARGE_INTEGER) * 2;
-                Irp->IoStatus.Information = (ULONG_PTR)UsedSize;
-                RPSB->ExtentCount = ++i;
-                Extent = Extent->Next;
             }
 
             if (Chain) {
                 Ext2DestroyExtentChain(Chain);
                 Chain = NULL;
             }
-
             Vbn = Vbn + Length;
         }
 
-#if 0
-        {
-            NTSTATUS _s;
-            ULONG  _i = 0;
-            LARGE_INTEGER RequestVbn = Fcb->Header.AllocationSize;
-            PLARGE_INTEGER MappedRuns = NULL;
-
-            _s = Ext2QueryExtentMappings(
-                     IrpContext,
-                     Vcb,
-                     Fcb,
-                     &RequestVbn,
-                     &MappedRuns
-                 );
-            if (!NT_SUCCESS(_s) || NULL == MappedRuns) {
-                DbgBreak();
-                goto exit_to_get_rps;
-            }
-
-            while (MappedRuns[_i*2 + 0].QuadPart != 0 ||
-                    MappedRuns[_i*2 + 1].QuadPart != 0 ) {
-                DEBUG(DL_MAP, ("Ext2QueryExtentMappings: %wZ %d Vbn = %I64xh Lbn = %I64xh\n",
-                               &Fcb->Mcb->FullName, _i,
-                               MappedRuns[_i*2 + 0].QuadPart,
-                               MappedRuns[_i*2 + 1].QuadPart));
-                _i++;
-            }
-
-exit_to_get_rps:
-
-            if (MappedRuns) {
-                Ext2FreePool(MappedRuns, 'RE2E');
-            }
+        /* a hole at the end */
+        if (Vcn < EndVcn) {
+            Status = Ext2AddRetrievalPointer(Irp, RPSB, MaxCount, &Count, EndVcn, -1);
         }
-#endif
 
     } _SEH2_FINALLY {
 
@@ -1240,30 +1248,22 @@ Ext2GetRetrievalPointerBase (
             _SEH2_LEAVE;
         }
 
+        Status = Ext2LockUserBuffer(Irp, OutputSize, IoWriteAccess);
+        if (!NT_SUCCESS(Status)) {
+            _SEH2_LEAVE;
+        }
+        FileAreaOffset = (PLARGE_INTEGER) Ext2GetUserBuffer(Irp);
+        if (FileAreaOffset == NULL) {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            _SEH2_LEAVE;
+        }
+
         if (!ExAcquireResourceExclusiveLite (
                     &Fcb->MainResource, Ext2CanIWait())) {
             Status = STATUS_PENDING;
             _SEH2_LEAVE;
         }
         FcbResourceAcquired = TRUE;
-
-        FileAreaOffset = (PLARGE_INTEGER) Ext2GetUserBuffer(Irp);
-
-        /* probe user buffer */
-
-        _SEH2_TRY {
-            if (Irp->RequestorMode != KernelMode) {
-                ProbeForWrite(FileAreaOffset, OutputSize, sizeof(UCHAR));
-            }
-
-        } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
-
-            Status = STATUS_INVALID_USER_BUFFER;
-        } _SEH2_END;
-
-        if (!NT_SUCCESS(Status)) {
-            _SEH2_LEAVE;
-        }
 
         DEBUG(DL_DBG, ("Ext2GetRetrievalPointerBase: FileAreaOffset is 0.\n"));
 
