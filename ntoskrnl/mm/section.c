@@ -5810,9 +5810,9 @@ MmFlushImageSection (IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
 
             DPRINT("Deleting or modifying %p\n", SectionObjectPointer);
 
-            /* Wait for concurrent creation or deletion of image to be done */
+            /* Wait for concurrent deletion of image to be done */
             ImageSectionObject = SectionObjectPointer->ImageSectionObject;
-            while (ImageSectionObject && (ImageSectionObject->SegFlags & (MM_SEGMENT_INCREATE | MM_SEGMENT_INDELETE)))
+            while (ImageSectionObject && (ImageSectionObject->SegFlags & MM_SEGMENT_INDELETE))
             {
                 MiReleasePfnLock(OldIrql);
                 KeDelayExecutionThread(KernelMode, FALSE, &TinyTime);
@@ -5828,7 +5828,12 @@ MmFlushImageSection (IN PSECTION_OBJECT_POINTERS SectionObjectPointer,
                 return TRUE;
             }
 
-            /* Do we have open sections or mappings on it ? */
+            /*
+             * Do we have open sections or mappings on it ? This includes an image that is
+             * just being created. Do not wait for that one: the creation holds the lock of
+             * the file, so this is the thread that creates it. Reading the headers made the
+             * file system verify the volume, which flushes all of its files.
+             */
             if ((ImageSectionObject->SectionCount) || (ImageSectionObject->MapCount))
             {
                 /* We do. No way to delete it */
