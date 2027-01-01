@@ -20,6 +20,12 @@
 #define IOCTL_GET_NUM_DEVICE_INPUT_BUFFERS  CTL_CODE(FILE_DEVICE_KEYBOARD, 104, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_SET_NUM_DEVICE_INPUT_BUFFERS  CTL_CODE(FILE_DEVICE_KEYBOARD, 105, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+/* The interface of the class driver for keyboards */
+static const GUID KeyboardInterface =
+    { 0x884b96c3, 0x56ef, 0x11d1, { 0xbc, 0x8c, 0x00, 0xa0, 0xc9, 0x14, 0x05, 0xdd } };
+
+static ULONG HidKeyboards;
+
 /* No device has this one */
 #define IOCTL_UNKNOWN   CTL_CODE(FILE_DEVICE_KEYBOARD, 0xABC, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
@@ -106,6 +112,19 @@ FindReportId(
     return -1;
 }
 
+/* The system reads these itself */
+static
+BOOLEAN
+IsSystemDevice(
+    _In_ PHIDP_CAPS Caps)
+{
+    return Caps->UsagePage == HID_USAGE_PAGE_GENERIC &&
+           (Caps->Usage == HID_USAGE_GENERIC_MOUSE ||
+            Caps->Usage == HID_USAGE_GENERIC_POINTER ||
+            Caps->Usage == HID_USAGE_GENERIC_KEYBOARD ||
+            Caps->Usage == HID_USAGE_GENERIC_KEYPAD);
+}
+
 static
 VOID
 Test_Reports(
@@ -139,6 +158,16 @@ Test_Reports(
         Id = FindReportId(Tests[i].Type, Data, Caps, Used);
         ok((Id != -1) == (Length != 0), "%s: ID %ld, length %lu\n", Tests[i].Name, Id, Length);
 
+        /* The class drivers for keyboards and mice do not let these through */
+        if (IsSystemDevice(Caps) && Tests[i].Type != HidP_Feature)
+        {
+            memset(Buffer, 0, sizeof(Buffer));
+            Buffer[0] = (UCHAR)max(Id, 0);
+            Ret = Tests[i].Function(Device, Buffer, sizeof(Buffer));
+            ok(!Ret, "%s: succeeded for a keyboard or mouse\n", Tests[i].Name);
+            continue;
+        }
+
         /* No buffer at all */
         SetLastError(0xdeadbeef);
         memset(Buffer, 0, sizeof(Buffer));
@@ -170,8 +199,8 @@ Test_Reports(
         ok(GetLastError() == ERROR_INVALID_PARAMETER, "%s: error %lu with one byte\n",
            Tests[i].Name, GetLastError());
 
-        /* This could change a real device, so do it only for the lamps of a keyboard, all off */
-        if (Tests[i].Set && Caps->UsagePage != HID_USAGE_PAGE_GENERIC)
+        /* This could change a real device */
+        if (Tests[i].Set)
             continue;
 
         SetLastError(0xdeadbeef);
@@ -220,8 +249,10 @@ Test_InputBuffers(
 static
 VOID
 Test_HidDevice(
-    _In_ HANDLE Device)
+    _In_ HANDLE Device,
+    _In_ PCWSTR Path)
 {
+    HANDLE Second;
     PHIDP_PREPARSED_DATA Data;
     UCHAR Buffer[64];
     DWORD Returned;
@@ -249,8 +280,29 @@ Test_HidDevice(
     ok(HidP_GetCaps(Data, &Caps) == HIDP_STATUS_SUCCESS, "HidP_GetCaps failed\n");
     trace("Usage %x/%x, reports %u/%u/%u\n", Caps.UsagePage, Caps.Usage, Caps.InputReportByteLength,
           Caps.OutputReportByteLength, Caps.FeatureReportByteLength);
+    if (IsSystemDevice(&Caps) && Caps.Usage == HID_USAGE_GENERIC_KEYBOARD)
+        HidKeyboards++;
+
     Test_Reports(Device, Data, &Caps);
-    HidD_FreePreparsedData(Data);
+
+    /* Nobody else can read what is typed */
+    Second = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (IsSystemDevice(&Caps))
+    {
+        ok(Second == INVALID_HANDLE_VALUE, "A keyboard or mouse can be read\n");
+        ok(GetLastError() == ERROR_ACCESS_DENIED, "Error %lu\n", GetLastError());
+    }
+    if (Second != INVALID_HANDLE_VALUE)
+        CloseHandle(Second);
+
+    Second = CreateFileW(Path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(Second != INVALID_HANDLE_VALUE, "Error %lu\n", GetLastError());
+    if (Second != INVALID_HANDLE_VALUE)
+        CloseHandle(Second);
+
+    ok(LocalSize(Data) != 0, "The data is no memory block, error %lu\n", GetLastError());
+    Ret = HidD_FreePreparsedData(Data);
+    ok(Ret, "Error %lu\n", GetLastError());
 }
 
 static
@@ -284,22 +336,53 @@ Test_HidDevices(VOID)
             continue;
         }
 
-        /* Keyboards and mice can only be opened without read and write access on Windows */
+        /* Without read and write access everybody can open even keyboards and mice */
         Device = CreateFileW(Path.Detail.DevicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        ok(Device != INVALID_HANDLE_VALUE, "%S: error %lu\n", Path.Detail.DevicePath, GetLastError());
         if (Device == INVALID_HANDLE_VALUE)
-        {
-            trace("%S: error %lu\n", Path.Detail.DevicePath, GetLastError());
             continue;
-        }
 
         trace("%S\n", Path.Detail.DevicePath);
-        Test_HidDevice(Device);
+        Test_HidDevice(Device, Path.Detail.DevicePath);
         CloseHandle(Device);
         Tested++;
     }
 
     SetupDiDestroyDeviceInfoList(InfoSet);
     return Tested;
+}
+
+/* Number of keyboards that are HID devices, as the class driver sees it */
+static
+ULONG
+CountKeyboards(VOID)
+{
+    union
+    {
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W Detail;
+        UCHAR Space[1024];
+    } Path;
+    SP_DEVICE_INTERFACE_DATA Interface;
+    ULONG Index, Count = 0;
+    HDEVINFO InfoSet;
+
+    InfoSet = SetupDiGetClassDevsW(&KeyboardInterface, NULL, NULL, DIGCF_DEVICEINTERFACE | DIGCF_PRESENT);
+    if (InfoSet == INVALID_HANDLE_VALUE)
+        return 0;
+
+    Interface.cbSize = sizeof(Interface);
+    for (Index = 0; SetupDiEnumDeviceInterfaces(InfoSet, NULL, &KeyboardInterface, Index, &Interface); Index++)
+    {
+        Path.Detail.cbSize = sizeof(Path.Detail);
+        if (SetupDiGetDeviceInterfaceDetailW(InfoSet, &Interface, &Path.Detail, sizeof(Path), NULL, NULL) &&
+            !_wcsnicmp(Path.Detail.DevicePath, L"\\\\?\\HID#", 8))
+        {
+            Count++;
+        }
+    }
+
+    SetupDiDestroyDeviceInfoList(InfoSet);
+    return Count;
 }
 
 /* The class drivers get requests of programs with enough rights */
@@ -349,7 +432,7 @@ START_TEST(HidRequests)
         L"\\Device\\PointerClass0",
         L"\\Device\\PointerClass1",
     };
-    ULONG Tested = 0, i;
+    ULONG Tested = 0, Keyboards, i;
 
     for (i = 0; i < _countof(Names); i++)
         Tested += Test_ClassDevice(Names[i]);
@@ -358,4 +441,9 @@ START_TEST(HidRequests)
 
     if (!Test_HidDevices())
         skip("There is no HID device\n");
+
+    /* Programs find keyboards in the list of the HID devices, too */
+    Keyboards = CountKeyboards();
+    trace("%lu HID keyboards\n", Keyboards);
+    ok(HidKeyboards == Keyboards, "%lu of %lu keyboards are in the list of the HID devices\n", HidKeyboards, Keyboards);
 }

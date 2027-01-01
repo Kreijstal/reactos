@@ -140,6 +140,7 @@ HidClass_Create(
     PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
     PHIDCLASS_FILEOP_CONTEXT Context;
     KIRQL OldLevel;
+    NTSTATUS Status;
 
     //
     // get device extension
@@ -177,25 +178,19 @@ HidClass_Create(
         return STATUS_DEVICE_NOT_CONNECTED;
     }
 
-    //
-    // check access rights
-    //
+    /* Only the system reads keyboards and mice, a program must not see what is typed elsewhere */
+    if (PDODeviceExtension->IsKeyboardOrMouse &&
+        Irp->RequestorMode != KernelMode &&
+        (IoStack->Parameters.Create.SecurityContext->DesiredAccess & (FILE_READ_DATA | FILE_WRITE_DATA | FILE_APPEND_DATA)))
+    {
+        Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_ACCESS_DENIED;
+    }
+
     DPRINT("ShareAccess %x\n", IoStack->Parameters.Create.ShareAccess);
     DPRINT("Options %x\n", IoStack->Parameters.Create.Options);
     DPRINT("DesiredAccess %x\n", IoStack->Parameters.Create.SecurityContext->DesiredAccess);
-    if (PDODeviceExtension->BlockOpenCount ||
-        (PDODeviceExtension->OpenCount && (IoStack->Parameters.Create.ShareAccess == 0)) ||
-        (PDODeviceExtension->BlockReadCount && (IoStack->Parameters.Create.ShareAccess & FILE_READ_DATA)) ||
-        (PDODeviceExtension->BlockWriteCount && (IoStack->Parameters.Create.ShareAccess & FILE_WRITE_DATA)) ||
-        (PDODeviceExtension->OpenReadCount && !(IoStack->Parameters.Create.ShareAccess & FILE_SHARE_READ)) ||
-        (PDODeviceExtension->OpenWriteCount && !(IoStack->Parameters.Create.ShareAccess & FILE_SHARE_WRITE)))
-    {
-        DPRINT("[HIDCLASS] Failing opening due to sharing violation\n");
-        Irp->IoStatus.Status = STATUS_SHARING_VIOLATION;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_SHARING_VIOLATION;
-    }
-
     //
     // allocate context
     //
@@ -219,20 +214,25 @@ HidClass_Create(
     InitializeListHead(&Context->ReadPendingIrpListHead);
     InitializeListHead(&Context->IrpCompletedListHead);
     KeInitializeEvent(&Context->IrpReadComplete, NotificationEvent, FALSE);
-    Context->DesiredAccess = IoStack->Parameters.Create.SecurityContext->DesiredAccess;
-    Context->ShareAccess = IoStack->Parameters.Create.ShareAccess;
     Context->NumInputBuffers = HIDCLASS_DEFAULT_INPUT_BUFFERS;
-    Context->DeviceExtension->OpenCount++;
-    if (Context->ShareAccess == 0)
-        PDODeviceExtension->BlockOpenCount++;
-    if (!(Context->ShareAccess & FILE_SHARE_READ))
-        PDODeviceExtension->BlockReadCount++;
-    if (!(Context->ShareAccess & FILE_SHARE_WRITE))
-        PDODeviceExtension->BlockWriteCount++;
-    if (Context->DesiredAccess & FILE_READ_DATA)
-        PDODeviceExtension->OpenReadCount++;
-    if (Context->DesiredAccess & FILE_WRITE_DATA)
-        PDODeviceExtension->OpenWriteCount++;
+
+    /* An open without read, write and delete access never conflicts. That way programs
+     * can ask for the name of a keyboard or mouse, which the system opens exclusively. */
+    ExAcquireFastMutex(&PDODeviceExtension->ShareAccessLock);
+    Status = IoCheckShareAccess(IoStack->Parameters.Create.SecurityContext->DesiredAccess,
+                                IoStack->Parameters.Create.ShareAccess,
+                                IoStack->FileObject,
+                                &PDODeviceExtension->ShareAccess,
+                                TRUE);
+    ExReleaseFastMutex(&PDODeviceExtension->ShareAccessLock);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT("[HIDCLASS] Failing opening due to sharing violation\n");
+        ExFreePoolWithTag(Context, HIDCLASS_TAG);
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return Status;
+    }
 
     KeAcquireSpinLock(&PDODeviceExtension->FileOpLock, &OldLevel);
     InsertTailList(&PDODeviceExtension->FileOpListHead, &Context->FileOpLink);
@@ -315,24 +315,13 @@ HidClass_Close(
     IrpContext->StopInProgress = TRUE;
 
     //
-    // decrease open counts
-    //
-    IrpContext->DeviceExtension->OpenCount--;
-    if (IrpContext->ShareAccess == 0)
-        IrpContext->DeviceExtension->BlockOpenCount--;
-    if (!(IrpContext->ShareAccess & FILE_SHARE_READ))
-        IrpContext->DeviceExtension->BlockReadCount--;
-    if (!(IrpContext->ShareAccess & FILE_SHARE_WRITE))
-        IrpContext->DeviceExtension->BlockWriteCount--;
-    if (IrpContext->DesiredAccess & FILE_READ_DATA)
-        IrpContext->DeviceExtension->OpenReadCount--;
-    if (IrpContext->DesiredAccess & FILE_WRITE_DATA)
-        IrpContext->DeviceExtension->OpenWriteCount--;
-
-    //
     // release lock
     //
     KeReleaseSpinLock(&IrpContext->Lock, OldLevel);
+
+    ExAcquireFastMutex(&IrpContext->DeviceExtension->ShareAccessLock);
+    IoRemoveShareAccess(IoStack->FileObject, &IrpContext->DeviceExtension->ShareAccess);
+    ExReleaseFastMutex(&IrpContext->DeviceExtension->ShareAccessLock);
 
     if (IsRequestPending)
     {

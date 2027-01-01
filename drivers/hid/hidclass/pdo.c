@@ -639,24 +639,21 @@ HidClassPDO_PnP(
                 PDODeviceExtension->Removed = FALSE;
             }
 
-            if (!PDODeviceExtension->IsKeyboardOrMouse)
+            //
+            // now register the device interface
+            //
+            Status = IoRegisterDeviceInterface(DeviceObject,
+                                               &GUID_DEVINTERFACE_HID,
+                                               NULL,
+                                               &PDODeviceExtension->DeviceInterface);
+            DPRINT("[HIDCLASS] IoRegisterDeviceInterfaceState Status %x\n", Status);
+            if (NT_SUCCESS(Status))
             {
                 //
-                // now register the device interface
+                // enable device interface
                 //
-                Status = IoRegisterDeviceInterface(DeviceObject,
-                                                   &GUID_DEVINTERFACE_HID,
-                                                   NULL,
-                                                   &PDODeviceExtension->DeviceInterface);
-                DPRINT("[HIDCLASS] IoRegisterDeviceInterfaceState Status %x\n", Status);
-                if (NT_SUCCESS(Status))
-                {
-                    //
-                    // enable device interface
-                    //
-                    Status = IoSetDeviceInterfaceState(&PDODeviceExtension->DeviceInterface, TRUE);
-                    DPRINT("[HIDCLASS] IoSetDeviceInterFaceState %x\n", Status);
-                }
+                Status = IoSetDeviceInterfaceState(&PDODeviceExtension->DeviceInterface, TRUE);
+                DPRINT("[HIDCLASS] IoSetDeviceInterFaceState %x\n", Status);
             }
 
             //
@@ -879,6 +876,7 @@ HidClassPDO_CreatePDO(
         PDODeviceExtension->CollectionNumber = CollectionDescription->CollectionNumber;
         PDODeviceExtension->InstanceID = Index;
         KeInitializeSpinLock(&PDODeviceExtension->FileOpLock);
+        ExInitializeFastMutex(&PDODeviceExtension->ShareAccessLock);
         InitializeListHead(&PDODeviceExtension->FileOpListHead);
         IoInitializeRemoveLock(&PDODeviceExtension->RemoveLock, HIDCLASS_TAG, 0, 0);
 

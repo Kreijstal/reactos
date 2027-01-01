@@ -320,7 +320,8 @@ KbdHid_Create(
     {
          /* did the caller specify correct attributes */
          ASSERT(IoStack->Parameters.Create.SecurityContext);
-         if (IoStack->Parameters.Create.SecurityContext->DesiredAccess)
+         /* others only ask for the attributes, they must not take over the reports */
+         if (IoStack->Parameters.Create.SecurityContext->DesiredAccess & FILE_READ_DATA)
          {
              /* store file object */
              DeviceExtension->FileObject = IoStack->FileObject;

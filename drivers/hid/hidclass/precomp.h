@@ -138,10 +138,10 @@ typedef struct
     PHIDCLASS_FDO_EXTENSION FDODeviceExtension;
 
     //
-    // opening counters
+    // who has opened the collection, and with what access
     //
-    ULONG OpenCount, OpenReadCount, OpenWriteCount;
-    ULONG BlockOpenCount, BlockReadCount, BlockWriteCount;
+    FAST_MUTEX ShareAccessLock;
+    SHARE_ACCESS ShareAccess;
 
     //
     // open file objects (HIDCLASS_FILEOP_CONTEXT), taken before the lock of one of them
@@ -201,12 +201,6 @@ typedef struct __HIDCLASS_FILEOP_CONTEXT__
     // read complete event
     //
     KEVENT IrpReadComplete;
-
-    //
-    // open access rights
-    //
-    ULONG DesiredAccess;
-    ULONG ShareAccess;
 
     /* Only remembered, every read goes to the device itself */
     ULONG NumInputBuffers;
