@@ -2479,6 +2479,9 @@ Return Value:
         } else {
 
             ULONG RootDirectoryCluster;
+#ifdef __REACTOS__
+            ULONG RootDirectoryClusters = 0;
+#endif
 
             RootDirectoryCluster = Bpb.RootDirFirstCluster;
 
@@ -2535,11 +2538,32 @@ Return Value:
                     FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR );
                     break;
 
+#ifdef __REACTOS__
+                case FatClusterLast:
+
+                    //
+                    //  Several values mark the end of the chain, we only look for one.
+                    //
+
+                    RootDirectoryCluster = FAT_CLUSTER_LAST;
+                    break;
+#endif
+
                 default:
 
                     break;
                 }
 
+#ifdef __REACTOS__
+                //
+                //  A damaged chain may go round in circles.
+                //
+
+                if (++RootDirectoryClusters > Vcb->AllocationSupport.NumberOfClusters) {
+
+                    FatRaiseStatus( IrpContext, STATUS_FILE_CORRUPT_ERROR );
+                }
+#endif
             }
 
             if (RootDirectoryCluster == FAT_CLUSTER_LAST &&
@@ -8271,7 +8295,11 @@ FatVerifyLookupFatEntry (
                                   PAGE_SIZE,
                                   TRUE );
 
+#ifdef __REACTOS__
+        *FatEntry = ((PULONG)(Buffer))[PageEntryOffset] & FAT32_ENTRY_MASK;
+#else
         *FatEntry = ((PULONG)(Buffer))[PageEntryOffset];
+#endif
 
     } _SEH2_FINALLY {
 
