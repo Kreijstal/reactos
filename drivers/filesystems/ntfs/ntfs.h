@@ -1419,6 +1419,9 @@ NtfsPerformIrpIoRuns(IN PDEVICE_OBJECT DeviceObject,
                      IN BOOLEAN Override,
                      OUT PULONG BytesTransferred);
 
+BOOLEAN
+NtfsVerifyMedium(IN PDEVICE_OBJECT DeviceObject);
+
 NTSTATUS
 NtfsReadDisk(IN PDEVICE_OBJECT DeviceObject,
              IN LONGLONG StartingOffset,

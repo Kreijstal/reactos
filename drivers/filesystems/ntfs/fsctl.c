@@ -1098,10 +1098,11 @@ NTSTATUS
 NtfsVerifyVolume(PDEVICE_OBJECT DeviceObject,
                  PIRP Irp)
 {
-    UNREFERENCED_PARAMETER(DeviceObject);
+    PDEVICE_EXTENSION DeviceExt = DeviceObject->DeviceExtension;
+
     UNREFERENCED_PARAMETER(Irp);
-    DPRINT1("NtfsVerifyVolume() called\n");
-    return STATUS_WRONG_VOLUME;
+
+    return NtfsVerifyMedium(DeviceExt->StorageDevice) ? STATUS_SUCCESS : STATUS_WRONG_VOLUME;
 }
 
 

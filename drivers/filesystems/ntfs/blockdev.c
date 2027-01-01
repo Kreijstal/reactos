@@ -355,13 +355,13 @@ NtfsBuildIoRunIrp(IN PDEVICE_OBJECT DeviceObject,
 
 static
 NTSTATUS
-NtfsIssueIoRuns(IN PDEVICE_OBJECT DeviceObject,
-                IN UCHAR MajorFunction,
-                IN OUT PUCHAR Buffer,
-                IN PMDL BorrowedMdl OPTIONAL,
-                IN PNTFS_IO_RUN_LIST RunList,
-                IN BOOLEAN Override,
-                OUT PULONG BytesTransferred)
+NtfsIssueIoRunsOnce(IN PDEVICE_OBJECT DeviceObject,
+                    IN UCHAR MajorFunction,
+                    IN OUT PUCHAR Buffer,
+                    IN PMDL BorrowedMdl OPTIONAL,
+                    IN PNTFS_IO_RUN_LIST RunList,
+                    IN BOOLEAN Override,
+                    OUT PULONG BytesTransferred)
 {
     NTFS_IO_CONTEXT IoContext;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -523,6 +523,105 @@ NtfsIssueIoRuns(IN PDEVICE_OBJECT DeviceObject,
     {
         *BytesTransferred += (ULONG)IoContext.BytesTransferred;
     }
+
+    return Status;
+}
+
+/*
+ * The medium of a removable disk may have been exchanged, or the disk was only
+ * reset: the storage stack refuses everything with STATUS_VERIFY_REQUIRED until
+ * the file system has looked. Compare the boot sector with the mounted volume.
+ * TRUE if it is still the same volume and the request can be repeated.
+ */
+BOOLEAN
+NtfsVerifyMedium(IN PDEVICE_OBJECT DeviceObject)
+{
+    PDEVICE_OBJECT RealDevice;
+    PDEVICE_EXTENSION Vcb = NULL;
+    PBOOT_SECTOR BootSector;
+    ULONG SectorSize = 0;
+    ULONGLONG SerialNumber = 0;
+    BOOLEAN Same = FALSE;
+    KIRQL OldIrql;
+
+    RealDevice = IoGetDeviceAttachmentBaseRef(DeviceObject);
+
+    IoAcquireVpbSpinLock(&OldIrql);
+    if (RealDevice->Vpb != NULL &&
+        (RealDevice->Vpb->Flags & VPB_MOUNTED) &&
+        RealDevice->Vpb->DeviceObject != NULL &&
+        RealDevice->Vpb->DeviceObject->DriverObject == NtfsGlobalData->DriverObject)
+    {
+        Vcb = RealDevice->Vpb->DeviceObject->DeviceExtension;
+        SectorSize = Vcb->NtfsInfo.BytesPerSector;
+        SerialNumber = Vcb->NtfsInfo.SerialNumber;
+    }
+    IoReleaseVpbSpinLock(OldIrql);
+
+    if (Vcb == NULL || SectorSize < sizeof(BOOT_SECTOR))
+    {
+        ObDereferenceObject(RealDevice);
+        return FALSE;
+    }
+
+    /* Clear the flag before reading, so that another change meanwhile is not lost */
+    if (!(InterlockedAnd((PLONG)&RealDevice->Flags, ~DO_VERIFY_VOLUME) & DO_VERIFY_VOLUME))
+    {
+        /* Another thread has just verified the volume */
+        ObDereferenceObject(RealDevice);
+        return TRUE;
+    }
+
+    BootSector = ExAllocatePoolWithTag(NonPagedPool, SectorSize, TAG_NTFS);
+    if (BootSector != NULL)
+    {
+        if (NT_SUCCESS(NtfsReadDisk(DeviceObject, 0, SectorSize, SectorSize, (PUCHAR)BootSector, TRUE)))
+        {
+            Same = RtlEqualMemory(BootSector->OEMID, "NTFS    ", sizeof(BootSector->OEMID)) &&
+                   BootSector->EBPB.SerialNumber == SerialNumber;
+        }
+        ExFreePoolWithTag(BootSector, TAG_NTFS);
+    }
+
+    if (!Same)
+    {
+        DPRINT1("The volume on %p is gone, or cannot be read\n", RealDevice);
+        InterlockedOr((PLONG)&RealDevice->Flags, DO_VERIFY_VOLUME);
+    }
+
+    ObDereferenceObject(RealDevice);
+    return Same;
+}
+
+/* How often a request is repeated because the volume had to be verified */
+#define NTFS_MAX_VERIFIES 4
+
+static
+NTSTATUS
+NtfsIssueIoRuns(IN PDEVICE_OBJECT DeviceObject,
+                IN UCHAR MajorFunction,
+                IN OUT PUCHAR Buffer,
+                IN PMDL BorrowedMdl OPTIONAL,
+                IN PNTFS_IO_RUN_LIST RunList,
+                IN BOOLEAN Override,
+                OUT PULONG BytesTransferred)
+{
+    NTSTATUS Status;
+    ULONG Tries = 0;
+
+    do
+    {
+        Status = NtfsIssueIoRunsOnce(DeviceObject,
+                                     MajorFunction,
+                                     Buffer,
+                                     BorrowedMdl,
+                                     RunList,
+                                     Override,
+                                     BytesTransferred);
+    } while (Status == STATUS_VERIFY_REQUIRED &&
+             !Override &&
+             Tries++ < NTFS_MAX_VERIFIES &&
+             NtfsVerifyMedium(DeviceObject));
 
     return Status;
 }
@@ -751,33 +850,40 @@ NtfsForwardIrpToRun(IN PDEVICE_OBJECT DeviceObject,
 {
     NTFS_IO_CONTEXT IoContext;
     PIO_STACK_LOCATION Stack;
+    ULONG Tries = 0;
 
     DPRINT("Forwarding IRP %p for a single run at %I64x, %lu bytes\n",
            Irp, Run->Lbo, Run->ByteCount);
 
-    RtlZeroMemory(&IoContext, sizeof(IoContext));
-    KeInitializeEvent(&IoContext.SyncEvent, NotificationEvent, FALSE);
-    IoContext.Status = STATUS_SUCCESS;
+    do
+    {
+        RtlZeroMemory(&IoContext, sizeof(IoContext));
+        KeInitializeEvent(&IoContext.SyncEvent, NotificationEvent, FALSE);
+        IoContext.Status = STATUS_SUCCESS;
 
-    Stack = IoGetNextIrpStackLocation(Irp);
-    Stack->MajorFunction = MajorFunction;
-    Stack->MinorFunction = 0;
-    Stack->FileObject = NULL;
-    Stack->Parameters.Read.Length = Run->ByteCount;
-    Stack->Parameters.Read.ByteOffset.QuadPart = Run->Lbo;
-    Stack->Flags = Override ? SL_OVERRIDE_VERIFY_VOLUME : 0;
+        Stack = IoGetNextIrpStackLocation(Irp);
+        Stack->MajorFunction = MajorFunction;
+        Stack->MinorFunction = 0;
+        Stack->FileObject = NULL;
+        Stack->Parameters.Read.Length = Run->ByteCount;
+        Stack->Parameters.Read.ByteOffset.QuadPart = Run->Lbo;
+        Stack->Flags = Override ? SL_OVERRIDE_VERIFY_VOLUME : 0;
 
-    /* Must come last: it takes over Control on this same stack location. */
-    IoSetCompletionRoutine(Irp,
-                           NtfsForwardedIrpCompletionRoutine,
-                           &IoContext,
-                           TRUE,
-                           TRUE,
-                           TRUE);
+        /* Must come last: it takes over Control on this same stack location. */
+        IoSetCompletionRoutine(Irp,
+                               NtfsForwardedIrpCompletionRoutine,
+                               &IoContext,
+                               TRUE,
+                               TRUE,
+                               TRUE);
 
-    (VOID)IoCallDriver(DeviceObject, Irp);
+        (VOID)IoCallDriver(DeviceObject, Irp);
 
-    KeWaitForSingleObject(&IoContext.SyncEvent, Executive, KernelMode, FALSE, NULL);
+        KeWaitForSingleObject(&IoContext.SyncEvent, Executive, KernelMode, FALSE, NULL);
+    } while (IoContext.Status == STATUS_VERIFY_REQUIRED &&
+             !Override &&
+             Tries++ < NTFS_MAX_VERIFIES &&
+             NtfsVerifyMedium(DeviceObject));
 
     *BytesTransferred = (ULONG)IoContext.BytesTransferred;
 
