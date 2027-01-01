@@ -119,6 +119,7 @@ extern void func_ThreadpoolCallback(void);
 extern void func_Toolhelp(void);
 extern void func_TrapExitApc(void);
 extern void func_FileRecordRace(void);
+extern void func_JunctionRename(void);
 extern void func_TimeSlice(void);
 extern void func_TunnelCache(void);
 extern void func_UEFIFirmware(void);
@@ -254,6 +255,7 @@ const struct test winetest_testlist[] =
     { "Toolhelp",                    func_Toolhelp },
     { "TrapExitApc",                 func_TrapExitApc },
     { "FileRecordRace",              func_FileRecordRace },
+    { "JunctionRename",              func_JunctionRename },
     { "TimeSlice",                   func_TimeSlice },
     { "TunnelCache",                 func_TunnelCache },
     { "UEFIFirmware",                func_UEFIFirmware },

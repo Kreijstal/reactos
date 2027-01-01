@@ -118,6 +118,7 @@ list(APPEND SOURCE
     Toolhelp.c
     TrapExitApc.c
     FileRecordRace.c
+    JunctionRename.c
     TimeSlice.c
     TunnelCache.c
     UEFIFirmware.c

@@ -674,6 +674,15 @@ NtfsGrantShareAccess(
     return Status;
 }
 
+static
+NTSTATUS
+NtfsReparseOpen(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PIRP Irp,
+    _In_ PNTFS_FCB Fcb,
+    _In_ ULONG UnparsedBytes,
+    _In_ BOOLEAN UnparsedHasSeparator);
+
 /**
 * @name NtfsOpenTargetDirectory
 *
@@ -685,6 +694,9 @@ NtfsGrantShareAccess(
 * @param DeviceExt
 * Volume being opened on.
 *
+* @param Irp
+* The create. Receives the reparse data with STATUS_REPARSE.
+*
 * @param FileObject
 * File object of the create, naming the rename target.
 *
@@ -695,12 +707,14 @@ NtfsGrantShareAccess(
 * Receives FILE_EXISTS or FILE_DOES_NOT_EXIST for the final component.
 *
 * @return
-* STATUS_SUCCESS with the directory attached to FileObject, or an error.
+* STATUS_SUCCESS with the directory attached to FileObject, STATUS_REPARSE if the
+* directory is or lies behind a reparse point, or an error.
 */
 static
 NTSTATUS
 NtfsOpenTargetDirectory(
     _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PIRP Irp,
     _In_ PFILE_OBJECT FileObject,
     _In_ BOOLEAN CaseSensitive,
     _Out_ PULONG_PTR Information)
@@ -711,6 +725,7 @@ NtfsOpenTargetDirectory(
     PWSTR LastSeparator;
     ULONGLONG ExistingMft;
     ULONG FirstEntry = 0;
+    ULONG NameLength, ReparseOffset;
     PNTFS_FCB ParentFcb = NULL;
     PNTFS_FCB Fcb;
     NTSTATUS Status;
@@ -723,6 +738,9 @@ NtfsOpenTargetDirectory(
     Status = NtfsBuildCreatePath(FileObject, &Path);
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /* What follows a reparse point in the name is measured against the whole of it */
+    NameLength = Path.Length / sizeof(WCHAR);
 
     /* A trailing separator names nothing */
     while (Path.Length > sizeof(WCHAR) && Path.Buffer[Path.Length / sizeof(WCHAR) - 1] == L'\\')
@@ -751,27 +769,37 @@ NtfsOpenTargetDirectory(
         DirectoryPath = Path.Buffer;
     }
 
-    Fcb = NtfsGrabFCBFromTable(DeviceExt, DirectoryPath);
-    if (Fcb == NULL)
-    {
-        ULONG ReparseOffset;
+    /* Where the rest of the name starts if the directory itself is a reparse point */
+    ReparseOffset = (ULONG)(LastSeparator - Path.Buffer);
 
-        Status = NtfsGetFCBForFile(DeviceExt, &ParentFcb, &Fcb, DirectoryPath, CaseSensitive, &ReparseOffset);
+    Fcb = NtfsGrabFCBFromTable(DeviceExt, DirectoryPath);
+    if (Fcb != NULL)
+    {
+        Status = STATUS_SUCCESS;
+    }
+    else
+    {
+        ULONG Offset;
+
+        Status = NtfsGetFCBForFile(DeviceExt, &ParentFcb, &Fcb, DirectoryPath, CaseSensitive, &Offset);
         if (ParentFcb != NULL)
             NtfsReleaseFCB(DeviceExt, ParentFcb);
 
-        /* A rename target behind a reparse point isn't followed */
         if (Status == STATUS_REPARSE)
-        {
-            NtfsReleaseFCB(DeviceExt, Fcb);
-            Status = STATUS_OBJECT_PATH_NOT_FOUND;
-        }
+            ReparseOffset = Offset;
 
         if (!NT_SUCCESS(Status))
         {
             ExFreePoolWithTag(Path.Buffer, TAG_NTFS);
             return (Status == STATUS_OBJECT_NAME_NOT_FOUND) ? STATUS_OBJECT_PATH_NOT_FOUND : Status;
         }
+    }
+
+    /* The file goes where the reparse point leads, not into the reparse point itself */
+    if (Status == STATUS_REPARSE || NtfsFCBIsReparsePoint(Fcb))
+    {
+        ExFreePoolWithTag(Path.Buffer, TAG_NTFS);
+        return NtfsReparseOpen(DeviceExt, Irp, Fcb, (NameLength - ReparseOffset) * sizeof(WCHAR), TRUE);
     }
 
     if (!NtfsFCBIsDirectory(Fcb))
@@ -1958,8 +1986,8 @@ NtfsCreateFile(PDEVICE_OBJECT DeviceObject,
         ExFreePoolWithTag(Path.Buffer, TAG_NTFS);
         if (!NT_SUCCESS(Status))
             return Status;
-        Status = NtfsOpenTargetDirectory(DeviceExt, FileObject, CaseSensitive, &Information);
-        if (!NT_SUCCESS(Status))
+        Status = NtfsOpenTargetDirectory(DeviceExt, Irp, FileObject, CaseSensitive, &Information);
+        if (!NT_SUCCESS(Status) || Status == STATUS_REPARSE)
             return Status;
 
         Status = NtfsAuthorizeOpen(DeviceExt, FileObject->FsContext, Irp, Stack, TRUE);
