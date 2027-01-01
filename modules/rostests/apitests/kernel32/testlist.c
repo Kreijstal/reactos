@@ -35,6 +35,7 @@ extern void func_dosdev(void);
 extern void func_EnumSystemCodePages(void);
 extern void func_ExceptionFpuState(void);
 extern void func_ExecuteCopyView(void);
+extern void func_Ext2Control(void);
 extern void func_FiberActCtx(void);
 extern void func_EndedProcessMemory(void);
 extern void func_FindActCtxSectionStringW(void);
@@ -171,6 +172,7 @@ const struct test winetest_testlist[] =
     { "EnumSystemCodePages",         func_EnumSystemCodePages },
     { "ExceptionFpuState",           func_ExceptionFpuState },
     { "ExecuteCopyView", func_ExecuteCopyView },
+    { "Ext2Control",                 func_Ext2Control },
     { "FiberActCtx",                 func_FiberActCtx },
     { "EndedProcessMemory",          func_EndedProcessMemory },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },

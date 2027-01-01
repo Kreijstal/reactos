@@ -34,6 +34,7 @@ list(APPEND SOURCE
     EnumSystemCodePages.c
     ExceptionFpuState.c
     ExecuteCopyView.c
+    Ext2Control.c
     FiberActCtx.c
     EndedProcessMemory.c
     FindActCtxSectionStringW.c

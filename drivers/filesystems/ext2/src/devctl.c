@@ -236,6 +236,27 @@ extern CHAR gVersion[];
 extern CHAR gTime[];
 extern CHAR gDate[];
 
+/* Everybody can ask, but only an administrator can change how disks are used */
+static BOOLEAN
+Ext2IsCallerAdmin(
+    IN PIRP Irp
+)
+{
+    SECURITY_SUBJECT_CONTEXT Subject;
+    BOOLEAN IsAdmin;
+
+    if (Irp->RequestorMode == KernelMode)
+        return TRUE;
+
+    SeCaptureSubjectContext(&Subject);
+    SeLockSubjectContext(&Subject);
+    IsAdmin = SeTokenIsAdmin(SeQuerySubjectContextToken(&Subject));
+    SeUnlockSubjectContext(&Subject);
+    SeReleaseSubjectContext(&Subject);
+
+    return IsAdmin;
+}
+
 NTSTATUS
 Ext2ProcessGlobalProperty(
     IN  PDEVICE_OBJECT  DeviceObject,
@@ -434,22 +455,14 @@ Ext2ProcessVolumeProperty(
         case APP_CMD_SET_PROPERTY2:
 
             RtlZeroMemory(Vcb->sHidingPrefix, HIDINGPAT_LEN);
-#ifdef __REACTOS__
-            if (Vcb->bHidingPrefix == Property2->bHidingPrefix) {
-#else
-            if (Vcb->bHidingPrefix = Property2->bHidingPrefix) {
-#endif
+            if ((Vcb->bHidingPrefix = Property2->bHidingPrefix)) {
                 RtlCopyMemory( Vcb->sHidingPrefix,
                                Property2->sHidingPrefix,
                                HIDINGPAT_LEN - 1);
             }
 
             RtlZeroMemory(Vcb->sHidingSuffix, HIDINGPAT_LEN);
-#ifdef __REACTOS__
-            if (Vcb->bHidingSuffix == Property2->bHidingSuffix) {
-#else
-            if (Vcb->bHidingSuffix = Property2->bHidingSuffix) {
-#endif
+            if ((Vcb->bHidingSuffix = Property2->bHidingSuffix)) {
                 RtlCopyMemory( Vcb->sHidingSuffix,
                                Property2->sHidingSuffix,
                                HIDINGPAT_LEN - 1);
@@ -527,11 +540,7 @@ Ext2ProcessVolumeProperty(
             RtlCopyMemory(Property2->UUID, Vcb->SuperBlock->s_uuid, 16);
             Property2->DrvLetter = Vcb->DrvLetter;
 
-#ifdef __REACTOS__
-            if (Property2->bHidingPrefix == Vcb->bHidingPrefix) {
-#else
-            if (Property2->bHidingPrefix = Vcb->bHidingPrefix) {
-#endif
+            if ((Property2->bHidingPrefix = Vcb->bHidingPrefix)) {
                 RtlCopyMemory( Property2->sHidingPrefix,
                                Vcb->sHidingPrefix,
                                HIDINGPAT_LEN);
@@ -540,11 +549,7 @@ Ext2ProcessVolumeProperty(
                                HIDINGPAT_LEN);
             }
 
-#ifdef __REACTOS__
-            if (Property2->bHidingSuffix == Vcb->bHidingSuffix) {
-#else
-            if (Property2->bHidingSuffix = Vcb->bHidingSuffix) {
-#endif
+            if ((Property2->bHidingSuffix = Vcb->bHidingSuffix)) {
                 RtlCopyMemory( Property2->sHidingSuffix,
                                Vcb->sHidingSuffix,
                                HIDINGPAT_LEN);
@@ -607,6 +612,21 @@ Ext2ProcessUserProperty(
         if (Property->Magic != EXT2_VOLUME_PROPERTY_MAGIC) {
             Status = STATUS_INVALID_PARAMETER;
             _SEH2_LEAVE;
+        }
+
+        if (Property->Command == APP_CMD_SET_PROPERTY ||
+            Property->Command == APP_CMD_SET_PROPERTY2 ||
+            Property->Command == APP_CMD_SET_PROPERTY3) {
+
+            if (!Ext2IsCallerAdmin(IrpContext->Irp)) {
+                Status = STATUS_ACCESS_DENIED;
+                _SEH2_LEAVE;
+            }
+
+            /* The name must end inside of its field */
+            if (Length >= sizeof(EXT2_VOLUME_PROPERTY)) {
+                Property->Codepage[CODEPAGE_MAXLEN - 1] = 0;
+            }
         }
 
         DeviceObject = IrpContext->DeviceObject;
@@ -751,8 +771,21 @@ Ex2ProcessMountPoint(
             _SEH2_LEAVE;
         }
 
+        if (!Ext2IsCallerAdmin(IrpContext->Irp)) {
+            status = STATUS_ACCESS_DENIED;
+            _SEH2_LEAVE;
+        }
+
+        /* Only drive letters */
+        if (!((MountPoint->Link[0] >= L'A' && MountPoint->Link[0] <= L'Z') ||
+              (MountPoint->Link[0] >= L'a' && MountPoint->Link[0] <= L'z'))) {
+            status = STATUS_INVALID_PARAMETER;
+            _SEH2_LEAVE;
+        }
+
         RtlInitUnicodeString(&Link, Buffer);
-        Buffer[12] = MountPoint->Link[0];
+        Buffer[RTL_NUMBER_OF(Buffer) - 3] = MountPoint->Link[0];
+        MountPoint->Name[RTL_NUMBER_OF(MountPoint->Name) - 1] = 0;
 
         switch (MountPoint->Command) {
 
@@ -799,6 +832,26 @@ Ext2DeviceControl (IN PEXT2_IRP_CONTEXT IrpContext)
 
     code = irpSp->Parameters.DeviceIoControl.IoControlCode;
     length = irpSp->Parameters.DeviceIoControl.OutputBufferLength;
+
+    if (code == IOCTL_APP_VOLUME_PROPERTY ||
+        code == IOCTL_APP_QUERY_PERFSTAT ||
+        code == IOCTL_APP_MOUNT_POINT) {
+
+        ULONG inputLength = irpSp->Parameters.DeviceIoControl.InputBufferLength;
+
+        /* All of them start with the magic value, the flags and the command */
+        if (Irp->AssociatedIrp.SystemBuffer == NULL ||
+            length < RTL_SIZEOF_THROUGH_FIELD(EXT2_VOLUME_PROPERTY, Command) ||
+            inputLength < RTL_SIZEOF_THROUGH_FIELD(EXT2_VOLUME_PROPERTY, Command)) {
+            return Ext2CompleteIrpContext(IrpContext, STATUS_INVALID_PARAMETER);
+        }
+
+        /* The caller gets the whole structure back, it must not contain old memory */
+        if (inputLength < length) {
+            RtlZeroMemory((PUCHAR)Irp->AssociatedIrp.SystemBuffer + inputLength,
+                          length - inputLength);
+        }
+    }
 
     switch (code) {
 
