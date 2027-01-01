@@ -96,6 +96,7 @@ PortCreatePdo(
     InitializeListHead(&DeviceExtension->FlowControl.AwaitingRequestsListHead);
     // InitializeListHead(&DeviceExtension->FlowControl.ApprovedRequestsListHead);
     InitializeListHead(&DeviceExtension->FlowControl.ActiveRequestsListHead);
+    DeviceExtension->FlowControl.IsWaitingForFdo = FALSE;
     DeviceExtension->FlowControl.OutstandingRequestCount = 0;
     DeviceExtension->OutstandingRequestMax = 254;
     DeviceExtension->TagCounter = -1;

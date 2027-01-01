@@ -516,119 +516,144 @@ PortPdoScheduleRequestNoFlowControl(
 
 
 /**
- * @brief Schedules an outstanding request and return a boolean value to indicate if the request can
- * be immediately issued.
+ * @brief Whether the first waiting request of a LUN can go to the miniport now, as far as the LUN
+ * is concerned.
+ */
+static
+BOOLEAN
+PortPdoCanIssueRequest(
+    _In_ PPDO_DEVICE_EXTENSION PdoExtension,
+    _In_ PQUEUED_REQUEST_REFERENCE RequestReference)
+{
+    PPDO_IO_FLOW_CONTROL FlowControl = &PdoExtension->FlowControl;
+    PSCSI_REQUEST_BLOCK Srb = RequestReference->Srb;
+
+    if (FlowControl->IsBusy || FlowControl->IsPaused ||
+        (FlowControl->IsFrozen && !TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_FROZEN_QUEUE)) ||
+        (FlowControl->IsLocked && !TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_LOCKED_QUEUE)) ||
+        FlowControl->OutstandingRequestCount >= PdoExtension->OutstandingRequestMax)
+    {
+        return FALSE;
+    }
+
+    /* A strong ordered request runs alone */
+    if (FlowControl->StrongOrderedCount != 0)
+    {
+        return FALSE;
+    }
+    return !RequestReference->StrongOrdered || IsListEmpty(&FlowControl->ActiveRequestsListHead);
+}
+
+
+/**
+ * @brief Takes the waiting requests of a LUN that can go to the miniport now, in their order.
+ * If only the adapter is in the way, the LUN waits in the list of the adapter for its turn.
+ *
+ * @param Limit At most this many requests.
+ * @param IssueListHead Gets the requests, linked by FdoEntry. The caller must hand them to
+ *                      PortIssueRequestList after it released the flow control lock.
+ */
+static
+VOID
+PortPdoTakeWaitingRequests(
+    _In_ PPDO_DEVICE_EXTENSION PdoExtension,
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ ULONG Limit,
+    _Inout_ PLIST_ENTRY IssueListHead)
+{
+    PPDO_IO_FLOW_CONTROL FlowControl = &PdoExtension->FlowControl;
+    PQUEUED_REQUEST_REFERENCE RequestReference;
+
+    while (!IsListEmpty(&FlowControl->AwaitingRequestsListHead))
+    {
+        RequestReference = CONTAINING_RECORD(FlowControl->AwaitingRequestsListHead.Flink,
+                                             QUEUED_REQUEST_REFERENCE,
+                                             PdoEntry);
+
+        if (!PortPdoCanIssueRequest(PdoExtension, RequestReference))
+        {
+            /* A completion of this LUN changes that */
+            break;
+        }
+
+        if (Limit == 0 ||
+            FdoExtension->FlowControl.OutstandingRequestCount >= FdoExtension->OutstandingRequestMax)
+        {
+            /* A completion of any LUN changes that */
+            if (!FlowControl->IsWaitingForFdo)
+            {
+                FlowControl->IsWaitingForFdo = TRUE;
+                InsertTailList(&FdoExtension->FlowControl.WaitingPdoListHead,
+                               &FlowControl->WaitingPdoEntry);
+            }
+            break;
+        }
+
+        RemoveEntryList(&RequestReference->PdoEntry);
+        InsertTailList(&FlowControl->ActiveRequestsListHead, &RequestReference->PdoEntry);
+        if (RequestReference->StrongOrdered)
+        {
+            ++FlowControl->StrongOrderedCount;
+        }
+
+        /* The FDO and the PDO always count the same requests */
+        ++FlowControl->OutstandingRequestCount;
+        ++FdoExtension->FlowControl.OutstandingRequestCount;
+
+        InsertTailList(IssueListHead, &RequestReference->FdoEntry);
+        --Limit;
+    }
+}
+
+
+/**
+ * @brief Issues the requests that PortPdoTakeWaitingRequests chose.
+ */
+static
+VOID
+PortIssueRequestList(
+    _Inout_ PLIST_ENTRY IssueListHead)
+{
+    PQUEUED_REQUEST_REFERENCE RequestReference;
+    PLIST_ENTRY Entry;
+
+    while (!IsListEmpty(IssueListHead))
+    {
+        Entry = RemoveHeadList(IssueListHead);
+        RequestReference = CONTAINING_RECORD(Entry, QUEUED_REQUEST_REFERENCE, FdoEntry);
+
+        /* It can complete at any time from here on */
+        PortPdoIssueRequest(RequestReference->PdoExtension, RequestReference);
+    }
+}
+
+
+/**
+ * @brief Queues a request that counts as outstanding, and issues it if its turn has come.
+ * Otherwise a completion will do so.
  *
  * @param PdoExtension PDO device extension.
  * @param FdoExtension FDO device extension.
  * @param RequestReference RequestReference must be allocated beforehand.
- * @return BOOLEAN When TRUE, you can call PortPdoIssueRequest to issue request right away;
- *                 When FALSE, the request is already queued in flow control structures and you can
- *                   safely go on without further processing, it will be issued upon completions.
  */
-BOOLEAN
+VOID
 PortPdoScheduleRequestFlowControlled(
     _In_ PPDO_DEVICE_EXTENSION PdoExtension,
     _In_ PFDO_DEVICE_EXTENSION FdoExtension,
     _In_ PQUEUED_REQUEST_REFERENCE RequestReference)
 {
-    PPDO_IO_FLOW_CONTROL FlowControl = &PdoExtension->FlowControl;
     KLOCK_QUEUE_HANDLE LockHandle;
     PSCSI_REQUEST_BLOCK Srb = RequestReference->Srb;
-    BOOLEAN StrongOrderedRequest = FALSE;
-    BOOLEAN IssueRequest = TRUE;
+    LIST_ENTRY IssueListHead;
+
+    InitializeListHead(&IssueListHead);
 
     /* Set outstanding flag */
     RequestReference->IsOutstanding = TRUE;
 
-    /* Check if we can issue this request. */
-    /* Acquire the HBA global flow control lock first */
-    KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
-    StorpCheckFlowControl(FdoExtension);
-
-    do
-    {
-        /* Check PDO flow control conditions */
-
-        /* Sanity check */
-        NT_ASSERT(FlowControl->OutstandingRequestCount <= PdoExtension->OutstandingRequestMax);
-
-        /* If PDO is not suitable to receive a request, make it wait */
-        if (FlowControl->IsBusy || FlowControl->IsPaused ||
-            (FlowControl->IsFrozen && !TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_FROZEN_QUEUE)) ||
-            (FlowControl->IsLocked && !TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_LOCKED_QUEUE)) ||
-            FlowControl->StrongOrderedCount ||
-            FlowControl->OutstandingRequestCount == PdoExtension->OutstandingRequestMax ||
-            (!IsListEmpty(&FlowControl->AwaitingRequestsListHead)))
-        {
-            InsertHeadList(&FlowControl->AwaitingRequestsListHead,
-                           &RequestReference->PdoEntry);
-            IssueRequest = FALSE;
-            break;
-        }
-
-        /* Check if this request is strong-ordered */
-        if (!TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_QUEUE_ACTION_ENABLE) ||
-            (Srb->QueueAction == SRB_ORDERED_QUEUE_TAG_REQUEST))
-        {
-            RequestReference->StrongOrdered = TRUE;
-            StrongOrderedRequest = TRUE;
-            ++FlowControl->StrongOrderedCount;
-        }
-
-        /*
-        * If this request is strong ordered and the LUN's active/approved list is not
-        * drained, the request must wait.
-        */
-        if (StrongOrderedRequest && !IsListEmpty(&FlowControl->ActiveRequestsListHead))
-        {
-            InsertHeadList(&FlowControl->AwaitingRequestsListHead,
-                           &RequestReference->PdoEntry);
-            IssueRequest = FALSE;
-            break;
-        }
-
-        /*
-        * If any break's triggered before this point, the request is in PDO waiting queue.
-        * Going past this point meant PDO approves this request. Put it into active list.
-        */
-        if (Srb->QueueAction == SRB_HEAD_OF_QUEUE_TAG_REQUEST)
-        {
-            InsertTailList(&FlowControl->ActiveRequestsListHead,
-                           &RequestReference->PdoEntry);
-        } else {
-            InsertHeadList(&FlowControl->ActiveRequestsListHead,
-                           &RequestReference->PdoEntry);
-        }
-
-        /* A new outstanding request is added to this LUN */
-        ++FlowControl->OutstandingRequestCount;
-
-        /* Check FDO flow control status. */
-
-        /* If the FDO can't handle more requests, then the request should be queued. */
-        if (FlowControl->IsBusy || FlowControl->IsPaused ||
-            FlowControl->OutstandingRequestCount == FdoExtension->OutstandingRequestMax)
-        {
-            /* Put into FDO queue */
-            InsertHeadList(&FdoExtension->FlowControl.FdoBlockedRequestsListHead,
-                           &RequestReference->FdoEntry);
-
-            /*
-            * Now the request is in PDO active list, in FDO awaiting queue, not issued.
-            * Let it wait until another completion event schedules it.
-            */
-            break;
-        }
-
-        /* Seems good, increment FDO request count */
-        ++FdoExtension->FlowControl.OutstandingRequestCount;
-
-        /*
-        * Now the request is counted in FDO & PDO, and is put into PDO active list,
-        * next step we're going to issue it.
-        */
-    } while (0);
+    /* Untagged and ordered requests */
+    RequestReference->StrongOrdered = !TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_QUEUE_ACTION_ENABLE) ||
+                                      (Srb->QueueAction == SRB_ORDERED_QUEUE_TAG_REQUEST);
 
     // FIXME: The port driver indicates that an LU-specific queue has been frozen by
     // returning a request with SRB_STATUS_QUEUE_FROZEN in the SrbStatus member. New
@@ -636,11 +661,21 @@ PortPdoScheduleRequestFlowControlled(
     // requests are sent to the logical unit as long as its queue is frozen.
     // https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/storage-class-driver-s-releasequeue-routine
 
-    /* We've determined where the request goes. Release the flow control lock */
+    KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
+    StorpCheckFlowControl(FdoExtension);
+
+    InsertTailList(&PdoExtension->FlowControl.AwaitingRequestsListHead, &RequestReference->PdoEntry);
+
+    /* Do not get ahead of the LUNs that already wait for the adapter */
+    if (!PdoExtension->FlowControl.IsWaitingForFdo)
+    {
+        PortPdoTakeWaitingRequests(PdoExtension, FdoExtension, MAXULONG, &IssueListHead);
+    }
+
     StorpCheckFlowControl(FdoExtension);
     KeReleaseInStackQueuedSpinLock(&LockHandle);
 
-    return IssueRequest;
+    PortIssueRequestList(&IssueListHead);
 }
 
 
@@ -686,7 +721,6 @@ PortPdoScsi(
         case SRB_FUNCTION_EXECUTE_SCSI:
         {
             PQUEUED_REQUEST_REFERENCE RequestReference;
-            BOOLEAN IssueRequest;
 
             /* Mark IRP as pending */
             IoMarkIrpPending(Irp);
@@ -707,22 +741,9 @@ PortPdoScsi(
                     RequestReference, Srb, Irp, Srb->QueueTag,
                     Srb->SrbExtension, Miniport->PortConfig.SrbExtensionSize);
 
-            /*
-             * Do the scheduling. If returns TRUE, we should issue this request to the hardware.
-             * Otherwise it will keep waiting until next completion schedules it, or be cancelled on
-             * an error, etc.
-             */
-            IssueRequest = PortPdoScheduleRequestFlowControlled(PdoExtension,
-                                                                FdoExtension,
-                                                                RequestReference);
-
-            /* This request is viable to be issued. */
-            if (IssueRequest)
-            {
-                Status = PortPdoIssueRequest(PdoExtension, RequestReference);
-            } else {
-                Status = STATUS_PENDING;
-            }
+            /* Issue it, or keep it until a completion makes room */
+            PortPdoScheduleRequestFlowControlled(PdoExtension, FdoExtension, RequestReference);
+            Status = STATUS_PENDING;
 
             break;
         }
@@ -796,77 +817,33 @@ PortPdoScsi(
 }
 
 
+/**
+ * @brief Takes the requests that can be issued after one of PdoExtension has completed.
+ */
 static
 VOID
-PortScheduleComingRequestsOnCompletion(
+PortTakeRequestsOnCompletion(
     _In_ PPDO_DEVICE_EXTENSION PdoExtension,
-    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _Inout_ PLIST_ENTRY IssueListHead)
 {
+    PFDO_IO_FLOW_CONTROL FlowControl = &FdoExtension->FlowControl;
+    PPDO_DEVICE_EXTENSION WaitingPdo;
     PLIST_ENTRY Entry;
-    PQUEUED_REQUEST_REFERENCE RequestReference;
 
-    /* Sanity check again whether FDO has resource to handle the request */
-    NT_ASSERT(FdoExtension->FlowControl.OutstandingRequestCount <
-              FdoExtension->OutstandingRequestMax);
-
-    /* If FDO has waiting requests, issue one. */
-    if (!IsListEmpty(&FdoExtension->FlowControl.FdoBlockedRequestsListHead))
+    /* The LUNs that wait for the adapter take turns, with one request each */
+    while (!IsListEmpty(&FlowControl->WaitingPdoListHead) &&
+           FlowControl->OutstandingRequestCount < FdoExtension->OutstandingRequestMax)
     {
-        /* Sanity check */
-        NT_ASSERT(FdoExtension->FlowControl.OutstandingRequestCount <
-                  FdoExtension->OutstandingRequestMax);
-
-        /* Take it out of FDO list */
-        Entry = RemoveTailList(&FdoExtension->FlowControl.FdoBlockedRequestsListHead);
-        RequestReference = CONTAINING_RECORD(Entry, QUEUED_REQUEST_REFERENCE, FdoEntry);
-
-        /* Increment FDO request counter */
-        ++FdoExtension->FlowControl.OutstandingRequestCount;
-        NT_ASSERT(FdoExtension->FlowControl.OutstandingRequestCount <=
-                  FdoExtension->OutstandingRequestMax);
-
-        /* Call the start routine */
-        PortPdoIssueRequest(PdoExtension, RequestReference);
-
-        /* Our task is done */
-        return;
+        Entry = RemoveHeadList(&FlowControl->WaitingPdoListHead);
+        WaitingPdo = CONTAINING_RECORD(Entry, PDO_DEVICE_EXTENSION, FlowControl.WaitingPdoEntry);
+        WaitingPdo->FlowControl.IsWaitingForFdo = FALSE;
+        PortPdoTakeWaitingRequests(WaitingPdo, FdoExtension, 1, IssueListHead);
     }
 
-    /* FDO's got no request, check the PDO of the just-finished request for awaiting requests */
-    if (!IsListEmpty(&PdoExtension->FlowControl.AwaitingRequestsListHead))
+    if (!PdoExtension->FlowControl.IsWaitingForFdo)
     {
-        /* Sanity check */
-        NT_ASSERT(PdoExtension->FlowControl.OutstandingRequestCount <
-                  PdoExtension->OutstandingRequestMax);
-
-        /* Take one request */
-        Entry = RemoveTailList(&PdoExtension->FlowControl.AwaitingRequestsListHead);
-        RequestReference = CONTAINING_RECORD(Entry, QUEUED_REQUEST_REFERENCE, PdoEntry);
-
-        /* This one goes to active list */
-        InsertHeadList(&PdoExtension->FlowControl.ActiveRequestsListHead, Entry);
-
-        /* Increment PDO request counter */
-        ++PdoExtension->FlowControl.OutstandingRequestCount;
-        NT_ASSERT(PdoExtension->FlowControl.OutstandingRequestCount <=
-                  PdoExtension->OutstandingRequestMax);
-
-        /* It goes to the miniport, so the FDO counts it too, as for a request issued at once */
-        ++FdoExtension->FlowControl.OutstandingRequestCount;
-        NT_ASSERT(FdoExtension->FlowControl.OutstandingRequestCount <=
-                  FdoExtension->OutstandingRequestMax);
-
-        /* FIXME: should be false. Allocate resource if it is determined required */
-        if (RequestReference->Srb->SrbExtension == NULL)
-        {
-            __debugbreak();
-        }
-
-        /* Call the start routine */
-        PortPdoIssueRequest(PdoExtension, RequestReference);
-
-        /* Our task is done */
-        return;
+        PortPdoTakeWaitingRequests(PdoExtension, FdoExtension, MAXULONG, IssueListHead);
     }
 }
 
@@ -883,6 +860,9 @@ PortCompleteRequest(
     KLOCK_QUEUE_HANDLE LockHandle;
     NTSTATUS IoStatus;
     BOOLEAN FromReserve;
+    LIST_ENTRY IssueListHead;
+
+    InitializeListHead(&IssueListHead);
 
     /* Take out our information */
     Srb = RequestReference->Srb;
@@ -980,13 +960,14 @@ PortCompleteRequest(
         StorpSrbFreeRequestReference(Srb);
         RequestReference = NULL;
 
-        /* Schedule next IO before we release flow control lock */
-        PortScheduleComingRequestsOnCompletion(PdoExtension, FdoExtension);
+        /* Choose the next IOs before we release flow control lock */
+        PortTakeRequestsOnCompletion(PdoExtension, FdoExtension, &IssueListHead);
 
         /* We're done, release flow control lock */
         StorpCheckFlowControl(FdoExtension);
         KeReleaseInStackQueuedSpinLock(&LockHandle);
 
+        PortIssueRequestList(&IssueListHead);
     }
 
     /*
@@ -1009,9 +990,8 @@ PortCompleteRequest(
     /*
      * After done with internal accountings, we can finally complete this IO.
      *
-     * We must not complete the IO before scheduling next IO, because at that point the flow control
-     * lock is still held, and class driver's completion routine may issue another request. This
-     * will cause a recursive lock acquisition in PDO SCSI handler and lead to bugcheck.
+     * This happens without the flow control lock, as the class driver's completion routine may
+     * issue another request.
      */
     switch (SRB_STATUS(Srb->SrbStatus))
     {

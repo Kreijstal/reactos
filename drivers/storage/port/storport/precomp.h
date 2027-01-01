@@ -196,8 +196,12 @@ typedef struct _PDO_IO_FLOW_CONTROL
     /* Requests that PDO approved to send, awaiting FDO judgement */
     // LIST_ENTRY ApprovedRequestsListHead;
 
-    /* Requests that PDO is too busy to handle, awaiting PDO scheduling */
+    /* Requests that are not issued yet, the oldest first */
     LIST_ENTRY AwaitingRequestsListHead;
+
+    /* Link in WaitingPdoListHead of the FDO, if only the FDO keeps the oldest one from being issued */
+    LIST_ENTRY WaitingPdoEntry;
+    BOOLEAN IsWaitingForFdo;
 } PDO_IO_FLOW_CONTROL, *PPDO_IO_FLOW_CONTROL;
 
 /*
@@ -224,11 +228,8 @@ typedef struct _FDO_IO_FLOW_CONTROL
     ULONG RemainingBusyRequests;
     ULONG RemainingPauseTime;
 
-    /*
-     * If FDO blocks a request from being issued, it'll be queued on both the PDO queue and
-     * this queue. This is used to implement first-come-first-serve when FDO becomes ready again
-     */
-    LIST_ENTRY FdoBlockedRequestsListHead;
+    /* The PDOs with requests that wait for room in the FDO, which get it in turns */
+    LIST_ENTRY WaitingPdoListHead;
 } FDO_IO_FLOW_CONTROL, *PFDO_IO_FLOW_CONTROL;
 
 /* Requests that could not allocate their private contexts. Cancel safe, as we hold them. */
@@ -724,7 +725,7 @@ PortPdoIssueRequest(
     _In_ PPDO_DEVICE_EXTENSION PdoExtension,
     _In_ PQUEUED_REQUEST_REFERENCE RequestReference);
 
-BOOLEAN
+VOID
 PortPdoScheduleRequestFlowControlled(
     _In_ PPDO_DEVICE_EXTENSION PdoExtension,
     _In_ PFDO_DEVICE_EXTENSION FdoExtension,

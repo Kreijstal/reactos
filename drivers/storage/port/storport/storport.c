@@ -285,7 +285,7 @@ PortAddDevice(
     DeviceExtension->FlowControl.RemainingBusyRequests = 0;
     DeviceExtension->FlowControl.RemainingPauseTime = 0;
     DeviceExtension->FlowControl.OutstandingRequestCount = 0;
-    InitializeListHead(&DeviceExtension->FlowControl.FdoBlockedRequestsListHead);
+    InitializeListHead(&DeviceExtension->FlowControl.WaitingPdoListHead);
 
     /* Attach the FDO to the device stack */
     Status = IoAttachDeviceToDeviceStackSafe(Fdo,
