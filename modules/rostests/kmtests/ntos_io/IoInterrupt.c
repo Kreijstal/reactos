@@ -240,6 +240,132 @@ TestConnectInterruptEx(VOID)
     ObDereferenceObject(Pdo);
 }
 
+/* Whether a started PCI function signals its line: it has a pin, and the line is not turned off for messages */
+static
+BOOLEAN
+UsesInterruptLine(
+    _In_ PDEVICE_OBJECT Pdo)
+{
+    PCI_COMMON_CONFIG Config;
+    PCI_SLOT_NUMBER Slot;
+    ULONG Bus, Address, Length;
+
+    if (!NT_SUCCESS(IoGetDeviceProperty(Pdo, DevicePropertyBusNumber, sizeof(Bus), &Bus, &Length)) ||
+        !NT_SUCCESS(IoGetDeviceProperty(Pdo, DevicePropertyAddress, sizeof(Address), &Address, &Length)))
+    {
+        return FALSE;
+    }
+
+    Slot.u.AsULONG = 0;
+    Slot.u.bits.DeviceNumber = Address >> 16;
+    Slot.u.bits.FunctionNumber = Address & 0xFFFF;
+    Length = HalGetBusData(PCIConfiguration, Bus, Slot.u.AsULONG, &Config, PCI_COMMON_HDR_LENGTH);
+    return Length == PCI_COMMON_HDR_LENGTH &&
+           Config.u.type0.InterruptPin != 0 &&
+           !(Config.Command & 0x0400);
+}
+
+typedef VOID (NTAPI *PIO_DISCONNECT_INTERRUPT_EX)(PIO_DISCONNECT_INTERRUPT_PARAMETERS);
+
+/* A driver gets the line its device was assigned, without knowing its vector */
+static
+VOID
+TestAssignedLine(
+    _In_ PDEVICE_OBJECT Pdo,
+    _In_ PIO_CONNECT_INTERRUPT_EX pIoConnectInterruptEx,
+    _In_ PIO_DISCONNECT_INTERRUPT_EX pIoDisconnectInterruptEx)
+{
+    IO_CONNECT_INTERRUPT_PARAMETERS Parameters;
+    IO_DISCONNECT_INTERRUPT_PARAMETERS Disconnect;
+    PKINTERRUPT InterruptObject;
+    NTSTATUS Status;
+
+    InterruptObject = NULL;
+    RtlZeroMemory(&Parameters, sizeof(Parameters));
+    Parameters.Version = CONNECT_LINE_BASED;
+    Parameters.LineBased.PhysicalDeviceObject = Pdo;
+    Parameters.LineBased.InterruptObject = &InterruptObject;
+    Parameters.LineBased.ServiceRoutine = DummyServiceRoutine;
+    Status = pIoConnectInterruptEx(&Parameters);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok(InterruptObject != NULL, "No interrupt object\n");
+        Disconnect.Version = Parameters.Version;
+        Disconnect.ConnectionContext.InterruptObject = InterruptObject;
+        pIoDisconnectInterruptEx(&Disconnect);
+    }
+
+    /* Without messages the line takes their place */
+    InterruptObject = NULL;
+    RtlZeroMemory(&Parameters, sizeof(Parameters));
+    Parameters.Version = CONNECT_MESSAGE_BASED;
+    Parameters.MessageBased.PhysicalDeviceObject = Pdo;
+    Parameters.MessageBased.ConnectionContext.InterruptObject = &InterruptObject;
+    Parameters.MessageBased.MessageServiceRoutine = DummyMessageServiceRoutine;
+    Parameters.MessageBased.FallBackServiceRoutine = DummyServiceRoutine;
+    Status = pIoConnectInterruptEx(&Parameters);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok_eq_ulong(Parameters.Version, CONNECT_LINE_BASED);
+        ok(InterruptObject != NULL, "No interrupt object\n");
+        Disconnect.Version = Parameters.Version;
+        Disconnect.ConnectionContext.InterruptObject = InterruptObject;
+        pIoDisconnectInterruptEx(&Disconnect);
+    }
+}
+
+static
+VOID
+TestAssignedLines(VOID)
+{
+    UNICODE_STRING DriverName = RTL_CONSTANT_STRING(L"\\Driver\\PCI");
+    PIO_CONNECT_INTERRUPT_EX pIoConnectInterruptEx;
+    PIO_DISCONNECT_INTERRUPT_EX pIoDisconnectInterruptEx;
+    POBJECT_TYPE *pIoDriverObjectType;
+    PDEVICE_OBJECT Devices[64];
+    PDRIVER_OBJECT DriverObject;
+    WCHAR Class[32];
+    ULONG Count, Index, Length, Tested = 0;
+    NTSTATUS Status;
+
+    pIoConnectInterruptEx = KmtGetSystemRoutineAddress(L"IoConnectInterruptEx");
+    pIoDisconnectInterruptEx = KmtGetSystemRoutineAddress(L"IoDisconnectInterruptEx");
+    pIoDriverObjectType = KmtGetSystemRoutineAddress(L"IoDriverObjectType");
+    if (skip(pIoConnectInterruptEx && pIoDisconnectInterruptEx && pIoDriverObjectType, "IoConnectInterruptEx is missing\n"))
+        return;
+
+    Status = ObReferenceObjectByName(&DriverName, OBJ_CASE_INSENSITIVE, NULL, 0,
+                                     *pIoDriverObjectType, KernelMode, NULL, (PVOID *)&DriverObject);
+    if (skip(NT_SUCCESS(Status), "No PCI driver\n"))
+        return;
+
+    Status = IoEnumerateDeviceObjectList(DriverObject, Devices, sizeof(Devices), &Count);
+    if (Status == STATUS_BUFFER_TOO_SMALL)
+        Count = RTL_NUMBER_OF(Devices);
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        /* Their drivers have connected the line, so nothing is left pending on it */
+        if ((Devices[Index]->Flags & DO_BUS_ENUMERATED_DEVICE) &&
+            Devices[Index]->AttachedDevice != NULL &&
+            NT_SUCCESS(IoGetDeviceProperty(Devices[Index], DevicePropertyClassName,
+                                           sizeof(Class), Class, &Length)) &&
+            (!_wcsicmp(Class, L"hdc") || !_wcsicmp(Class, L"SCSIAdapter") || !_wcsicmp(Class, L"USB")) &&
+            UsesInterruptLine(Devices[Index]))
+        {
+            TestAssignedLine(Devices[Index], pIoConnectInterruptEx, pIoDisconnectInterruptEx);
+            Tested++;
+        }
+
+        ObDereferenceObject(Devices[Index]);
+    }
+
+    skip(Tested != 0, "No controller with an interrupt line\n");
+    ObDereferenceObject(DriverObject);
+}
+
 #ifdef _M_ARM64
 typedef struct _MESSAGE_TEST
 {
@@ -432,6 +558,7 @@ START_TEST(IoInterrupt)
     TestSynchronizeExecution();
     TestConnectInterrupt();
     TestConnectInterruptEx();
+    TestAssignedLines();
 #ifdef _M_ARM64
     TestHalInterrupt();
 #endif

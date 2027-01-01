@@ -280,6 +280,8 @@ static const DEVPROPKEY IopInterruptConnectionDataKey =
 typedef struct _IOP_VECTOR_CONNECTION
 {
     PKINTERRUPT Interrupt;
+    /* Connected from the assigned resources, without connection data */
+    BOOLEAN FromResources;
     INTERRUPT_CONNECTION_DATA Vector;
 } IOP_VECTOR_CONNECTION, *PIOP_VECTOR_CONNECTION;
 
@@ -800,6 +802,12 @@ IopDisconnectVector(
     BOOLEAN LastUse;
     BOOLEAN Secondary;
 
+    if (Connection->FromResources)
+    {
+        IoDisconnectInterrupt(Connection->Interrupt);
+        return;
+    }
+
     Secondary = IopIsSecondaryVector(&Connection->Vector.Vectors[0]);
 
     ExAcquireFastMutex(&IopVectorUseLock);
@@ -871,8 +879,81 @@ IopDisconnectLineInterrupts(
 
 /**
  * @brief
- * Connects every line interrupt of the connection data of a device, for
- * CONNECT_LINE_BASED. All lines are synchronized at the highest IRQL among
+ * Describes the line interrupts among the resources a device was assigned.
+ * Only some bus drivers publish connection data, and those do it for messages.
+ *
+ * @param[out] ConnectionData
+ * Receives the lines, or NULL if the device has none. The caller frees it.
+ */
+static
+NTSTATUS
+NTAPI
+IopGetAssignedLines(
+    _In_ PDEVICE_OBJECT Pdo,
+    _Outptr_result_maybenull_ PINTERRUPT_CONNECTION_DATA *ConnectionData)
+{
+    PCM_RESOURCE_LIST ResourceList = IopGetDeviceNode(Pdo)->ResourceListTranslated;
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR Descriptor;
+    PCM_PARTIAL_RESOURCE_LIST PartialList;
+    PINTERRUPT_CONNECTION_DATA Data;
+    PINTERRUPT_VECTOR_DATA Line;
+    ULONG LineCount = 0;
+    ULONG Index;
+
+    PAGED_CODE();
+
+    *ConnectionData = NULL;
+
+    if (ResourceList == NULL || ResourceList->Count == 0)
+        return STATUS_SUCCESS;
+
+    PartialList = &ResourceList->List[0].PartialResourceList;
+    for (Index = 0; Index < PartialList->Count; Index++)
+    {
+        Descriptor = &PartialList->PartialDescriptors[Index];
+        if (Descriptor->Type == CmResourceTypeInterrupt &&
+            !(Descriptor->Flags & CM_RESOURCE_INTERRUPT_MESSAGE))
+        {
+            LineCount++;
+        }
+    }
+
+    if (LineCount == 0)
+        return STATUS_SUCCESS;
+
+    Data = ExAllocatePoolZero(NonPagedPool, IOP_CONNECTION_DATA_SIZE(LineCount), TAG_IO_INTERRUPT);
+    if (Data == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    for (Index = 0; Index < PartialList->Count; Index++)
+    {
+        Descriptor = &PartialList->PartialDescriptors[Index];
+        if (Descriptor->Type != CmResourceTypeInterrupt ||
+            (Descriptor->Flags & CM_RESOURCE_INTERRUPT_MESSAGE))
+        {
+            continue;
+        }
+
+        Line = &Data->Vectors[Data->Count++];
+        Line->Type = InterruptTypeControllerInput;
+        Line->Vector = Descriptor->u.Interrupt.Vector;
+        Line->Irql = (KIRQL)Descriptor->u.Interrupt.Level;
+        Line->Mode = (Descriptor->Flags & CM_RESOURCE_INTERRUPT_LATCHED) ? Latched : LevelSensitive;
+#if (NTDDI_VERSION >= NTDDI_WIN7)
+        Line->TargetProcessors.Mask = Descriptor->u.Interrupt.Affinity;
+#else
+        Line->TargetProcessors = Descriptor->u.Interrupt.Affinity;
+#endif
+    }
+
+    *ConnectionData = Data;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief
+ * Connects every line interrupt of a device, for CONNECT_LINE_BASED. They come
+ * from its connection data, or else from its assigned resources. All lines are synchronized at the highest IRQL among
  * them, or at SynchronizeIrql when it is given.
  *
  * @param[out] InterruptObject
@@ -892,6 +973,7 @@ IopConnectLineInterrupts(
 {
     PINTERRUPT_CONNECTION_DATA ConnectionData;
     PIOP_LINE_INTERRUPTS Lines = NULL;
+    BOOLEAN FromResources = FALSE;
     KIRQL HighestIrql = PASSIVE_LEVEL;
     ULONG LineCount = 0;
     ULONG Index;
@@ -907,13 +989,18 @@ IopConnectLineInterrupts(
     if (!IopIsPnpPhysicalDevice(Pdo) || ServiceRoutine == NULL)
         return STATUS_INVALID_PARAMETER;
 
-    /* A device that was assigned no interrupt has no connection data */
     Status = IopReadInterruptConnectionData(Pdo, &ConnectionData);
     if (Status == STATUS_OBJECT_NAME_NOT_FOUND || (NT_SUCCESS(Status) && ConnectionData == NULL))
-        return STATUS_NOT_FOUND;
+    {
+        FromResources = TRUE;
+        Status = IopGetAssignedLines(Pdo, &ConnectionData);
+    }
 
     if (!NT_SUCCESS(Status))
         return Status;
+
+    if (ConnectionData == NULL)
+        return STATUS_NOT_FOUND;
 
     for (Index = 0; Index < ConnectionData->Count; Index++)
     {
@@ -953,14 +1040,33 @@ IopConnectLineInterrupts(
         if (ConnectionData->Vectors[Index].Type != InterruptTypeControllerInput)
             continue;
 
-        Status = IopConnectVector(&ConnectionData->Vectors[Index],
-                                  ServiceRoutine,
-                                  ServiceContext,
-                                  SpinLock,
-                                  Lines->UnifiedIrql,
-                                  TRUE,
-                                  FloatingSave,
-                                  &Lines->Lines[Lines->Count]);
+        if (FromResources)
+        {
+            /* The HAL knows the input and the polarity of these from their translation */
+            Lines->Lines[Lines->Count].FromResources = TRUE;
+            Status = IoConnectInterrupt(&Lines->Lines[Lines->Count].Interrupt,
+                                        ServiceRoutine,
+                                        ServiceContext,
+                                        SpinLock,
+                                        ConnectionData->Vectors[Index].Vector,
+                                        ConnectionData->Vectors[Index].Irql,
+                                        Lines->UnifiedIrql,
+                                        ConnectionData->Vectors[Index].Mode,
+                                        TRUE,
+                                        IopGetVectorTarget(&ConnectionData->Vectors[Index]),
+                                        FloatingSave);
+        }
+        else
+        {
+            Status = IopConnectVector(&ConnectionData->Vectors[Index],
+                                      ServiceRoutine,
+                                      ServiceContext,
+                                      SpinLock,
+                                      Lines->UnifiedIrql,
+                                      TRUE,
+                                      FloatingSave,
+                                      &Lines->Lines[Lines->Count]);
+        }
         if (!NT_SUCCESS(Status))
             goto Done;
 
