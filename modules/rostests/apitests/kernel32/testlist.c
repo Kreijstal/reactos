@@ -42,6 +42,7 @@ extern void func_DeleteWhileEnum(void);
 extern void func_DepPolicy(void);
 extern void func_FileNameInfo(void);
 extern void func_FindFiles(void);
+extern void func_FindNextFile(void);
 extern void func_FLS(void);
 extern void func_FlushDisk(void);
 extern void func_FormatMessage(void);
@@ -175,6 +176,7 @@ const struct test winetest_testlist[] =
     { "DepPolicy", func_DepPolicy },
     { "FileNameInfo",                func_FileNameInfo },
     { "FindFiles",                   func_FindFiles },
+    { "FindNextFile",                func_FindNextFile },
     { "FLS",                         func_FLS },
     { "FlushDisk",                   func_FlushDisk },
     { "FormatMessage",               func_FormatMessage },

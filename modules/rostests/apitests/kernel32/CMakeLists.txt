@@ -40,6 +40,7 @@ list(APPEND SOURCE
     DeleteWhileEnum.c
     FileNameInfo.c
     FindFiles.c
+    FindNextFile.c
     FLS.c
     FlushDisk.c
     FormatMessage.c
