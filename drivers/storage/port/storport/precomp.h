@@ -406,13 +406,6 @@ typedef struct _QUEUED_REQUEST_REFERENCE
     ULONG LowBufferLength;
     /* Seconds until PortRequestTimerDpc resets the bus, 0 for no limit */
     ULONG TimeoutCounter;
-    /*
-     * Indicates if the current request is outstanding. Some requests are for HBA, and shouldn't be
-     * affected by outstanding requests flow controlling.
-     * If this field is set to FALSE, this request will not trigger flow control code, flow control
-     * lock will not be acquired, and no new request will be scheduled upon its completion.
-     */
-    BOOLEAN IsOutstanding;
     BOOLEAN StrongOrdered;
     BOOLEAN WriteToDevice;
 

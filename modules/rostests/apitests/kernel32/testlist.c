@@ -43,6 +43,7 @@ extern void func_DepPolicy(void);
 extern void func_FileNameInfo(void);
 extern void func_FindFiles(void);
 extern void func_FLS(void);
+extern void func_FlushDisk(void);
 extern void func_FormatMessage(void);
 extern void func_FullMemory(void);
 extern void func_GetComputerNameEx(void);
@@ -174,6 +175,7 @@ const struct test winetest_testlist[] =
     { "FileNameInfo",                func_FileNameInfo },
     { "FindFiles",                   func_FindFiles },
     { "FLS",                         func_FLS },
+    { "FlushDisk",                   func_FlushDisk },
     { "FormatMessage",               func_FormatMessage },
     { "FullMemory",                  func_FullMemory },
     { "GetComputerNameEx",           func_GetComputerNameEx },

@@ -520,16 +520,6 @@ PortPdoIssueRequest(
 }
 
 
-VOID
-PortPdoScheduleRequestNoFlowControl(
-    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
-    _In_ PQUEUED_REQUEST_REFERENCE RequestReference)
-{
-    /* Ensure outstanding flag is unset */
-    RequestReference->IsOutstanding = FALSE;
-}
-
-
 /**
  * @brief Whether the first waiting request of a LUN can go to the miniport now, as far as the LUN
  * is concerned.
@@ -678,9 +668,6 @@ PortPdoScheduleRequestFlowControlled(
 
     InitializeListHead(&IssueListHead);
 
-    /* Set outstanding flag */
-    RequestReference->IsOutstanding = TRUE;
-
     /* Untagged and ordered requests */
     RequestReference->StrongOrdered = !TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_QUEUE_ACTION_ENABLE) ||
                                       (Srb->QueueAction == SRB_ORDERED_QUEUE_TAG_REQUEST);
@@ -746,9 +733,14 @@ PortPdoScsi(
     Miniport = &FdoExtension->Miniport;
 
     switch (Srb->Function) {
-        /* Both of these should be sent to device and let themselves process this */
+        /*
+         * The miniport processes all of these. The last two write back a cache, and as they are
+         * untagged they wait for the requests before them.
+         */
         case SRB_FUNCTION_IO_CONTROL:
         case SRB_FUNCTION_EXECUTE_SCSI:
+        case SRB_FUNCTION_FLUSH:
+        case SRB_FUNCTION_SHUTDOWN:
         {
             PQUEUED_REQUEST_REFERENCE RequestReference;
 
@@ -774,38 +766,6 @@ PortPdoScsi(
             /* Issue it, or keep it until a completion makes room */
             PortPdoScheduleRequestFlowControlled(PdoExtension, FdoExtension, RequestReference);
             Status = STATUS_PENDING;
-
-            break;
-        }
-
-        /*
-         * These requests are actually sent to adapters and are not outstanding requests for devices
-         * so we simply pass them down to miniport
-         */
-        case SRB_FUNCTION_FLUSH:
-        case SRB_FUNCTION_SHUTDOWN:
-        {
-            PQUEUED_REQUEST_REFERENCE RequestReference;
-
-            /* Mark IRP as pending */
-            IoMarkIrpPending(Irp);
-
-            /* Allocate private contexts */
-            Status = PortPdoSrbAllocatePrivateContexts(Srb, PdoExtension, FdoExtension);
-            if (Status != STATUS_SUCCESS)
-            {
-                break;
-            }
-            RequestReference = (PQUEUED_REQUEST_REFERENCE)Srb->OriginalRequest;
-
-            /*
-             * Call the non-flow-controlled scheduling function (it does nothing but the model is
-             * preserved for consistency)
-             */
-            PortPdoScheduleRequestNoFlowControl(FdoExtension, RequestReference);
-
-            /* Fire up the request immediately */
-            Status = PortPdoIssueRequest(PdoExtension, RequestReference);
 
             break;
         }
@@ -1196,41 +1156,37 @@ PortCompleteRequest(
         RequestReference->MappedSystemVa = NULL;
     }
 
-    /* Check if we need to interact with flow control. */
-    if (RequestReference->IsOutstanding)
+    /* Take the request out of FDO and PDO structures, and update flow control data */
+    KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
+    StorpCheckFlowControl(FdoExtension);
+
+    FdoExtension->FlowControl.OutstandingRequestCount--;
+    PortCountBusyRequest(&FdoExtension->FlowControl.RemainingBusyRequests,
+                         FdoExtension->FlowControl.OutstandingRequestCount);
+
+    RemoveEntryList(&RequestReference->PdoEntry);
+    --PdoExtension->FlowControl.OutstandingRequestCount;
+    PortCountBusyRequest(&PdoExtension->FlowControl.RemainingBusyRequests,
+                         PdoExtension->FlowControl.OutstandingRequestCount);
+
+    /* Decrement strong ordered request count if needed */
+    if (RequestReference->StrongOrdered)
     {
-        /* Take the request out of FDO and PDO structures, and update flow control data */
-        KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
-        StorpCheckFlowControl(FdoExtension);
-
-        FdoExtension->FlowControl.OutstandingRequestCount--;
-        PortCountBusyRequest(&FdoExtension->FlowControl.RemainingBusyRequests,
-                             FdoExtension->FlowControl.OutstandingRequestCount);
-
-        RemoveEntryList(&RequestReference->PdoEntry);
-        --PdoExtension->FlowControl.OutstandingRequestCount;
-        PortCountBusyRequest(&PdoExtension->FlowControl.RemainingBusyRequests,
-                             PdoExtension->FlowControl.OutstandingRequestCount);
-
-        /* Decrement strong ordered request count if needed */
-        if (RequestReference->StrongOrdered)
-        {
-            --PdoExtension->FlowControl.StrongOrderedCount;
-        }
-
-        /* Free the private data structure. No one should use it anymore */
-        StorpSrbFreeRequestReference(Srb);
-        RequestReference = NULL;
-
-        /* Choose the next IOs before we release flow control lock */
-        PortTakeRequestsOnCompletion(PdoExtension, FdoExtension, &IssueListHead);
-
-        /* We're done, release flow control lock */
-        StorpCheckFlowControl(FdoExtension);
-        KeReleaseInStackQueuedSpinLock(&LockHandle);
-
-        PortIssueRequestList(&IssueListHead);
+        --PdoExtension->FlowControl.StrongOrderedCount;
     }
+
+    /* Free the private data structure. No one should use it anymore */
+    StorpSrbFreeRequestReference(Srb);
+    RequestReference = NULL;
+
+    /* Choose the next IOs before we release flow control lock */
+    PortTakeRequestsOnCompletion(PdoExtension, FdoExtension, &IssueListHead);
+
+    /* We're done, release flow control lock */
+    StorpCheckFlowControl(FdoExtension);
+    KeReleaseInStackQueuedSpinLock(&LockHandle);
+
+    PortIssueRequestList(&IssueListHead);
 
     /*
      * Free SRB extension as this request will never go back to miniport again. Must free it before

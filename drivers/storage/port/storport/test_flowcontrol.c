@@ -66,7 +66,7 @@ typedef struct
     LIST_ENTRY FdoEntry, PdoEntry;
     PPDO_DEVICE_EXTENSION PdoExtension;
     PSCSI_REQUEST_BLOCK Srb;
-    BOOLEAN IsOutstanding, StrongOrdered;
+    BOOLEAN StrongOrdered;
     SCSI_REQUEST_BLOCK TheSrb;
     ULONG Number, Issued, Done;
 } QUEUED_REQUEST_REFERENCE, *PQUEUED_REQUEST_REFERENCE;

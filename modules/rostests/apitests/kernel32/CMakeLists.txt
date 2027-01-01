@@ -41,6 +41,7 @@ list(APPEND SOURCE
     FileNameInfo.c
     FindFiles.c
     FLS.c
+    FlushDisk.c
     FormatMessage.c
     FullMemory.c
     GetComputerNameEx.c
