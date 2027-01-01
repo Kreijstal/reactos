@@ -63,6 +63,7 @@ PartitionCreateDevice(
 
     partExt->DeviceObject = partitionDevice;
     partExt->LowerDevice = FDObject;
+    partExt->VerifyCount = ((PFDO_EXTENSION)FDObject->DeviceExtension)->VerifyCount;
 
     // NOTE: See comment above.
     // PFDO_EXTENSION fdoExtension = FDObject->DeviceExtension;

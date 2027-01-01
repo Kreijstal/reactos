@@ -1715,6 +1715,133 @@ PartMgrPnp(
     }
 }
 
+/*
+ * When the medium may have changed, the disk driver sets DO_VERIFY_VOLUME on the
+ * device of the disk and refuses all requests until somebody clears it. The file
+ * systems are mounted on the partitions and only look at the flag of their own
+ * device. Count such events, so that every partition gets its flag set once.
+ */
+static
+VOID
+PartMgrUpdateVerify(
+    _In_ PPARTITION_EXTENSION PartExt)
+{
+    PFDO_EXTENSION fdoExtension = PartExt->LowerDevice->DeviceExtension;
+    PDEVICE_OBJECT disk = fdoExtension->LowerDevice;
+    LONG verifyCount;
+    KIRQL oldIrql;
+
+    if ((disk->Flags & DO_VERIFY_VOLUME) &&
+        (InterlockedAnd((PLONG)&disk->Flags, ~DO_VERIFY_VOLUME) & DO_VERIFY_VOLUME))
+    {
+        InterlockedIncrement(&fdoExtension->VerifyCount);
+    }
+
+    verifyCount = fdoExtension->VerifyCount;
+    if (PartExt->VerifyCount == verifyCount ||
+        InterlockedExchange(&PartExt->VerifyCount, verifyCount) == verifyCount)
+    {
+        return;
+    }
+
+    // Without a mounted volume there is nothing to verify, and nobody who would clear the flag
+    IoAcquireVpbSpinLock(&oldIrql);
+    if (PartExt->DeviceObject->Vpb && (PartExt->DeviceObject->Vpb->Flags & VPB_MOUNTED))
+    {
+        InterlockedOr((PLONG)&PartExt->DeviceObject->Flags, DO_VERIFY_VOLUME);
+    }
+    IoReleaseVpbSpinLock(oldIrql);
+}
+
+static
+NTSTATUS
+NTAPI
+PartMgrDiskIoCompletion(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PVOID Context)
+{
+    PFDO_EXTENSION fdoExtension = Context;
+
+    // Whoever uses the whole disk clears the flag of the disk, the partitions have to know as well
+    if (Irp->IoStatus.Status == STATUS_VERIFY_REQUIRED)
+    {
+        InterlockedIncrement(&fdoExtension->VerifyCount);
+    }
+
+    if (Irp->PendingReturned)
+    {
+        IoMarkIrpPending(Irp);
+    }
+    return STATUS_CONTINUE_COMPLETION;
+}
+
+static
+NTSTATUS
+PartMgrSendToDisk(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ ULONG_PTR Repeated);
+
+static
+NTSTATUS
+NTAPI
+PartMgrPartitionIoCompletion(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PVOID Context)
+{
+    PPARTITION_EXTENSION partExt = DeviceObject->DeviceExtension;
+
+    // The dispatch routine has already marked the request as pending
+    if (Irp->IoStatus.Status != STATUS_VERIFY_REQUIRED)
+    {
+        return STATUS_CONTINUE_COMPLETION;
+    }
+
+    PartMgrUpdateVerify(partExt);
+
+    if (DeviceObject->Flags & DO_VERIFY_VOLUME)
+    {
+        // Let the file system verify the volume of this partition
+        if (Irp->Tail.Overlay.Thread)
+        {
+            IoSetHardErrorOrVerifyDevice(Irp, DeviceObject);
+        }
+        return STATUS_CONTINUE_COMPLETION;
+    }
+
+    // Nothing to verify here. Repeat the request, but not forever
+    if ((ULONG_PTR)Context < 3)
+    {
+        PartMgrSendToDisk(DeviceObject, Irp, (ULONG_PTR)Context + 1);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
+
+    Irp->IoStatus.Status = STATUS_IO_DEVICE_ERROR;
+    Irp->IoStatus.Information = 0;
+    return STATUS_CONTINUE_COMPLETION;
+}
+
+static
+NTSTATUS
+PartMgrSendToDisk(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ ULONG_PTR Repeated)
+{
+    PPARTITION_EXTENSION partExt = DeviceObject->DeviceExtension;
+    PFDO_EXTENSION fdoExtension = partExt->LowerDevice->DeviceExtension;
+    PIO_STACK_LOCATION nextStack;
+
+    IoCopyCurrentIrpStackLocationToNext(Irp);
+    nextStack = IoGetNextIrpStackLocation(Irp);
+    nextStack->Parameters.Read.ByteOffset.QuadPart += partExt->StartingOffset;
+
+    IoSetCompletionRoutine(Irp, PartMgrPartitionIoCompletion, (PVOID)Repeated, TRUE, TRUE, TRUE);
+    return IoCallDriver(fdoExtension->LowerDevice, Irp);
+}
+
 static
 NTSTATUS
 NTAPI
@@ -1732,18 +1859,30 @@ PartMgrReadWrite(
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
             return STATUS_DEVICE_DOES_NOT_EXIST;
         }
-        else
-        {
-            PIO_STACK_LOCATION nextStack;
 
-            IoCopyCurrentIrpStackLocationToNext(Irp);
-            nextStack = IoGetNextIrpStackLocation(Irp);
-            nextStack->Parameters.Read.ByteOffset.QuadPart += partExt->StartingOffset;
-            return IoCallDriver(partExt->LowerDevice, Irp);
+        PartMgrUpdateVerify(partExt);
+
+        if ((DeviceObject->Flags & DO_VERIFY_VOLUME) &&
+            !(IoGetCurrentIrpStackLocation(Irp)->Flags & SL_OVERRIDE_VERIFY_VOLUME))
+        {
+            if (Irp->Tail.Overlay.Thread)
+            {
+                IoSetHardErrorOrVerifyDevice(Irp, DeviceObject);
+            }
+            Irp->IoStatus.Status = STATUS_VERIFY_REQUIRED;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_VERIFY_REQUIRED;
         }
+
+        // The completion routine may have to send the request a second time
+        IoMarkIrpPending(Irp);
+        PartMgrSendToDisk(DeviceObject, Irp, 0);
+        return STATUS_PENDING;
     }
 
-    IoSkipCurrentIrpStackLocation(Irp);
+    IoCopyCurrentIrpStackLocationToNext(Irp);
+    IoSetCompletionRoutine(Irp, PartMgrDiskIoCompletion, partExt, TRUE, TRUE, TRUE);
     return IoCallDriver(partExt->LowerDevice, Irp);
 }
 

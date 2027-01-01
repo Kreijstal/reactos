@@ -84,6 +84,8 @@ typedef struct _FDO_EXTENSION
         };
     } DiskData;
     UNICODE_STRING DiskInterfaceName;
+
+    LONG VerifyCount; // how often the disk asked to verify its volumes
 } FDO_EXTENSION, *PFDO_EXTENSION;
 
 typedef struct _PARTITION_EXTENSION
@@ -104,6 +106,7 @@ typedef struct _PARTITION_EXTENSION
     BOOLEAN Removed; // got IRP_MN_REMOVE_DEVICE, and no start since
     BOOLEAN SymlinkCreated;
     BOOLEAN Attached; // attached to PartitionList of the FDO
+    LONG VerifyCount; // the VerifyCount of the FDO this partition has seen last
     union
     {
         struct
