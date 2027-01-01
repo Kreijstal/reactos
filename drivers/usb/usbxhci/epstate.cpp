@@ -549,6 +549,10 @@ XhciEndpointMachine::OnReclaiming(
     if (Event == XepEvent::TransferAborted)
         return ReclaimIgnoresCancel() ? SmHandled() : SmUnhandled();
 
+    /* Reported late, see OnAwaitingStoppedEvent. Resuming the rings forgets the halt */
+    if ((Event == XepEvent::HaltReported) && (m_AfterReclaim == ReclaimAfterStop))
+        return SmHandled();
+
     if (Event != XepEvent::TransfersRecovered)
         return SmUnhandled();
 
@@ -646,6 +650,14 @@ XhciEndpointMachine::OnAwaitingStoppedEvent(
         case XepEvent::StoppedEventSeen:
             return LeaveTimerFor(TimerExitStoppedEvent);
 
+        case XepEvent::HaltReported:
+            /*
+             * A transfer failed just before the stop took effect. Its own event completed it, and
+             * the stop succeeded, so the endpoint is stopped and not halted. Keep waiting: if the
+             * stopped event comes as well, no later state takes it.
+             */
+            return SmHandled();
+
         default:
             return SmUnhandled();
     }
@@ -683,6 +695,10 @@ XhciEndpointMachine::OnDraining(
 
         case XepEvent::TransferAborted:
             return m_DrainAfterHalt ? SmHandled() : SmUnhandled();
+
+        case XepEvent::HaltReported:
+            /* Reported late, see OnAwaitingStoppedEvent */
+            return m_DrainAfterHalt ? SmUnhandled() : SmHandled();
 
         default:
             return SmUnhandled();
