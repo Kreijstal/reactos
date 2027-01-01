@@ -10,6 +10,8 @@
 #include "precomp.h"
 #include "inline.h"
 
+#include <ntddstor.h>
+
 #define NDEBUG
 #include <debug.h>
 
@@ -767,6 +769,42 @@ PortFdoDeleteDosLink(
 }
 
 
+/* Lets programs find a started adapter by GUID_DEVINTERFACE_STORAGEPORT */
+static
+VOID
+PortFdoEnableInterface(
+    _In_ PFDO_DEVICE_EXTENSION DeviceExtension)
+{
+    NTSTATUS Status;
+
+    if (DeviceExtension->InterfaceName.Buffer == NULL)
+    {
+        Status = IoRegisterDeviceInterface(DeviceExtension->PhysicalDevice,
+                                           &GUID_DEVINTERFACE_STORAGEPORT,
+                                           NULL,
+                                           &DeviceExtension->InterfaceName);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("IoRegisterDeviceInterface() failed (Status 0x%08lx)\n", Status);
+            RtlInitUnicodeString(&DeviceExtension->InterfaceName, NULL);
+            return;
+        }
+    }
+
+    IoSetDeviceInterfaceState(&DeviceExtension->InterfaceName, TRUE);
+}
+
+
+static
+VOID
+PortFdoDisableInterface(
+    _In_ PFDO_DEVICE_EXTENSION DeviceExtension)
+{
+    if (DeviceExtension->InterfaceName.Buffer != NULL)
+        IoSetDeviceInterfaceState(&DeviceExtension->InterfaceName, FALSE);
+}
+
+
 static
 NTSTATUS
 PortFdoStartDevice(
@@ -867,6 +905,9 @@ PortFdoStartDevice(
         /* Like any SCSI adapter, let user mode open it as \\.\ScsiN: */
         PortFdoCreateDosLink(DeviceExtension);
     }
+
+    if (NT_SUCCESS(Status))
+        PortFdoEnableInterface(DeviceExtension);
 
     return Status;
 }
@@ -1814,6 +1855,8 @@ PortFdoPnp(
         case IRP_MN_REMOVE_DEVICE: /* 0x02 */
             DPRINT1("IRP_MJ_PNP / IRP_MN_REMOVE_DEVICE\n");
             PortFdoDeleteDosLink(DeviceExtension);
+            PortFdoDisableInterface(DeviceExtension);
+            RtlFreeUnicodeString(&DeviceExtension->InterfaceName);
             PortFdoStopAdapter(DeviceExtension);
             PortFdoDisconnectInterrupt(DeviceExtension);
 
@@ -1885,6 +1928,7 @@ PortFdoPnp(
 
         case IRP_MN_SURPRISE_REMOVAL: /* 0x17 */
             DPRINT1("IRP_MJ_PNP / IRP_MN_SURPRISE_REMOVAL\n");
+            PortFdoDisableInterface(DeviceExtension);
             break;
 
         default:

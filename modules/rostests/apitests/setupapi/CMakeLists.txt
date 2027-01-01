@@ -23,6 +23,7 @@ list(APPEND SOURCE
     ServiceStartDelete.c
     StartedDeviceService.c
     StorageControllers.c
+    StoragePort.c
     SwDevice.c
     UnregisteredDevice.c
     UsbControllerRestart.c

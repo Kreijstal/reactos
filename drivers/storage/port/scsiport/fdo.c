@@ -633,7 +633,7 @@ FdoStartAdapter(
     sysConfig->ScsiPortCount++;
 
     // Register and enable the device interface
-    status = IoRegisterDeviceInterface(PortExtension->Common.DeviceObject,
+    status = IoRegisterDeviceInterface(PortExtension->Common.LowerDevice,
                                        &StoragePortClassGuid,
                                        NULL,
                                        &PortExtension->InterfaceName);

@@ -255,6 +255,7 @@ typedef struct _FDO_DEVICE_EXTENSION
     ULONG SlotNumber;
     ULONG RaidPortNumber;
     LONG ScsiPortNumber;
+    UNICODE_STRING InterfaceName;
     PCM_RESOURCE_LIST AllocatedResources;
     PCM_RESOURCE_LIST TranslatedResources;
     BUS_INTERFACE_STANDARD BusInterface;
