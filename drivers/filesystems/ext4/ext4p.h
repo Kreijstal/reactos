@@ -62,6 +62,8 @@ typedef struct _EXT4_VCB
     BOOLEAN Dismounted;
     BOOLEAN Writable;
     BOOLEAN CoreMounted;
+    /* Another medium was in the drive: nothing may be written any more, even if ours comes back */
+    BOOLEAN MediumLost;
     PFILE_OBJECT LockFileObject;
     struct _EXT4_FCB *RootFcb;
     struct _EXT4_FCB *VolumeFcb;
@@ -70,6 +72,7 @@ typedef struct _EXT4_VCB
     PUCHAR SectorBuffer;
     NTSTATUS DeviceStatus;
     ULONG DeviceSectorSize;
+    UCHAR Uuid[16];
     ULONG BlockSize;
     ULONGLONG PartitionLength;
     /* The size a shrink was prepared for, in blocks; 0 when none is */
@@ -155,7 +158,8 @@ PEXT4_VCB Ext4DeviceVcb(_In_ PDEVICE_OBJECT DeviceObject);
 
 /* device.c */
 NTSTATUS Ext4ReadDevice(_In_ PDEVICE_OBJECT Device, _In_ ULONGLONG Offset, _Out_writes_bytes_(Length) PVOID Buffer, _In_ ULONG Length, _In_ BOOLEAN OverrideVerify);
-NTSTATUS Ext4WriteDevice(_In_ PDEVICE_OBJECT Device, _In_ ULONGLONG Offset, _In_reads_bytes_(Length) const VOID *Buffer, _In_ ULONG Length);
+NTSTATUS Ext4WriteDevice(_In_ PDEVICE_OBJECT Device, _In_ ULONGLONG Offset, _In_reads_bytes_(Length) const VOID *Buffer, _In_ ULONG Length, _In_ BOOLEAN OverrideVerify);
+BOOLEAN Ext4VerifyMedium(_In_ PDEVICE_OBJECT Device);
 NTSTATUS Ext4FlushDevice(_In_ PDEVICE_OBJECT Device);
 NTSTATUS Ext4DeviceControl(_In_ PDEVICE_OBJECT Device, _In_ ULONG Code, _In_reads_bytes_opt_(InputLength) PVOID Input, _In_ ULONG InputLength, _Out_writes_bytes_opt_(OutputLength) PVOID Output, _In_ ULONG OutputLength, _In_ BOOLEAN OverrideVerify);
 

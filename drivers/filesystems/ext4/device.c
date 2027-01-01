@@ -23,6 +23,9 @@ Ext4DeviceRequestDone(
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
+/* How often a request is repeated because the volume had to be verified */
+#define EXT4_MAX_VERIFIES 4
+
 /* Paging I/O arrives at APC_LEVEL, where a threaded IRP's completion APC could not run: the IRP is completed here */
 static
 NTSTATUS
@@ -36,6 +39,7 @@ Ext4TransferChunk(
 {
     PIO_STACK_LOCATION Stack;
     BOOLEAN Locked = FALSE;
+    ULONG Tries = 0;
     NTSTATUS Status;
     KEVENT Event;
     PMDL Mdl;
@@ -74,8 +78,10 @@ Ext4TransferChunk(
         return Status;
     }
 
+Repeat:
     KeInitializeEvent(&Event, NotificationEvent, FALSE);
 
+    Irp->MdlAddress = Mdl;
     Irp->UserBuffer = Buffer;
     Irp->Flags = IRP_NOCACHE;
     Irp->Tail.Overlay.Thread = PsGetCurrentThread();
@@ -101,6 +107,15 @@ Ext4TransferChunk(
     if (Status == STATUS_PENDING)
         KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
     Status = Irp->IoStatus.Status;
+
+    if (Status == STATUS_VERIFY_REQUIRED &&
+        !OverrideVerify &&
+        Tries++ < EXT4_MAX_VERIFIES &&
+        Ext4VerifyMedium(Device))
+    {
+        IoReuseIrp(Irp, STATUS_SUCCESS);
+        goto Repeat;
+    }
 
     if (NT_SUCCESS(Status) && Irp->IoStatus.Information != Length) Status = STATUS_END_OF_FILE;
 
@@ -145,7 +160,8 @@ Ext4WriteDevice(
     _In_ PDEVICE_OBJECT Device,
     _In_ ULONGLONG Offset,
     _In_reads_bytes_(Length) const VOID *Buffer,
-    _In_ ULONG Length)
+    _In_ ULONG Length,
+    _In_ BOOLEAN OverrideVerify)
 {
     PUCHAR Cursor = (PUCHAR)Buffer;
     NTSTATUS Status;
@@ -154,7 +170,7 @@ Ext4WriteDevice(
     while (Length != 0)
     {
         Part = min(Length, EXT4_IO_CHUNK);
-        Status = Ext4TransferChunk(Device, IRP_MJ_WRITE, Offset, Cursor, Part, FALSE);
+        Status = Ext4TransferChunk(Device, IRP_MJ_WRITE, Offset, Cursor, Part, OverrideVerify);
         if (!NT_SUCCESS(Status)) return Status;
 
         Offset += Part;

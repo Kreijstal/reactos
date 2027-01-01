@@ -135,7 +135,7 @@ Ext4WriteBounced(
     if (NT_SUCCESS(Status))
     {
         if (DataLength != 0) RtlCopyMemory(Bounce + DataOffset, Data, DataLength);
-        Status = Ext4WriteDevice(Vcb->TargetDeviceObject, DeviceOffset, Bounce, TotalLength);
+        Status = Ext4WriteDevice(Vcb->TargetDeviceObject, DeviceOffset, Bounce, TotalLength, FALSE);
     }
     ExFreePoolWithTag(Bounce, TAG_EXT4_IO);
     return Status;
@@ -188,7 +188,7 @@ Ext4WriteFileData(
                 Status = Ext4WriteBounced(Vcb, DeviceOffset - InBlock, NULL, 0, 0, InBlock, FALSE);
 
             if (NT_SUCCESS(Status) && Direct != 0)
-                Status = Ext4WriteDevice(Vcb->TargetDeviceObject, DeviceOffset, Buffer, Direct);
+                Status = Ext4WriteDevice(Vcb->TargetDeviceObject, DeviceOffset, Buffer, Direct, FALSE);
 
             if (NT_SUCCESS(Status) && (Tail != 0 || ((InBlock + Chunk) % BlockSize) != 0))
             {
@@ -353,7 +353,7 @@ Ext4WriteVolume(
     if (Offset >= Vcb->PartitionLength) return STATUS_END_OF_FILE;
     Length = (ULONG)min((ULONGLONG)Length, Vcb->PartitionLength - Offset);
 
-    Status = Ext4WriteDevice(Vcb->TargetDeviceObject, Offset, Buffer, Length);
+    Status = Ext4WriteDevice(Vcb->TargetDeviceObject, Offset, Buffer, Length, FALSE);
     if (NT_SUCCESS(Status)) *Information = Length;
     return Status;
 }

@@ -89,7 +89,7 @@ Ext4DeviceRead(
     PEXT4_VCB Vcb = Device->bdif->p_user;
     NTSTATUS Status;
 
-    Status = Ext4ReadDevice(Vcb->TargetDeviceObject, Sector * Vcb->DeviceSectorSize, Buffer, Count * Vcb->DeviceSectorSize, TRUE);
+    Status = Ext4ReadDevice(Vcb->TargetDeviceObject, Sector * Vcb->DeviceSectorSize, Buffer, Count * Vcb->DeviceSectorSize, !Vcb->CoreMounted);
     if (NT_SUCCESS(Status)) return EOK;
 
     Vcb->DeviceStatus = Status;
@@ -108,9 +108,16 @@ Ext4DeviceWrite(
     NTSTATUS Status;
 
     ASSERT(Vcb->Writable || !Vcb->CoreMounted);
-    Status = Ext4WriteDevice(Vcb->TargetDeviceObject, Sector * Vcb->DeviceSectorSize, Buffer, Count * Vcb->DeviceSectorSize);
+    if (Vcb->MediumLost)
+    {
+        Vcb->DeviceStatus = STATUS_WRONG_VOLUME;
+        return EIO;
+    }
+
+    Status = Ext4WriteDevice(Vcb->TargetDeviceObject, Sector * Vcb->DeviceSectorSize, Buffer, Count * Vcb->DeviceSectorSize, !Vcb->CoreMounted);
     if (NT_SUCCESS(Status)) return EOK;
 
+    if (Status == STATUS_VERIFY_REQUIRED) Vcb->MediumLost = TRUE;
     Vcb->DeviceStatus = Status;
     return EIO;
 }
@@ -304,7 +311,8 @@ static
 NTSTATUS
 Ext4ProbeSuperblock(
     _In_ PDEVICE_OBJECT Device,
-    _In_ ULONG SectorSize)
+    _In_ ULONG SectorSize,
+    _Out_writes_(16) PUCHAR Uuid)
 {
     PUCHAR Buffer;
     NTSTATUS Status;
@@ -319,9 +327,51 @@ Ext4ProbeSuperblock(
     {
         RtlCopyMemory(&Magic, Buffer + 1024 + 0x38, sizeof(Magic));
         if (Magic != EXT4_SUPERBLOCK_MAGIC_VALUE) Status = STATUS_UNRECOGNIZED_VOLUME;
+        RtlCopyMemory(Uuid, Buffer + 1024 + 0x68, 16);
     }
     ExFreePoolWithTag(Buffer, TAG_EXT4);
     return Status;
+}
+
+/*
+ * The medium of a removable disk may have been exchanged, or the disk was only reset: the storage stack refuses
+ * everything with STATUS_VERIFY_REQUIRED until the file system has looked. TRUE if it is still the same volume and
+ * the request can be repeated.
+ */
+BOOLEAN
+Ext4VerifyMedium(
+    _In_ PDEVICE_OBJECT Device)
+{
+    ULONG SectorSize = 0;
+    UCHAR Mounted[16], Found[16];
+    KIRQL OldIrql;
+
+    IoAcquireVpbSpinLock(&OldIrql);
+    if (Device->Vpb != NULL &&
+        (Device->Vpb->Flags & VPB_MOUNTED) &&
+        Device->Vpb->DeviceObject != NULL &&
+        Device->Vpb->DeviceObject->DriverObject == Ext4Global.DriverObject)
+    {
+        PEXT4_VCB Vcb = Device->Vpb->DeviceObject->DeviceExtension;
+
+        SectorSize = Vcb->DeviceSectorSize;
+        RtlCopyMemory(Mounted, Vcb->Uuid, sizeof(Mounted));
+    }
+    IoReleaseVpbSpinLock(OldIrql);
+    if (SectorSize == 0) return FALSE;
+
+    /* Clear the flag before reading, so that another change meanwhile is not lost */
+    if (!(InterlockedAnd((PLONG)&Device->Flags, ~DO_VERIFY_VOLUME) & DO_VERIFY_VOLUME)) return TRUE;
+
+    if (NT_SUCCESS(Ext4ProbeSuperblock(Device, SectorSize, Found)) &&
+        RtlEqualMemory(Mounted, Found, sizeof(Mounted)))
+    {
+        return TRUE;
+    }
+
+    DPRINT1("ext4: the volume on %p is gone, or cannot be read\n", Device);
+    InterlockedOr((PLONG)&Device->Flags, DO_VERIFY_VOLUME);
+    return FALSE;
 }
 
 NTSTATUS
@@ -337,6 +387,7 @@ Ext4MountVolume(
     PEXT4_VCB Vcb;
     NTSTATUS Status;
     ULONG SectorSize = 512;
+    UCHAR Uuid[16];
     ULONG Index;
     int Error;
 
@@ -352,7 +403,7 @@ Ext4MountVolume(
     }
     if (SectorSize > 4096 || (SectorSize & (SectorSize - 1)) != 0) return STATUS_UNRECOGNIZED_VOLUME;
 
-    Status = Ext4ProbeSuperblock(TargetDevice, SectorSize);
+    Status = Ext4ProbeSuperblock(TargetDevice, SectorSize, Uuid);
     if (!NT_SUCCESS(Status)) return (Status == STATUS_INSUFFICIENT_RESOURCES) ? Status : STATUS_UNRECOGNIZED_VOLUME;
 
     Status = Ext4DeviceControl(TargetDevice, IOCTL_DISK_GET_LENGTH_INFO, NULL, 0, &LengthInfo, sizeof(LengthInfo), TRUE);
@@ -369,6 +420,7 @@ Ext4MountVolume(
     Vcb->Vpb = Vpb;
     Vcb->References = 1;
     Vcb->DeviceSectorSize = SectorSize;
+    RtlCopyMemory(Vcb->Uuid, Uuid, sizeof(Vcb->Uuid));
     Vcb->PartitionLength = (ULONGLONG)LengthInfo.Length.QuadPart;
     ExInitializeResourceLite(&Vcb->Resource);
     ExInitializeResourceLite(&Vcb->CoreLock);
@@ -455,19 +507,12 @@ Ext4VerifyVolume(
     PIO_STACK_LOCATION Stack = IoGetCurrentIrpStackLocation(Irp);
     PVPB Vpb = Stack->Parameters.VerifyVolume.Vpb;
     PEXT4_VCB Vcb = Ext4DeviceVcb(Stack->Parameters.VerifyVolume.DeviceObject);
-    NTSTATUS Status;
 
     PAGED_CODE();
 
     if (Vcb == NULL) return STATUS_WRONG_VOLUME;
 
-    /* TODO: the volume identifier is not compared; a volume that still carries an ext superblock is taken as the same one */
-    Status = Ext4ProbeSuperblock(Vpb->RealDevice, Vcb->DeviceSectorSize);
-    if (NT_SUCCESS(Status))
-    {
-        Vpb->RealDevice->Flags &= ~DO_VERIFY_VOLUME;
-        return STATUS_SUCCESS;
-    }
+    if (Ext4VerifyMedium(Vpb->RealDevice)) return STATUS_SUCCESS;
 
     Vcb->Dismounted = TRUE;
     return STATUS_WRONG_VOLUME;

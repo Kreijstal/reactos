@@ -772,12 +772,11 @@
 +	 * checkpoint queue. The transaction flushed is the head of that queue,
 +	 * so it is alive exactly as long as it still is the head, and its
 +	 * buffer queue is always entered at its own head. */
-@@ -1322,3 +1342,4 @@
--
+@@ -1321,0 +1342 @@
++	ext4_assert(TAILQ_FIRST(&journal->cp_queue) == trans);
+@@ -1323,2 +1344,2 @@
 -	TAILQ_FOREACH_SAFE(jbd_buf, &trans->buf_queue, buf_node,
 -			tmp) {
-+	ext4_assert(TAILQ_FIRST(&journal->cp_queue) == trans);
-+
 +	while (TAILQ_FIRST(&journal->cp_queue) == trans &&
 +	       (jbd_buf = TAILQ_FIRST(&trans->buf_queue)) != NULL) {
 @@ -1326,0 +1348 @@
@@ -794,17 +793,27 @@
 +		      ext4_bcache_test_flag(buf, BC_DIRTY) &&
 @@ -1332,0 +1362 @@
 +			ext4_fsblk_t lba = jbd_buf->block_rec->lba;
-@@ -1341,2 +1371 @@
+@@ -1337,6 +1367,7 @@
+-			ext4_assert(r == EOK);
+-			memcpy(tmp_data, jbd_block.data,
+-					journal->block_size);
+-			ext4_block_set(fs->bdev, &jbd_block);
 -			r = ext4_blocks_set_direct(fs->bdev, tmp_data,
 -					jbd_buf->block_rec->lba, 1);
-+			r = ext4_blocks_set_direct(fs->bdev, tmp_data, lba, 1);
-@@ -1372,0 +1402,5 @@
++			/* The device may be gone. */
++			if (r == EOK) {
++				memcpy(tmp_data, jbd_block.data,
++						journal->block_size);
++				ext4_block_set(fs->bdev, &jbd_block);
++				r = ext4_blocks_set_direct(fs->bdev, tmp_data, lba, 1);
++			}
+@@ -1372,0 +1404,5 @@
 +	/* A flush completes many transactions: the journal superblock is
 +	 * written once they are all done, not after each of them. */
 +	if (flush)
 +		journal->defer_sb++;
 +
-@@ -1410,0 +1445,7 @@
+@@ -1410,0 +1447,7 @@
 +
 +	if (flush) {
 +		ext4_assert(journal->defer_sb != 0);
@@ -812,7 +821,7 @@
 +		if (journal->defer_sb == 0)
 +			jbd_write_sb(journal->jbd_fs);
 +	}
-@@ -1432,0 +1474,14 @@
+@@ -1432,0 +1476,14 @@
 +	/* The next session numbers its transactions from here on. Starting
 +	 * every session from zero gives the records an earlier session left
 +	 * in the log the numbers a later recovery expects, and that recovery
@@ -827,10 +836,10 @@
 +	/* The journal is marked empty before the file system stops asking
 +	 * for a recovery: the other order leaves, between the two writes, a
 +	 * journal with data that nothing asks to replay. */
-@@ -1440 +1495 @@
+@@ -1440 +1497 @@
 -	r = ext4_sb_write(jbd_fs->bdev,
 +	return ext4_sb_write(jbd_fs->bdev,
-@@ -1442,7 +1496,0 @@
+@@ -1442,7 +1498,0 @@
 -	if (r != EOK)
 -		return r;
 -
@@ -838,28 +847,38 @@
 -	journal->trans_id = 0;
 -	jbd_journal_write_sb(journal);
 -	return jbd_write_sb(journal->jbd_fs);
-@@ -1464,2 +1512,3 @@
+@@ -1464,2 +1514,3 @@
 -	/* If there is no space left, flush just one journalled
 -	 * transaction.*/
 +	/* If there is no space left, write every journalled transaction to
 +	 * its place: freeing one at a time costs a checkpoint for each
 +	 * transaction that follows. */
-@@ -1467 +1516 @@
+@@ -1467 +1518 @@
 -		jbd_journal_purge_cp_trans(journal, true, true);
 +		jbd_journal_purge_cp_trans(journal, true, false);
-@@ -1845 +1894 @@
+@@ -1566 +1617,8 @@
+-				ext4_assert(r == EOK);
++				if (r != EOK) {
++					/* The device may be gone. Nothing can be
++					 * rolled back, the caller stops writing. */
++					ext4_block_set(fs->bdev, &block);
++					jbd_trans_change_ownership(block_rec,
++							jbd_buf->trans);
++					return;
++				}
+@@ -1845 +1903 @@
 -					&tmp_rec));
 +					&tmp_rec) != NULL);
-@@ -1879 +1928 @@
+@@ -1879 +1937 @@
 -						&tmp_rec));
 +						&tmp_rec) != NULL);
-@@ -2149 +2198,2 @@
+@@ -2149 +2207,2 @@
 -			jbd_write_sb(journal->jbd_fs);
 +			if (journal->defer_sb == 0)
 +				jbd_write_sb(journal->jbd_fs);
-@@ -2230,0 +2281 @@
+@@ -2230,0 +2290 @@
 +			trans->in_cp_queue = true;
-@@ -2243,0 +2295 @@
+@@ -2243,0 +2304 @@
 +		trans->in_cp_queue = true;
 --- a/src/ext4_super.c
 +++ b/src/ext4_super.c
