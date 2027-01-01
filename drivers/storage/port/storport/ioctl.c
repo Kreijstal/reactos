@@ -60,10 +60,18 @@ FdoDeviceControlQueryProperty(
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
     Query = (PSTORAGE_PROPERTY_QUERY)Irp->AssociatedIrp.SystemBuffer;
+    Irp->IoStatus.Information = 0;
     Miniport = &FdoExtension->Miniport;
 
     do
     {
+        /* Without any buffer there is no query to look at */
+        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(*Query))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+
         /* check property type (handle only StorageAdapterProperty) */
         if (Query->PropertyId != StorageAdapterProperty)
         {
@@ -191,6 +199,107 @@ FdoDeviceControlScsiPassThrough(
 }
 
 
+static
+NTSTATUS
+FdoDeviceControlGetCapabilities(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PIRP Irp)
+{
+    PPORT_CONFIGURATION_INFORMATION PortConfig = &FdoExtension->Miniport.PortConfig;
+    PIO_SCSI_CAPABILITIES Capabilities = Irp->AssociatedIrp.SystemBuffer;
+
+    if (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength <
+        sizeof(*Capabilities))
+    {
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    /* The same as in the adapter descriptor */
+    RtlZeroMemory(Capabilities, sizeof(*Capabilities));
+    Capabilities->Length = sizeof(*Capabilities);
+    Capabilities->MaximumTransferLength = PortConfig->MaximumTransferLength;
+    Capabilities->MaximumPhysicalPages = PortConfig->NumberOfPhysicalBreaks;
+    Capabilities->AlignmentMask = PortConfig->AlignmentMask;
+    Capabilities->TaggedQueuing = TRUE;
+    Capabilities->AdapterScansDown = PortConfig->AdapterScansDown;
+    Capabilities->AdapterUsesPio = FALSE;
+
+    Irp->IoStatus.Information = sizeof(*Capabilities);
+    return STATUS_SUCCESS;
+}
+
+
+/* Lists the units of the adapter: the buses first, then the units of each bus */
+static
+NTSTATUS
+FdoDeviceControlGetInquiryData(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ PIRP Irp)
+{
+    const ULONG UnitSize = ALIGN_UP_BY(FIELD_OFFSET(SCSI_INQUIRY_DATA, InquiryData) +
+                                       INQUIRYDATABUFFERSIZE, sizeof(ULONG));
+    PPORT_CONFIGURATION_INFORMATION PortConfig = &FdoExtension->Miniport.PortConfig;
+    ULONG OutputLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    PSCSI_ADAPTER_BUS_INFO BusInfo = Irp->AssociatedIrp.SystemBuffer;
+    ULONG Buses = PortConfig->NumberOfBuses;
+    PSCSI_INQUIRY_DATA Unit;
+    PPDO_DEVICE_EXTENSION PdoExtension;
+    KLOCK_QUEUE_HANDLE LockHandle;
+    NTSTATUS Status = STATUS_SUCCESS;
+    PLIST_ENTRY Entry;
+    PULONG Link;
+    ULONG Offset, Bus;
+
+    Offset = FIELD_OFFSET(SCSI_ADAPTER_BUS_INFO, BusData) + Buses * sizeof(SCSI_BUS_DATA);
+    if (OutputLength < Offset)
+        return STATUS_BUFFER_TOO_SMALL;
+
+    RtlZeroMemory(BusInfo, OutputLength);
+    BusInfo->NumberOfBuses = (UCHAR)Buses;
+
+    KeAcquireInStackQueuedSpinLock(&FdoExtension->PdoListLock, &LockHandle);
+    for (Bus = 0; Bus < Buses && NT_SUCCESS(Status); Bus++)
+    {
+        BusInfo->BusData[Bus].InitiatorBusId = (UCHAR)PortConfig->InitiatorBusId[Bus];
+
+        Link = &BusInfo->BusData[Bus].InquiryDataOffset;
+        for (Entry = FdoExtension->PdoListHead.Flink;
+             Entry != &FdoExtension->PdoListHead;
+             Entry = Entry->Flink)
+        {
+            PdoExtension = CONTAINING_RECORD(Entry, PDO_DEVICE_EXTENSION, PdoListEntry);
+            if (PdoExtension->Bus != Bus || PdoExtension->InquiryBuffer == NULL)
+                continue;
+
+            if (OutputLength - Offset < UnitSize)
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+
+            Unit = (PSCSI_INQUIRY_DATA)((PUCHAR)BusInfo + Offset);
+            Unit->PathId = (UCHAR)PdoExtension->Bus;
+            Unit->TargetId = (UCHAR)PdoExtension->Target;
+            Unit->Lun = (UCHAR)PdoExtension->Lun;
+            Unit->DeviceClaimed = (PdoExtension->IsClaimed != 0);
+            Unit->InquiryDataLength = INQUIRYDATABUFFERSIZE;
+            RtlCopyMemory(Unit->InquiryData, PdoExtension->InquiryBuffer, INQUIRYDATABUFFERSIZE);
+
+            /* The one before it, or the bus, says where it is */
+            *Link = Offset;
+            Link = &Unit->NextInquiryDataOffset;
+            BusInfo->BusData[Bus].NumberOfLogicalUnits++;
+            Offset += UnitSize;
+        }
+    }
+    KeReleaseInStackQueuedSpinLock(&LockHandle);
+
+    if (NT_SUCCESS(Status))
+        Irp->IoStatus.Information = Offset;
+    return Status;
+}
+
+
 NTSTATUS
 NTAPI
 PortFdoDeviceControl(
@@ -201,6 +310,7 @@ PortFdoDeviceControl(
     NTSTATUS Status;
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
+    Irp->IoStatus.Information = 0;
 
     switch (IoStack->Parameters.DeviceIoControl.IoControlCode)
     {
@@ -211,14 +321,21 @@ PortFdoDeviceControl(
         case IOCTL_SCSI_PASS_THROUGH_DIRECT:
             return FdoDeviceControlScsiPassThrough(DeviceObject->DeviceExtension, Irp);
 
+        case IOCTL_SCSI_GET_CAPABILITIES:
+            Status = FdoDeviceControlGetCapabilities(DeviceObject->DeviceExtension, Irp);
+            break;
+
+        case IOCTL_SCSI_GET_INQUIRY_DATA:
+            Status = FdoDeviceControlGetInquiryData(DeviceObject->DeviceExtension, Irp);
+            break;
+
         default:
-            // __debugbreak();
-            Status = Irp->IoStatus.Status;
+            DPRINT1("Unknown IOCTL 0x%lx\n", IoStack->Parameters.DeviceIoControl.IoControlCode);
+            Status = STATUS_INVALID_DEVICE_REQUEST;
             break;
     }
 
     Irp->IoStatus.Status = Status;
-    Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
     return Status;
@@ -237,15 +354,24 @@ PdoDeviceControlQueryProperty(
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
     Query = (PSTORAGE_PROPERTY_QUERY)Irp->AssociatedIrp.SystemBuffer;
+    Irp->IoStatus.Information = 0;
 
     do
     {
+        /* Without any buffer there is no query to look at */
+        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(*Query))
+        {
+            Status = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+
         /* check property type */
         if (Query->PropertyId != StorageDeviceProperty &&
             Query->PropertyId != StorageAdapterProperty)
         {
             // only device property / adapter property are supported
             Status = STATUS_INVALID_PARAMETER_1;
+            break;
         }
 
         /* check query type */
