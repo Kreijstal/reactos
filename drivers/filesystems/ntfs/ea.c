@@ -362,29 +362,57 @@ NtfsCheckEaList(PFILE_FULL_EA_INFORMATION Eas,
 *
 * Applies an EA list given to IRP_MJ_SET_EA or to a create to the file Fcb is open on
 * (MS-FSA 2.1.5.16). Bad entries fail it with the offset of the first in ErrorOffset.
+*
+* @param Replace
+* TRUE if the file loses the EAs it has, as when it's overwritten. ChangesLength can be 0 then.
 */
 NTSTATUS
 NtfsSetEas(PDEVICE_EXTENSION Vcb,
            PNTFS_FCB Fcb,
            PFILE_FULL_EA_INFORMATION Changes,
            ULONG ChangesLength,
+           BOOLEAN Replace,
            PULONG ErrorOffset)
 {
+    PNTFS_ATTR_CONTEXT Context;
     PFILE_RECORD_HEADER FileRecord;
     PFILE_FULL_EA_INFORMATION Existing = NULL, Merged = NULL;
     ULONG ExistingLength = 0, MergedLength = 0;
     NTSTATUS Status;
 
-    Status = NtfsCheckEaList(Changes, ChangesLength, ErrorOffset);
-    if (!NT_SUCCESS(Status))
-        return Status;
+    *ErrorOffset = 0;
+    if (ChangesLength != 0)
+    {
+        Status = NtfsCheckEaList(Changes, ChangesLength, ErrorOffset);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    else
+    {
+        ASSERT(Replace);
+        Changes = NULL;
+    }
 
     FileRecord = ExAllocateFromNPagedLookasideList(&Vcb->FileRecLookasideList);
     if (FileRecord == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
     Status = ReadFileRecord(Vcb, Fcb->MFTIndex, FileRecord);
-    if (NT_SUCCESS(Status))
+    if (NT_SUCCESS(Status) && Changes == NULL)
+    {
+        /* Most files have none to lose */
+        Status = FindAttribute(Vcb, FileRecord, AttributeEA, L"", 0, &Context, NULL);
+        if (NT_SUCCESS(Status))
+        {
+            ReleaseAttributeContext(Context);
+        }
+        else if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+        {
+            ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, FileRecord);
+            return STATUS_SUCCESS;
+        }
+    }
+    if (NT_SUCCESS(Status) && !Replace)
     {
         Status = NtfsReadEas(Vcb, FileRecord, &Existing, &ExistingLength);
         if (Status == STATUS_NO_EAS_ON_FILE)
@@ -510,6 +538,8 @@ NtfsQueryEasByName(PFILE_FULL_EA_INFORMATION Eas,
 /**
 * @name NtfsQueryEasFrom
 *
+* STATUS_NO_MORE_EAS right after the last one, STATUS_NONEXISTENT_EA_ENTRY further behind.
+*
 * Returns the EAs from the one-based Index on, one or as many as fit, and moves Index past
 * them.
 */
@@ -527,7 +557,7 @@ NtfsQueryEasFrom(PFILE_FULL_EA_INFORMATION Eas,
         Ea = NtfsNextEa(Ea);
 
     if (Ea == NULL)
-        return STATUS_NO_MORE_EAS;
+        return (Position == *Index) ? STATUS_NO_MORE_EAS : STATUS_NONEXISTENT_EA_ENTRY;
 
     for (; Ea != NULL; Ea = NtfsNextEa(Ea))
     {
@@ -664,7 +694,7 @@ NtfsSetEa(PNTFS_IRP_CONTEXT IrpContext)
     ASSERT(Irp->AssociatedIrp.SystemBuffer != NULL);
 
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
-    Status = NtfsSetEas(Vcb, Fcb, Irp->AssociatedIrp.SystemBuffer, Stack->Parameters.SetEa.Length, &ErrorOffset);
+    Status = NtfsSetEas(Vcb, Fcb, Irp->AssociatedIrp.SystemBuffer, Stack->Parameters.SetEa.Length, FALSE, &ErrorOffset);
     if (NT_SUCCESS(Status))
         NtfsPostUsnChange(Vcb, Fcb, USN_REASON_EA_CHANGE);
     ExReleaseResourceLite(&Fcb->MainResource);

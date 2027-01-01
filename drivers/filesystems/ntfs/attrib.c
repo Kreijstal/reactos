@@ -1305,6 +1305,7 @@ NtfsAddAttributeToFile(PNTFS_VCB Vcb,
     ULONG ListLength, Count = 0, i;
     ULONGLONG ExtensionIndex = 0;
     ULONG Needed;
+    BOOLEAN Created = FALSE;
     NTSTATUS Status;
 
     if (!NtfsRecordHasAttributeList(BaseRecord))
@@ -1351,6 +1352,7 @@ NtfsAddAttributeToFile(PNTFS_VCB Vcb,
         if (Extension != NULL)
             ExFreeToNPagedLookasideList(&Vcb->FileRecLookasideList, Extension);
         Status = NtfsCreateExtensionRecord(Vcb, BaseRecord, &Extension, &ExtensionIndex);
+        Created = NT_SUCCESS(Status);
     }
 
     if (NT_SUCCESS(Status))
@@ -1358,6 +1360,10 @@ NtfsAddAttributeToFile(PNTFS_VCB Vcb,
 
     if (NT_SUCCESS(Status))
         Status = UpdateFileRecord(Vcb, ExtensionIndex, Extension);
+
+    /* The attribute doesn't even fit in an empty record: nothing refers to the new one */
+    if (!NT_SUCCESS(Status) && Created)
+        FreeMftEntry(Vcb, ExtensionIndex);
 
     if (NT_SUCCESS(Status))
         Status = NtfsRebuildAttributeList(Vcb, BaseRecord, &ExtensionIndex, 1);

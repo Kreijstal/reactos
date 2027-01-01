@@ -2647,6 +2647,7 @@ NtfsSetEas(PDEVICE_EXTENSION Vcb,
            PNTFS_FCB Fcb,
            PFILE_FULL_EA_INFORMATION Changes,
            ULONG ChangesLength,
+           BOOLEAN Replace,
            PULONG ErrorOffset);
 
 NTSTATUS

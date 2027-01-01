@@ -912,14 +912,18 @@ NtfsCheckExistingFile(
 /**
 * @name NtfsOverwriteFile
 *
-* Truncates the unnamed data stream of an existing file for FILE_OVERWRITE(_IF) and
-* FILE_SUPERSEDE.
+* Truncates a data stream of an existing file for FILE_OVERWRITE(_IF) and FILE_SUPERSEDE.
+* With the unnamed one the file also gets the EAs given to the create in place of the ones
+* it had. A bad list fails with its offset in ErrorOffset and changes nothing.
 */
 static
 NTSTATUS
 NtfsOverwriteFile(
     _In_ PNTFS_FCB Fcb,
-    _In_ PFILE_OBJECT FileObject)
+    _In_ PFILE_OBJECT FileObject,
+    _In_opt_ PFILE_FULL_EA_INFORMATION Eas,
+    _In_ ULONG EaLength,
+    _Out_ PULONG ErrorOffset)
 {
     PFILE_RECORD_HEADER FileRecord;
     PNTFS_ATTR_CONTEXT DataContext = NULL;
@@ -931,6 +935,14 @@ NtfsOverwriteFile(
     {
         DPRINT1("NTFS write-support is EXPERIMENTAL and is disabled by default!\n");
         return STATUS_ACCESS_DENIED;
+    }
+
+    *ErrorOffset = 0;
+    if (EaLength != 0)
+    {
+        Status = NtfsCheckEaList(Eas, EaLength, ErrorOffset);
+        if (!NT_SUCCESS(Status))
+            return Status;
     }
 
     NtfsInvalidateCachedDataContext(Fcb);
@@ -962,6 +974,9 @@ NtfsOverwriteFile(
         Status = SetAttributeDataLength(FileObject, Fcb, DataContext, DataAttributeOffset, FileRecord, &Zero);
         ReleaseAttributeContext(DataContext);
     }
+
+    if (NT_SUCCESS(Status) && Fcb->Stream[0] == UNICODE_NULL)
+        Status = NtfsSetEas(Fcb->Vcb, Fcb, Eas, EaLength, TRUE, ErrorOffset);
 
     ExReleaseResourceLite(&Fcb->MainResource);
 
@@ -1303,9 +1318,12 @@ NtfsOpenExistingFile(
             NtfsCloseFile(DeviceExt, FileObject);
             return Status;
         }
-        Status = NtfsOverwriteFile(Fcb, FileObject);
+        ULONG ErrorOffset;
+        Status = NtfsOverwriteFile(Fcb, FileObject, Irp->AssociatedIrp.SystemBuffer,
+                                   Stack->Parameters.Create.EaLength, &ErrorOffset);
         if (!NT_SUCCESS(Status))
         {
+            Irp->IoStatus.Information = ErrorOffset;
             NtfsCloseFile(DeviceExt, FileObject);
             return Status;
         }
@@ -1462,7 +1480,7 @@ NtfsCreateNewFile(
     {
         ULONG ErrorOffset;
 
-        Status = NtfsSetEas(DeviceExt, Fcb, Irp->AssociatedIrp.SystemBuffer, Stack->Parameters.Create.EaLength, &ErrorOffset);
+        Status = NtfsSetEas(DeviceExt, Fcb, Irp->AssociatedIrp.SystemBuffer, Stack->Parameters.Create.EaLength, FALSE, &ErrorOffset);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("Couldn't give '%wZ' its EAs (Status %lx)\n", Path, Status);

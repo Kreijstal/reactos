@@ -101,6 +101,7 @@ list(APPEND SOURCE
     NtSaveKey.c
     NtSetContextThread.c
     NtSetDefaultLocale.c
+    NtSetEaFile.c
     NtSetInformationFile.c
     NtSetInformationProcess.c
     NtSetInformationThread.c

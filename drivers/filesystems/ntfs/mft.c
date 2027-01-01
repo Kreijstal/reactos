@@ -6625,13 +6625,13 @@ NtfsDeleteAttributeFromFile(PDEVICE_EXTENSION DeviceExt,
     if (NT_SUCCESS(Status))
         NtfsRemoveAttribute(Holder, AttrOffset);
 
-    /* An extension record is written here, and the list loses the attribute */
+    /* An extension record is written here */
     if (NT_SUCCESS(Status) && Holder != BaseRecord)
-    {
         Status = UpdateFileRecord(DeviceExt, AttrContext->FileMFTIndex & NTFS_MFT_MASK, Holder);
-        if (NT_SUCCESS(Status))
-            Status = NtfsRebuildAttributeList(DeviceExt, BaseRecord, NULL, 0);
-    }
+
+    /* The list names the attributes of the base record too, and it must not keep this one */
+    if (NT_SUCCESS(Status) && NtfsRecordHasAttributeList(BaseRecord))
+        Status = NtfsRebuildAttributeList(DeviceExt, BaseRecord, NULL, 0);
 
     ReleaseAttributeContext(AttrContext);
     NtfsReleaseAttributeHolder(DeviceExt, BaseRecord, Holder);
@@ -6692,8 +6692,10 @@ NtfsSetAttributeValue(PDEVICE_EXTENSION DeviceExt,
     {
         Size.QuadPart = ValueLength;
         Status = SetResidentAttributeDataLength(DeviceExt, AttrContext, AttrOffset, Holder, &Size);
-        if (NT_SUCCESS(Status) && !AttrContext->pRecord->IsNonResident)
-            Status = UpdateFileRecord(DeviceExt, AttrContext->FileMFTIndex & NTFS_MFT_MASK, Holder);
+
+        /* The new size is only in memory until now, also if the value moved to clusters */
+        if (NT_SUCCESS(Status))
+            Status = NtfsCommitAttributeContext(DeviceExt, AttrContext, Holder);
         if (NT_SUCCESS(Status))
             Status = WriteAttribute(DeviceExt, AttrContext, 0, (PUCHAR)Value, ValueLength, &Written, Holder);
 
