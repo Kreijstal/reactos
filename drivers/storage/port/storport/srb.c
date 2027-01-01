@@ -18,6 +18,21 @@
 /* FUNCTIONS ******************************************************************/
 
 /**
+ * @brief How often PortRequestTimerDpc may see a request with the miniport before it is late.
+ * The first time can come right after the request was issued.
+ */
+static
+ULONG
+StorpRequestTimeout(
+    _In_ PSCSI_REQUEST_BLOCK Srb)
+{
+    if (Srb->TimeOutValue == 0 || Srb->TimeOutValue == MAXULONG)
+        return 0;
+
+    return Srb->TimeOutValue + 1;
+}
+
+/**
  * @brief Initializes a request reference and sets the SRB => ReqRef link.
  */
 static
@@ -34,7 +49,7 @@ StorpSrbInitRequestReference(
     Srb->OriginalRequest = (PVOID)RequestReference;
     RequestReference->Irp = Irp;
     RequestReference->Srb = Srb;
-    RequestReference->TimeoutCounter = Srb->TimeOutValue;
+    RequestReference->TimeoutCounter = StorpRequestTimeout(Srb);
 
     RequestReference->PdoExtension = PdoExtension;
 
@@ -528,7 +543,7 @@ PortPdoCanIssueRequest(
     PPDO_IO_FLOW_CONTROL FlowControl = &PdoExtension->FlowControl;
     PSCSI_REQUEST_BLOCK Srb = RequestReference->Srb;
 
-    if (FlowControl->IsBusy || FlowControl->IsPaused ||
+    if (FlowControl->RemainingBusyRequests != 0 || FlowControl->RemainingPauseTime != 0 ||
         (FlowControl->IsFrozen && !TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_FROZEN_QUEUE)) ||
         (FlowControl->IsLocked && !TEST_FLAG(Srb->SrbFlags, SRB_FLAGS_BYPASS_LOCKED_QUEUE)) ||
         FlowControl->OutstandingRequestCount >= PdoExtension->OutstandingRequestMax)
@@ -542,6 +557,22 @@ PortPdoCanIssueRequest(
         return FALSE;
     }
     return !RequestReference->StrongOrdered || IsListEmpty(&FlowControl->ActiveRequestsListHead);
+}
+
+
+/**
+ * @brief Whether the adapter can take another request now.
+ */
+static
+BOOLEAN
+PortFdoCanIssueRequest(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
+{
+    PFDO_IO_FLOW_CONTROL FlowControl = &FdoExtension->FlowControl;
+
+    return !FlowControl->IsResetting &&
+           FlowControl->RemainingBusyRequests == 0 && FlowControl->RemainingPauseTime == 0 &&
+           FlowControl->OutstandingRequestCount < FdoExtension->OutstandingRequestMax;
 }
 
 
@@ -572,14 +603,13 @@ PortPdoTakeWaitingRequests(
 
         if (!PortPdoCanIssueRequest(PdoExtension, RequestReference))
         {
-            /* A completion of this LUN changes that */
+            /* A completion of this LUN changes that, or PortRestartQueuesDpc */
             break;
         }
 
-        if (Limit == 0 ||
-            FdoExtension->FlowControl.OutstandingRequestCount >= FdoExtension->OutstandingRequestMax)
+        if (Limit == 0 || !PortFdoCanIssueRequest(FdoExtension))
         {
-            /* A completion of any LUN changes that */
+            /* A completion of any LUN changes that, or PortRestartQueuesDpc */
             if (!FlowControl->IsWaitingForFdo)
             {
                 FlowControl->IsWaitingForFdo = TRUE;
@@ -832,8 +862,7 @@ PortTakeRequestsOnCompletion(
     PLIST_ENTRY Entry;
 
     /* The LUNs that wait for the adapter take turns, with one request each */
-    while (!IsListEmpty(&FlowControl->WaitingPdoListHead) &&
-           FlowControl->OutstandingRequestCount < FdoExtension->OutstandingRequestMax)
+    while (!IsListEmpty(&FlowControl->WaitingPdoListHead) && PortFdoCanIssueRequest(FdoExtension))
     {
         Entry = RemoveHeadList(&FlowControl->WaitingPdoListHead);
         WaitingPdo = CONTAINING_RECORD(Entry, PDO_DEVICE_EXTENSION, FlowControl.WaitingPdoEntry);
@@ -845,6 +874,257 @@ PortTakeRequestsOnCompletion(
     {
         PortPdoTakeWaitingRequests(PdoExtension, FdoExtension, MAXULONG, IssueListHead);
     }
+}
+
+
+/**
+ * @brief Counts a completion for the busy state of the adapter or of a LUN.
+ *
+ * @param Outstanding The requests that are left. With none nothing else could end the busy state.
+ */
+static
+VOID
+PortCountBusyRequest(
+    _Inout_ volatile LONG *RemainingBusyRequests,
+    _In_ ULONG Outstanding)
+{
+    LONG Remaining;
+
+    do
+    {
+        Remaining = *RemainingBusyRequests;
+        if (Remaining == 0)
+            return;
+    }
+    while (InterlockedCompareExchange(RemainingBusyRequests,
+                                      Outstanding == 0 ? 0 : Remaining - 1,
+                                      Remaining) != Remaining);
+}
+
+
+/**
+ * @brief Takes the requests of all LUNs that can be issued now.
+ * Must be called with the flow control lock held.
+ */
+static
+VOID
+PortTakeRequestsOfAllLuns(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _Inout_ PLIST_ENTRY IssueListHead)
+{
+    PPDO_DEVICE_EXTENSION PdoExtension;
+    KLOCK_QUEUE_HANDLE LockHandle;
+    PLIST_ENTRY Entry;
+
+    /* The miniport may have said that it is busy after its last request had completed */
+    if (FdoExtension->FlowControl.OutstandingRequestCount == 0)
+        InterlockedExchange(&FdoExtension->FlowControl.RemainingBusyRequests, 0);
+
+    KeAcquireInStackQueuedSpinLock(&FdoExtension->PdoListLock, &LockHandle);
+    for (Entry = FdoExtension->PdoListHead.Flink;
+         Entry != &FdoExtension->PdoListHead;
+         Entry = Entry->Flink)
+    {
+        PdoExtension = CONTAINING_RECORD(Entry, PDO_DEVICE_EXTENSION, PdoListEntry);
+
+        if (PdoExtension->FlowControl.OutstandingRequestCount == 0)
+            InterlockedExchange(&PdoExtension->FlowControl.RemainingBusyRequests, 0);
+
+        PortTakeRequestsOnCompletion(PdoExtension, FdoExtension, IssueListHead);
+    }
+    KeReleaseInStackQueuedSpinLock(&LockHandle);
+}
+
+
+VOID
+NTAPI
+PortRestartQueuesDpc(
+    _In_ PKDPC Dpc,
+    _In_ PVOID Context,
+    _In_ PVOID SystemArgument1,
+    _In_ PVOID SystemArgument2)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = Context;
+    KLOCK_QUEUE_HANDLE LockHandle;
+    LIST_ENTRY IssueListHead;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    InitializeListHead(&IssueListHead);
+
+    KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
+    PortTakeRequestsOfAllLuns(FdoExtension, &IssueListHead);
+    KeReleaseInStackQueuedSpinLock(&LockHandle);
+
+    PortIssueRequestList(&IssueListHead);
+}
+
+
+/**
+ * @brief Counts down a pause, which the miniport may end at the same time.
+ *
+ * @return TRUE if the pause is over.
+ */
+static
+BOOLEAN
+PortCountPauseTime(
+    _Inout_ volatile LONG *RemainingPauseTime)
+{
+    LONG Remaining = *RemainingPauseTime;
+
+    return Remaining != 0 &&
+           InterlockedCompareExchange(RemainingPauseTime, Remaining - 1, Remaining) == Remaining &&
+           Remaining == 1;
+}
+
+
+/**
+ * @brief Gives the requests of a LUN that are with the miniport one second less.
+ *
+ * @return TRUE if one of them has run out of time.
+ */
+static
+BOOLEAN
+PortCountRequestTime(
+    _In_ PPDO_DEVICE_EXTENSION PdoExtension)
+{
+    PQUEUED_REQUEST_REFERENCE RequestReference;
+    PLIST_ENTRY Entry;
+    BOOLEAN Expired = FALSE;
+
+    for (Entry = PdoExtension->FlowControl.ActiveRequestsListHead.Flink;
+         Entry != &PdoExtension->FlowControl.ActiveRequestsListHead;
+         Entry = Entry->Flink)
+    {
+        RequestReference = CONTAINING_RECORD(Entry, QUEUED_REQUEST_REFERENCE, PdoEntry);
+
+        if (RequestReference->TimeoutCounter == 0 || --RequestReference->TimeoutCounter != 0)
+            continue;
+
+        /* Often many of them are late at once */
+        if (!Expired)
+        {
+            DPRINT1("Request %p (%lu:%lu:%lu) CDB %02x did not complete in %lu seconds\n",
+                    RequestReference, PdoExtension->Bus, PdoExtension->Target, PdoExtension->Lun,
+                    RequestReference->Srb->Cdb[0], RequestReference->Srb->TimeOutValue);
+        }
+
+        /* If the reset does not complete it, this leads to the next reset */
+        RequestReference->TimeoutCounter = StorpRequestTimeout(RequestReference->Srb);
+        Expired = TRUE;
+    }
+
+    return Expired;
+}
+
+
+/**
+ * @brief Enforces the time limits once per second. A request that the miniport does not complete in
+ * time would never complete at all, so its bus is reset, which makes the miniport complete every
+ * request of that bus. The class driver then tries them again.
+ */
+VOID
+NTAPI
+PortRequestTimerDpc(
+    _In_ PKDPC Dpc,
+    _In_ PVOID Context,
+    _In_ PVOID SystemArgument1,
+    _In_ PVOID SystemArgument2)
+{
+    PFDO_DEVICE_EXTENSION FdoExtension = Context;
+    PPDO_DEVICE_EXTENSION PdoExtension;
+    KLOCK_QUEUE_HANDLE LockHandle, ListLockHandle;
+    LIST_ENTRY IssueListHead;
+    PLIST_ENTRY Entry;
+    BOOLEAN Resumed, Paused, Reset;
+    ULONG Bus = 0;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    InitializeListHead(&IssueListHead);
+    Reset = FALSE;
+
+    KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
+
+    /* A reset can take longer than the period of the timer */
+    if (FdoExtension->FlowControl.IsResetting)
+    {
+        KeReleaseInStackQueuedSpinLock(&LockHandle);
+        return;
+    }
+
+    Resumed = PortCountPauseTime(&FdoExtension->FlowControl.RemainingPauseTime);
+    Paused = (FdoExtension->FlowControl.RemainingPauseTime != 0);
+
+    KeAcquireInStackQueuedSpinLock(&FdoExtension->PdoListLock, &ListLockHandle);
+    for (Entry = FdoExtension->PdoListHead.Flink;
+         Entry != &FdoExtension->PdoListHead;
+         Entry = Entry->Flink)
+    {
+        PdoExtension = CONTAINING_RECORD(Entry, PDO_DEVICE_EXTENSION, PdoListEntry);
+
+        if (PortCountPauseTime(&PdoExtension->FlowControl.RemainingPauseTime))
+            Resumed = TRUE;
+
+        /* One bus at a time, the requests of the others have their turn in the next second */
+        if (!Paused && (!Reset || PdoExtension->Bus == Bus) && PortCountRequestTime(PdoExtension))
+        {
+            Reset = TRUE;
+            Bus = PdoExtension->Bus;
+        }
+    }
+    KeReleaseInStackQueuedSpinLock(&ListLockHandle);
+
+    if (Reset)
+    {
+        FdoExtension->FlowControl.IsResetting = TRUE;
+        KeReleaseInStackQueuedSpinLock(&LockHandle);
+
+        DPRINT1("Resetting bus %lu of adapter %p\n", Bus, FdoExtension->Device);
+        if (!FdoExtension->HwInitData->HwResetBus(&FdoExtension->Miniport.MiniportExtension->HwDeviceExtension,
+                                                  Bus))
+        {
+            DPRINT1("The miniport could not reset bus %lu\n", Bus);
+        }
+
+        KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
+        FdoExtension->FlowControl.IsResetting = FALSE;
+    }
+
+    if (Reset || Resumed)
+        PortTakeRequestsOfAllLuns(FdoExtension, &IssueListHead);
+
+    KeReleaseInStackQueuedSpinLock(&LockHandle);
+
+    PortIssueRequestList(&IssueListHead);
+}
+
+
+VOID
+PortStartRequestTimer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
+{
+    LARGE_INTEGER DueTime;
+
+    DueTime.QuadPart = -10000000LL;
+    KeSetTimerEx(&FdoExtension->RequestTimer, DueTime, 1000, &FdoExtension->RequestTimerDpc);
+}
+
+
+/**
+ * @brief Ends the time limits before the miniport loses its hardware. Waits for a running reset.
+ */
+VOID
+PortStopRequestTimer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension)
+{
+    KeCancelTimer(&FdoExtension->RequestTimer);
+    KeRemoveQueueDpc(&FdoExtension->RequestTimerDpc);
+    KeFlushQueuedDpcs();
 }
 
 
@@ -924,31 +1204,13 @@ PortCompleteRequest(
         StorpCheckFlowControl(FdoExtension);
 
         FdoExtension->FlowControl.OutstandingRequestCount--;
-        if (FdoExtension->FlowControl.RemainingBusyRequests)
-        {
-            --FdoExtension->FlowControl.RemainingBusyRequests;
-
-            /* Clear busy state as needed */
-            if (FdoExtension->FlowControl.OutstandingRequestCount == 0 ||
-                FdoExtension->FlowControl.RemainingBusyRequests == 0)
-            {
-                FdoExtension->FlowControl.IsBusy = FALSE;
-            }
-        }
+        PortCountBusyRequest(&FdoExtension->FlowControl.RemainingBusyRequests,
+                             FdoExtension->FlowControl.OutstandingRequestCount);
 
         RemoveEntryList(&RequestReference->PdoEntry);
         --PdoExtension->FlowControl.OutstandingRequestCount;
-        if (PdoExtension->FlowControl.RemainingBusyRequests)
-        {
-            --PdoExtension->FlowControl.RemainingBusyRequests;
-
-            /* Clear busy state as needed */
-            if (PdoExtension->FlowControl.OutstandingRequestCount == 0 ||
-                PdoExtension->FlowControl.RemainingBusyRequests == 0)
-            {
-                PdoExtension->FlowControl.IsBusy = FALSE;
-            }
-        }
+        PortCountBusyRequest(&PdoExtension->FlowControl.RemainingBusyRequests,
+                             PdoExtension->FlowControl.OutstandingRequestCount);
 
         /* Decrement strong ordered request count if needed */
         if (RequestReference->StrongOrdered)

@@ -7,13 +7,15 @@
  * Not built by CMake.  It compiles the functions under test out of the driver:
  *     sed -n -e 's/\r$//' -e '/^ \* @brief Whether the first waiting request/,/^PortPdoScsi(/p' \
  *         srb.c | sed -e '1i/**' | head -n -3 > flowcontrol_new.h
- *     sed -n -e 's/\r$//' -e '/^ \* @brief Takes the requests that can be issued/,/^PortCompleteRequest(/p' \
- *         srb.c | sed -e '1i/**' | head -n -3 > flowcontrol_done.h
+ *     sed -n -e 's/\r$//' -e '/^ \* @brief Takes the requests that can be issued/,/^ \* @brief Takes the requests of all/p' \
+ *         srb.c | sed -e '1i/**' | head -n -2 > flowcontrol_done.h
  *     gcc -std=gnu99 -Wall -o test_flowcontrol test_flowcontrol.c && ./test_flowcontrol
  *
  * Every request must reach the miniport exactly once and for its own LUN, in the
  * order it came, neither limit may be exceeded, an ordered request must be alone
- * at its LUN, and nothing may be left waiting while there is room for it.
+ * at its LUN, and nothing may be left waiting while there is room for it. A busy
+ * LUN or adapter gets nothing until enough requests have completed, and a paused
+ * one nothing until the pause is over.
  */
 
 #include <stdio.h>
@@ -36,6 +38,7 @@
 #define CONTAINING_RECORD(p, t, f) ((t *)((char *)(p) - offsetof(t, f)))
 
 typedef unsigned int ULONG;
+typedef int LONG;
 typedef unsigned char UCHAR, BOOLEAN;
 typedef struct _LIST_ENTRY { struct _LIST_ENTRY *Flink, *Blink; } LIST_ENTRY, *PLIST_ENTRY;
 typedef struct { ULONG SrbFlags; UCHAR QueueAction; } SCSI_REQUEST_BLOCK, *PSCSI_REQUEST_BLOCK;
@@ -43,13 +46,16 @@ typedef int KLOCK_QUEUE_HANDLE;
 
 typedef struct
 {
-    BOOLEAN IsBusy, IsPaused, IsLocked, IsFrozen, IsWaitingForFdo;
+    BOOLEAN IsLocked, IsFrozen, IsWaitingForFdo;
+    volatile LONG RemainingBusyRequests, RemainingPauseTime;
     ULONG StrongOrderedCount, OutstandingRequestCount;
     LIST_ENTRY ActiveRequestsListHead, AwaitingRequestsListHead, WaitingPdoEntry;
 } PDO_IO_FLOW_CONTROL, *PPDO_IO_FLOW_CONTROL;
 typedef struct
 {
     int Lock;
+    BOOLEAN IsResetting;
+    volatile LONG RemainingBusyRequests, RemainingPauseTime;
     ULONG OutstandingRequestCount;
     LIST_ENTRY WaitingPdoListHead;
 } FDO_IO_FLOW_CONTROL, *PFDO_IO_FLOW_CONTROL;
@@ -80,6 +86,8 @@ static void KeAcquireInStackQueuedSpinLock(int *l, int *h) { Check(!Locked, "rec
 static void KeReleaseInStackQueuedSpinLock(int *h) { Locked = 0; }
 #define StorpCheckFlowControl(Fdo) ((void)0)
 
+static LONG InterlockedCompareExchange(volatile LONG *p, LONG New, LONG Old) { return __sync_val_compare_and_swap(p, Old, New); }
+
 #define LUNS 6
 #define REQUESTS 4000
 static FDO_DEVICE_EXTENSION Fdo;
@@ -107,6 +115,8 @@ static void PortPdoIssueRequest(PPDO_DEVICE_EXTENSION PdoExtension, PQUEUED_REQU
     Active[ActiveCount++] = Request;
     Check(Same < PdoExtension->OutstandingRequestMax, "too many for the LUN");
     Check(ActiveCount <= Fdo.OutstandingRequestMax, "too many for the adapter");
+    Check(!Fdo.FlowControl.RemainingBusyRequests && !Fdo.FlowControl.RemainingPauseTime, "the adapter is not ready");
+    Check(!PdoExtension->FlowControl.RemainingBusyRequests && !PdoExtension->FlowControl.RemainingPauseTime, "the LUN is not ready");
 }
 
 #include "flowcontrol_new.h"
@@ -127,11 +137,65 @@ static void Complete(ULONG Index)
     --PdoExtension->FlowControl.OutstandingRequestCount;
     if (Request->StrongOrdered)
         --PdoExtension->FlowControl.StrongOrderedCount;
+    PortCountBusyRequest(&Fdo.FlowControl.RemainingBusyRequests, Fdo.FlowControl.OutstandingRequestCount);
+    PortCountBusyRequest(&PdoExtension->FlowControl.RemainingBusyRequests, PdoExtension->FlowControl.OutstandingRequestCount);
     PortTakeRequestsOnCompletion(PdoExtension, &Fdo, &IssueListHead);
     PortIssueRequestList(&IssueListHead);
 }
 
-static void Run(ULONG Luns, ULONG FdoMax, ULONG PdoMax, int OrderedPercent, unsigned Seed)
+/* As PortRestartQueuesDpc does */
+static void Restart(ULONG Luns)
+{
+    LIST_ENTRY IssueListHead;
+    ULONG i;
+
+    InitializeListHead(&IssueListHead);
+    if (Fdo.FlowControl.OutstandingRequestCount == 0)
+        Fdo.FlowControl.RemainingBusyRequests = 0;
+    for (i = 0; i < Luns; i++)
+    {
+        if (Pdo[i].FlowControl.OutstandingRequestCount == 0)
+            Pdo[i].FlowControl.RemainingBusyRequests = 0;
+        PortTakeRequestsOnCompletion(&Pdo[i], &Fdo, &IssueListHead);
+    }
+    PortIssueRequestList(&IssueListHead);
+}
+
+/* The miniport holds the adapter or a LUN back, or lets it go */
+static void Hold(ULONG Luns)
+{
+    PPDO_IO_FLOW_CONTROL Flow = &Pdo[rand() % Luns].FlowControl;
+
+    switch (rand() % 6)
+    {
+        case 0: Fdo.FlowControl.RemainingBusyRequests = rand() % 5; break;
+        case 1: Flow->RemainingBusyRequests = rand() % 5; break;
+        case 2: Fdo.FlowControl.RemainingPauseTime = 1; break;
+        case 3: Flow->RemainingPauseTime = 1; break;
+        default:
+        {
+            ULONG i;
+            Fdo.FlowControl.RemainingPauseTime = 0;
+            for (i = 0; i < Luns; i++)
+                Pdo[i].FlowControl.RemainingPauseTime = 0;
+        }
+    }
+    Restart(Luns);
+}
+
+static BOOLEAN IsHeld(ULONG Luns)
+{
+    ULONG i;
+
+    for (i = 0; i < Luns; i++)
+    {
+        if (!IsListEmpty(&Pdo[i].FlowControl.AwaitingRequestsListHead))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static void Run(ULONG Luns, ULONG FdoMax, ULONG PdoMax, int OrderedPercent, int HoldPercent, unsigned Seed)
 {
     ULONG i, Next = 0, Sum;
 
@@ -149,9 +213,13 @@ static void Run(ULONG Luns, ULONG FdoMax, ULONG PdoMax, int OrderedPercent, unsi
         InitializeListHead(&Pdo[i].FlowControl.AwaitingRequestsListHead);
     }
 
-    while (Next < REQUESTS || ActiveCount != 0)
+    while (Next < REQUESTS || ActiveCount != 0 || IsHeld(Luns))
     {
-        if (Next < REQUESTS && (ActiveCount == 0 || rand() % 100 < 60))
+        if (rand() % 100 < HoldPercent)
+        {
+            Hold(Luns);
+        }
+        else if (Next < REQUESTS && (ActiveCount == 0 || rand() % 100 < 60))
         {
             PQUEUED_REQUEST_REFERENCE Request = &Requests[Next++];
 
@@ -169,7 +237,7 @@ static void Run(ULONG Luns, ULONG FdoMax, ULONG PdoMax, int OrderedPercent, unsi
             }
             PortPdoScheduleRequestFlowControlled(Request->PdoExtension, &Fdo, Request);
         }
-        else
+        else if (ActiveCount != 0)
         {
             Complete(rand() % ActiveCount);
         }
@@ -180,7 +248,9 @@ static void Run(ULONG Luns, ULONG FdoMax, ULONG PdoMax, int OrderedPercent, unsi
             PPDO_IO_FLOW_CONTROL Flow = &Pdo[i].FlowControl;
 
             Sum += Flow->OutstandingRequestCount;
-            if (!IsListEmpty(&Flow->AwaitingRequestsListHead) && ActiveCount < FdoMax)
+            if (!IsListEmpty(&Flow->AwaitingRequestsListHead) && ActiveCount < FdoMax &&
+                !Flow->RemainingBusyRequests && !Flow->RemainingPauseTime &&
+                !Fdo.FlowControl.RemainingBusyRequests && !Fdo.FlowControl.RemainingPauseTime)
             {
                 PQUEUED_REQUEST_REFERENCE First = CONTAINING_RECORD(Flow->AwaitingRequestsListHead.Flink,
                                                                     QUEUED_REQUEST_REFERENCE, PdoEntry);
@@ -201,12 +271,18 @@ int main(void)
 
     for (Seed = 1; Seed <= 40; Seed++)
     {
-        Run(1, 8, 8, 0, Seed);
-        Run(1, 8, 254, 5, Seed);
-        Run(2, 8, 254, 0, Seed);
-        Run(LUNS, 1, 3, 10, Seed);
-        Run(LUNS, 16, 4, 20, Seed);
-        Run(LUNS, 1000, 32, 2, Seed);
+        Run(1, 8, 8, 0, 0, Seed);
+        Run(1, 8, 8, 0, 10, Seed);
+        Run(1, 8, 254, 5, 0, Seed);
+        Run(1, 8, 254, 5, 10, Seed);
+        Run(2, 8, 254, 0, 0, Seed);
+        Run(2, 8, 254, 0, 10, Seed);
+        Run(LUNS, 1, 3, 10, 0, Seed);
+        Run(LUNS, 1, 3, 10, 10, Seed);
+        Run(LUNS, 16, 4, 20, 0, Seed);
+        Run(LUNS, 16, 4, 20, 10, Seed);
+        Run(LUNS, 1000, 32, 2, 0, Seed);
+        Run(LUNS, 1000, 32, 2, 10, Seed);
     }
     printf("%d failures\n", Failures);
     return Failures != 0;

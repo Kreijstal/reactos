@@ -82,8 +82,6 @@ PortCreatePdo(
 
     /* Initialize IO flow control structure */
     // KeInitializeSpinLock(&DeviceExtension->FlowControl.Lock);
-    DeviceExtension->FlowControl.IsBusy = FALSE;
-    DeviceExtension->FlowControl.IsPaused = FALSE;
     DeviceExtension->FlowControl.IsWaitingQueueClear = FALSE;
     DeviceExtension->FlowControl.StrongOrderedCount = 0;
     DeviceExtension->FlowControl.RemainingBusyRequests = 0;

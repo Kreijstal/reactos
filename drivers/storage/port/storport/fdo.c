@@ -892,6 +892,7 @@ PortFdoStartDevice(
 
         /* SrbExtensionSize is only known once the miniport is up */
         PortAllocateRequestReserve(DeviceExtension);
+        PortStartRequestTimer(DeviceExtension);
     }
 
     /* Claim and increase SCSI port number, once: a restart after a stop keeps it */
@@ -1857,11 +1858,13 @@ PortFdoPnp(
             PortFdoDeleteDosLink(DeviceExtension);
             PortFdoDisableInterface(DeviceExtension);
             RtlFreeUnicodeString(&DeviceExtension->InterfaceName);
+            PortStopRequestTimer(DeviceExtension);
             PortFdoStopAdapter(DeviceExtension);
             PortFdoDisconnectInterrupt(DeviceExtension);
 
             /* Nothing may tell PnP about this adapter once it is gone */
             KeRemoveQueueDpc(&DeviceExtension->BusChangeDpc);
+            KeRemoveQueueDpc(&DeviceExtension->RestartQueuesDpc);
             KeFlushQueuedDpcs();
             MiniportFreeAdapterResources(&DeviceExtension->Miniport);
             PortFlushStarvedRequests(DeviceExtension);
@@ -1880,6 +1883,7 @@ PortFdoPnp(
 
         case IRP_MN_STOP_DEVICE: /* 0x04 */
             DPRINT1("IRP_MJ_PNP / IRP_MN_STOP_DEVICE\n");
+            PortStopRequestTimer(DeviceExtension);
             PortFdoStopAdapter(DeviceExtension);
             PortFdoDisconnectInterrupt(DeviceExtension);
             MiniportFreeAdapterResources(&DeviceExtension->Miniport);

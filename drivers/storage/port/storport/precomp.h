@@ -154,8 +154,6 @@ typedef struct _PDO_IO_FLOW_CONTROL
      * Basic attributes to determine if a request must go waiting. Actually, awaiting request queue
      * should be checked too (if we already got waiting requests, new requests must be served later)
      */
-    BOOLEAN IsBusy;
-    BOOLEAN IsPaused;
     BOOLEAN IsLocked;
     BOOLEAN IsFrozen;
 
@@ -184,11 +182,13 @@ typedef struct _PDO_IO_FLOW_CONTROL
     /* How many active requests are still in the hands of miniport */
     ULONG OutstandingRequestCount;
 
-    /* How many requests needs to be completed before PDO is no longer busy */
-    ULONG RemainingBusyRequests;
-
-    /* How many seconds remaining before PDO is no longer paused */
-    ULONG RemainingPauseTime;
+    /*
+     * How many requests have to complete before the PDO is no longer busy, and how many seconds
+     * remain before it is no longer paused. Miniports set these at any IRQL, so they are changed
+     * with interlocked operations and not under the lock.
+     */
+    volatile LONG RemainingBusyRequests;
+    volatile LONG RemainingPauseTime;
 
     /* Requests that PDO and FDO both agreed to send, and already went to the device */
     LIST_ENTRY ActiveRequestsListHead;
@@ -219,14 +219,15 @@ typedef struct _FDO_IO_FLOW_CONTROL
 {
     KSPIN_LOCK Lock;
 
-    BOOLEAN IsBusy;
-    BOOLEAN IsPaused;
+    /* The bus is being reset, nothing may be issued */
+    BOOLEAN IsResetting;
 
     /* Active outstanding request count */
     ULONG OutstandingRequestCount;
 
-    ULONG RemainingBusyRequests;
-    ULONG RemainingPauseTime;
+    /* As in the PDO */
+    volatile LONG RemainingBusyRequests;
+    volatile LONG RemainingPauseTime;
 
     /* The PDOs with requests that wait for room in the FDO, which get it in turns */
     LIST_ENTRY WaitingPdoListHead;
@@ -298,6 +299,13 @@ typedef struct _FDO_DEVICE_EXTENSION
 
     /* Request "flow control" */
     FDO_IO_FLOW_CONTROL FlowControl;
+
+    /* Issues waiting requests after the miniport has lifted a busy state or a pause */
+    KDPC RestartQueuesDpc;
+
+    /* Runs every second while the adapter is started, for the time limits of requests and pauses */
+    KTIMER RequestTimer;
+    KDPC RequestTimerDpc;
 
     /* This maximum number is set in port configuration */
     ULONG OutstandingRequestMax;
@@ -396,7 +404,7 @@ typedef struct _QUEUED_REQUEST_REFERENCE
     PVOID CallerSystemVa;
     PVOID CallerDataBuffer;
     ULONG LowBufferLength;
-    /* TODO: Nothing counts this down yet, a timer should call HwResetBus when it expires */
+    /* Seconds until PortRequestTimerDpc resets the bus, 0 for no limit */
     ULONG TimeoutCounter;
     /*
      * Indicates if the current request is outstanding. Some requests are for HBA, and shouldn't be
@@ -731,6 +739,17 @@ PortPdoScheduleRequestFlowControlled(
     _In_ PPDO_DEVICE_EXTENSION PdoExtension,
     _In_ PFDO_DEVICE_EXTENSION FdoExtension,
     _In_ PQUEUED_REQUEST_REFERENCE RequestReference);
+
+KDEFERRED_ROUTINE PortRestartQueuesDpc;
+KDEFERRED_ROUTINE PortRequestTimerDpc;
+
+VOID
+PortStartRequestTimer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension);
+
+VOID
+PortStopRequestTimer(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension);
 
 NTSTATUS
 NTAPI

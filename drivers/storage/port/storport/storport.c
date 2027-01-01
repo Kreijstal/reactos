@@ -109,6 +109,42 @@ PortGetDriverInitData(
 }
 
 
+/**
+ * @brief Finds a unit for a miniport, which may ask from HwInterrupt too, where the list lock
+ * cannot be taken.
+ */
+static
+PPDO_DEVICE_EXTENSION
+PortFindLunAnyIrql(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _In_ UCHAR PathId,
+    _In_ UCHAR TargetId,
+    _In_ UCHAR Lun)
+{
+    if (KeGetCurrentIrql() > DISPATCH_LEVEL)
+        return FdoFindLunAboveDispatch(FdoExtension, PathId, TargetId, Lun);
+
+    return FdoFindLun(FdoExtension, PathId, TargetId, Lun);
+}
+
+
+/**
+ * @brief Sets how long the adapter or a unit gets no requests, 0 to let it have them again.
+ * The miniport may hold its own locks and run at device IRQL, so the queues are looked at later.
+ */
+static
+BOOLEAN
+PortSetFlowCounter(
+    _In_ PFDO_DEVICE_EXTENSION FdoExtension,
+    _Inout_ volatile LONG *Counter,
+    _In_ ULONG Value)
+{
+    InterlockedExchange(Counter, (LONG)min(Value, MAXLONG));
+    KeInsertQueueDpc(&FdoExtension->RestartQueuesDpc, NULL, NULL);
+    return TRUE;
+}
+
+
 static
 VOID
 PortAcquireSpinLock(
@@ -271,6 +307,10 @@ PortAddDevice(
 
     /* Initialize FDO Device DPC for delayed completion */
     KeInitializeDpc(&Fdo->Dpc, PortCompletionDpc, DeviceExtension);
+    KeInitializeDpc(&DeviceExtension->RestartQueuesDpc, PortRestartQueuesDpc, DeviceExtension);
+
+    KeInitializeTimer(&DeviceExtension->RequestTimer);
+    KeInitializeDpc(&DeviceExtension->RequestTimerDpc, PortRequestTimerDpc, DeviceExtension);
 
     /* Initialize completion list header */
     InitializeSListHead(&DeviceExtension->CompletionList);
@@ -280,8 +320,7 @@ PortAddDevice(
 
     /* Initialize FDO flow control structure */
     KeInitializeSpinLock(&DeviceExtension->FlowControl.Lock);
-    DeviceExtension->FlowControl.IsBusy = FALSE;
-    DeviceExtension->FlowControl.IsPaused = FALSE;
+    DeviceExtension->FlowControl.IsResetting = FALSE;
     DeviceExtension->FlowControl.RemainingBusyRequests = 0;
     DeviceExtension->FlowControl.RemainingPauseTime = 0;
     DeviceExtension->FlowControl.OutstandingRequestCount = 0;
@@ -554,7 +593,7 @@ StorPortAllocateRegistryBuffer(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 STORPORT_API
 BOOLEAN
@@ -563,9 +602,13 @@ StorPortBusy(
     _In_ PVOID HwDeviceExtension,
     _In_ ULONG RequestsToComplete)
 {
-    DPRINT1("StorPortBuzy()\n");
-    UNIMPLEMENTED;
-    return FALSE;
+    PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
+
+    DPRINT("StorPortBusy(%p %lu)\n", HwDeviceExtension, RequestsToComplete);
+
+    return PortSetFlowCounter(FdoExtension,
+                              &FdoExtension->FlowControl.RemainingBusyRequests,
+                              RequestsToComplete);
 }
 
 
@@ -655,29 +698,21 @@ StorPortDeviceBusy(
     _In_ UCHAR Lun,
     _In_ ULONG RequestsToComplete)
 {
-    /* TODO: Need coverage test */
-    PFDO_DEVICE_EXTENSION FdoExtension;
+    PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
     PPDO_DEVICE_EXTENSION PdoExtension;
-    KLOCK_QUEUE_HANDLE LockHandle;
 
-    DPRINT1("StorPortDeviceBusy(%p %d %d %d %d)\n",
-            HwDeviceExtension, PathId, TargetId, Lun, RequestsToComplete);
+    DPRINT("StorPortDeviceBusy(%p %u %u %u)\n", HwDeviceExtension, PathId, TargetId, Lun);
 
-    FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
-    PdoExtension = FdoFindLun(FdoExtension, PathId, TargetId, Lun);
+    PdoExtension = PortFindLunAnyIrql(FdoExtension, PathId, TargetId, Lun);
+    if (PdoExtension == NULL)
+        return FALSE;
 
-    KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
-    NT_ASSERT(!PdoExtension->FlowControl.IsBusy);
-    PdoExtension->FlowControl.IsBusy = TRUE;
-    PdoExtension->FlowControl.RemainingBusyRequests = RequestsToComplete;
-    KeReleaseInStackQueuedSpinLock(&LockHandle);
-
-    return FALSE;
+    return PortSetFlowCounter(FdoExtension, &PdoExtension->FlowControl.RemainingBusyRequests, RequestsToComplete);
 }
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 STORPORT_API
 BOOLEAN
@@ -688,23 +723,16 @@ StorPortDeviceReady(
     _In_ UCHAR TargetId,
     _In_ UCHAR Lun)
 {
-    /* TODO: Need coverage test */
-    PFDO_DEVICE_EXTENSION FdoExtension;
+    PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
     PPDO_DEVICE_EXTENSION PdoExtension;
-    KLOCK_QUEUE_HANDLE LockHandle;
 
-    DPRINT1("StorPortDeviceReady(%p %d %d %d %d)\n",
-            HwDeviceExtension, PathId, TargetId, Lun);
+    DPRINT("StorPortDeviceReady(%p %u %u %u)\n", HwDeviceExtension, PathId, TargetId, Lun);
 
-    FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
-    PdoExtension = FdoFindLun(FdoExtension, PathId, TargetId, Lun);
+    PdoExtension = PortFindLunAnyIrql(FdoExtension, PathId, TargetId, Lun);
+    if (PdoExtension == NULL)
+        return FALSE;
 
-    KeAcquireInStackQueuedSpinLock(&FdoExtension->FlowControl.Lock, &LockHandle);
-    NT_ASSERT(!PdoExtension->FlowControl.IsBusy);
-    PdoExtension->FlowControl.IsBusy = FALSE;
-    KeReleaseInStackQueuedSpinLock(&LockHandle);
-
-    return FALSE;
+    return PortSetFlowCounter(FdoExtension, &PdoExtension->FlowControl.RemainingBusyRequests, 0);
 }
 
 
@@ -1235,11 +1263,7 @@ StorPortGetLogicalUnit(
                                           HwDeviceExtension);
     FdoExtension = MiniportExtension->Miniport->DeviceExtension;
 
-    /* Miniports call this from HwInterrupt too, where the list lock cannot be taken */
-    if (KeGetCurrentIrql() > DISPATCH_LEVEL)
-        PdoExtension = FdoFindLunAboveDispatch(FdoExtension, PathId, TargetId, Lun);
-    else
-        PdoExtension = FdoFindLun(FdoExtension, PathId, TargetId, Lun);
+    PdoExtension = PortFindLunAnyIrql(FdoExtension, PathId, TargetId, Lun);
 
     /* A unit nothing ever found has nothing kept about it */
     if (PdoExtension == NULL)
@@ -1791,7 +1815,7 @@ StorPortNotification(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 STORPORT_API
 BOOLEAN
@@ -1800,14 +1824,18 @@ StorPortPause(
     _In_ PVOID HwDeviceExtension,
     _In_ ULONG TimeOut)
 {
-    DPRINT1("StorPortPause()\n");
-    UNIMPLEMENTED;
-    return FALSE;
+    PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
+
+    DPRINT("StorPortPause(%p %lu)\n", HwDeviceExtension, TimeOut);
+
+    return PortSetFlowCounter(FdoExtension,
+                              &FdoExtension->FlowControl.RemainingPauseTime,
+                              TimeOut);
 }
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 STORPORT_API
 BOOLEAN
@@ -1819,9 +1847,16 @@ StorPortPauseDevice(
     _In_ UCHAR Lun,
     _In_ ULONG TimeOut)
 {
-    DPRINT1("StorPortPauseDevice()\n");
-    UNIMPLEMENTED;
-    return FALSE;
+    PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
+    PPDO_DEVICE_EXTENSION PdoExtension;
+
+    DPRINT("StorPortPauseDevice(%p %u %u %u)\n", HwDeviceExtension, PathId, TargetId, Lun);
+
+    PdoExtension = PortFindLunAnyIrql(FdoExtension, PathId, TargetId, Lun);
+    if (PdoExtension == NULL)
+        return FALSE;
+
+    return PortSetFlowCounter(FdoExtension, &PdoExtension->FlowControl.RemainingPauseTime, TimeOut);
 }
 
 
@@ -1845,7 +1880,7 @@ StorPortQuerySystemTime(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 STORPORT_API
 BOOLEAN
@@ -1853,9 +1888,11 @@ NTAPI
 StorPortReady(
     _In_ PVOID HwDeviceExtension)
 {
-    DPRINT1("StorPortReady()\n");
-    UNIMPLEMENTED;
-    return FALSE;
+    PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
+
+    DPRINT("StorPortReady(%p)\n", HwDeviceExtension);
+
+    return PortSetFlowCounter(FdoExtension, &FdoExtension->FlowControl.RemainingBusyRequests, 0);
 }
 
 
@@ -1900,7 +1937,7 @@ StorPortRegistryWrite(
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 STORPORT_API
 BOOLEAN
@@ -1908,14 +1945,16 @@ NTAPI
 StorPortResume(
     _In_ PVOID HwDeviceExtension)
 {
-    DPRINT1("StorPortResume()\n");
-    UNIMPLEMENTED;
-    return FALSE;
+    PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
+
+    DPRINT("StorPortResume(%p)\n", HwDeviceExtension);
+
+    return PortSetFlowCounter(FdoExtension, &FdoExtension->FlowControl.RemainingPauseTime, 0);
 }
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 STORPORT_API
 BOOLEAN
@@ -1926,9 +1965,16 @@ StorPortResumeDevice(
     _In_ UCHAR TargetId,
     _In_ UCHAR Lun)
 {
-    DPRINT1("StorPortResumeDevice()\n");
-    UNIMPLEMENTED;
-    return FALSE;
+    PFDO_DEVICE_EXTENSION FdoExtension = StorpGetMiniportFdo(HwDeviceExtension);
+    PPDO_DEVICE_EXTENSION PdoExtension;
+
+    DPRINT("StorPortResumeDevice(%p %u %u %u)\n", HwDeviceExtension, PathId, TargetId, Lun);
+
+    PdoExtension = PortFindLunAnyIrql(FdoExtension, PathId, TargetId, Lun);
+    if (PdoExtension == NULL)
+        return FALSE;
+
+    return PortSetFlowCounter(FdoExtension, &PdoExtension->FlowControl.RemainingPauseTime, 0);
 }
 
 
