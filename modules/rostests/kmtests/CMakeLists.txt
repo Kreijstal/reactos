@@ -330,6 +330,7 @@ list(APPEND KMTEST_SOURCE
     ndis/Ndis5Loop_user.c
     ndis/Ndis6Reset_user.c
     ndis/NdisDevice_user.c
+    ndis/NdisUio_user.c
     netio/NetioWsk_user.c
     ntos_ex/ExTimerResolution_user.c
     ntos_cc/CcCopyRead_user.c
@@ -383,6 +384,7 @@ set_module_type(kmtest win32cui)
 target_link_libraries(kmtest ${PSEH_LIB})
 add_importlibs(kmtest fltlib advapi32 setupapi ws2_32 iphlpapi psapi msvcrt kernel32 ntdll)
 target_compile_definitions(kmtest PRIVATE KMT_USER_MODE NTDDI_VERSION=${REACTOS_TARGET_NTDDI})
+target_include_directories(kmtest PRIVATE ${REACTOS_SOURCE_DIR}/sdk/include/reactos/drivers/ndisuio)
 #add_pch(kmtest include/kmt_test.h)
 add_rostests_file(TARGET kmtest)
 

@@ -13,32 +13,46 @@
 
 extern PDEVICE_OBJECT GlobalDeviceObject;
 extern NDIS_HANDLE GlobalProtocolHandle;
+
+/* Protects the adapter list, and which handle has which adapter */
+extern FAST_MUTEX GlobalAdapterListLock;
 extern LIST_ENTRY GlobalAdapterList;
-extern KSPIN_LOCK GlobalAdapterListLock;
+
+/* Received frames that wait for a read. The oldest one is dropped first */
+#define NDISUIO_MAX_QUEUED_PACKETS  256
+
+/* Size of an Ethernet header */
+#define NDISUIO_HEADER_SIZE         14
+
+/* The context of a handle, from its creation to its close */
+typedef struct _NDISUIO_OPEN_ENTRY
+{
+    /* The adapter it is bound to, or NULL (GlobalAdapterListLock) */
+    struct _NDISUIO_ADAPTER_CONTEXT *AdapterContext;
+} NDISUIO_OPEN_ENTRY, *PNDISUIO_OPEN_ENTRY;
 
 typedef struct _NDISUIO_ADAPTER_CONTEXT
 {
-    /* Asynchronous completion */
+    /* Held by everything that uses the adapter: requests, sends and
+     * pending reads. The unbind waits for them */
+    EX_RUNDOWN_REF Rundown;
+
+    /* Asynchronous completion of the open and the close */
     NDIS_STATUS AsyncStatus;
     KEVENT AsyncEvent;
 
     /* NDIS binding information */
     NDIS_HANDLE BindingHandle;
 
-    /* Reference count information */
-    ULONG OpenCount;
-    LIST_ENTRY OpenEntryList;
-
     /* NDIS pools */
     NDIS_HANDLE PacketPoolHandle;
     NDIS_HANDLE BufferPoolHandle;
 
-    /* Receive packet list */
-    LIST_ENTRY PacketList;
-    KEVENT PacketReadEvent;
-
     /* Mac options */
     ULONG MacOptions;
+
+    /* Largest frame, with its header */
+    ULONG MaximumTotalSize;
 
     /* Device name */
     UNICODE_STRING DeviceName;
@@ -49,33 +63,54 @@ typedef struct _NDISUIO_ADAPTER_CONTEXT
     /* Global list entry */
     LIST_ENTRY ListEntry;
 
-    /* Spin lock */
+    /* Protects the fields below. OpenEntry only changes while
+     * GlobalAdapterListLock is held as well */
     KSPIN_LOCK Spinlock;
+
+    /* The one handle that has the adapter open */
+    PNDISUIO_OPEN_ENTRY OpenEntry;
+
+    /* Receive packet list */
+    LIST_ENTRY PacketList;
+    ULONG PacketCount;
+
+    /* Pending read IRPs, and the timer for those that have a deadline */
+    LIST_ENTRY ReadList;
+    KTIMER ReadTimer;
+    KDPC ReadTimerDpc;
 } NDISUIO_ADAPTER_CONTEXT, *PNDISUIO_ADAPTER_CONTEXT;
-
-typedef struct _NDISUIO_OPEN_ENTRY
-{
-    /* File object */
-    PFILE_OBJECT FileObject;
-
-    /* Tracks how this adapter was opened (write-only or read-write) */
-    BOOLEAN WriteOnly;
-
-    /* List entry */
-    LIST_ENTRY ListEntry;
-} NDISUIO_OPEN_ENTRY, *PNDISUIO_OPEN_ENTRY;
 
 typedef struct _NDISUIO_PACKET_ENTRY
 {
-    /* Length of data at the end of the struct */
-    ULONG PacketLength;
-
     /* Entry on the packet list */
     LIST_ENTRY ListEntry;
+
+    /* Length of the header at the start of the data */
+    ULONG HeaderLength;
+
+    /* Length of data at the end of the struct */
+    ULONG PacketLength;
 
     /* Packet data */
     UCHAR PacketData[1];
 } NDISUIO_PACKET_ENTRY, *PNDISUIO_PACKET_ENTRY;
+
+/* A request or a send that somebody waits for */
+typedef struct _NDISUIO_COMPLETION
+{
+    KEVENT Event;
+    NDIS_STATUS Status;
+} NDISUIO_COMPLETION, *PNDISUIO_COMPLETION;
+
+typedef struct _NDISUIO_REQUEST
+{
+    NDIS_REQUEST Request;
+    NDISUIO_COMPLETION Completion;
+} NDISUIO_REQUEST, *PNDISUIO_REQUEST;
+
+/* What a packet belongs to: the NDISUIO_COMPLETION of a send, or the
+ * NDISUIO_PACKET_ENTRY of a transfer */
+#define PACKET_CONTEXT(Packet)  (*(PVOID *)(Packet)->ProtocolReserved)
 
 /* NDIS version info */
 #define NDIS_MAJOR_VERSION 5
@@ -89,6 +124,11 @@ NduDispatchCreate(PDEVICE_OBJECT DeviceObject,
 
 NTSTATUS
 NTAPI
+NduDispatchCleanup(PDEVICE_OBJECT DeviceObject,
+                   PIRP Irp);
+
+NTSTATUS
+NTAPI
 NduDispatchClose(PDEVICE_OBJECT DeviceObject,
                  PIRP Irp);
 
@@ -99,31 +139,30 @@ NduDispatchDeviceControl(PDEVICE_OBJECT DeviceObject,
                          PIRP Irp);
 
 /* misc.c */
-NDIS_STATUS
-AllocateAndChainBuffer(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
-                       PNDIS_PACKET Packet,
-                       PVOID Buffer,
-                       ULONG BufferSize,
-                       BOOLEAN Front);
-
 PNDIS_PACKET
 CreatePacketFromPoolBuffer(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
                            PVOID Buffer,
                            ULONG BufferSize);
 
 VOID
-CleanupAndFreePacket(PNDIS_PACKET Packet,
-                     BOOLEAN FreePool);
+CleanupAndFreePacket(PNDIS_PACKET Packet);
 
 PNDISUIO_ADAPTER_CONTEXT
-FindAdapterContextByName(PNDIS_STRING DeviceName);
+AcquireAdapterContext(PFILE_OBJECT FileObject);
 
 VOID
-ReferenceAdapterContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext);
+ReleaseAdapterContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext);
+
+NTSTATUS
+OpenAdapterContext(PNDISUIO_OPEN_ENTRY OpenEntry,
+                   PUNICODE_STRING DeviceName);
 
 VOID
-DereferenceAdapterContextWithOpenEntry(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
-                                       PNDISUIO_OPEN_ENTRY OpenEntry);
+CloseAdapterContext(PNDISUIO_OPEN_ENTRY OpenEntry);
+
+NDIS_STATUS
+SendAdapterRequest(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
+                   PNDISUIO_REQUEST Request);
 
 /* protocol.c */
 VOID
@@ -205,7 +244,25 @@ NduUnbindAdapter(PNDIS_STATUS Status,
                  NDIS_HANDLE ProtocolBindingContext,
                  NDIS_HANDLE UnbindContext);
 
+VOID
+UnbindAllAdapters(VOID);
+
 /* readwrite.c */
+VOID
+InitializeReads(PNDISUIO_ADAPTER_CONTEXT AdapterContext);
+
+VOID
+QueueReceivedPacket(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
+                    PNDISUIO_PACKET_ENTRY PacketEntry);
+
+VOID
+DetachOpenEntry(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
+                PLIST_ENTRY Reads);
+
+VOID
+FailReads(PLIST_ENTRY Reads,
+          NTSTATUS Status);
+
 NTSTATUS
 NTAPI
 NduDispatchRead(PDEVICE_OBJECT DeviceObject,

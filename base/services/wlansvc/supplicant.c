@@ -44,7 +44,7 @@
 
 #define NDIS_PACKET_TYPE_DIRECTED                   0x0001
 #define NDIS_PACKET_TYPE_MULTICAST                  0x0002
-#define NDIS_PACKET_TYPE_BROADCAST                  0x0004
+#define NDIS_PACKET_TYPE_BROADCAST                  0x0008
 
 #define DOT11_DIR_BOTH                              3
 
@@ -449,8 +449,8 @@ SupplicantSendFrame(
     return Transferred == Length ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
 }
 
-/* NDISUIO waits in the dispatching thread even on overlapped handles.
- * Pass the remaining budget into that wait, including after unrelated frames. */
+/* The handle is synchronous: NDISUIO ends each read when the remaining time
+ * is over, including after unrelated frames. */
 static
 DWORD
 SupplicantReadEapol(

@@ -13,13 +13,23 @@
 
 PDEVICE_OBJECT GlobalDeviceObject;
 NDIS_HANDLE GlobalProtocolHandle;
-KSPIN_LOCK GlobalAdapterListLock;
+FAST_MUTEX GlobalAdapterListLock;
 LIST_ENTRY GlobalAdapterList;
 
 NDIS_STRING ProtocolName = RTL_CONSTANT_STRING(L"NDISUIO");
 
 VOID NTAPI NduUnload(PDRIVER_OBJECT DriverObject)
 {
+    UNICODE_STRING DosDeviceName = RTL_CONSTANT_STRING(NDISUIO_DEVICE_NAME_DOS);
+    NDIS_STATUS Status;
+
+    /* No handle is open anymore, but NDIS still calls us */
+    UnbindAllAdapters();
+    NdisDeregisterProtocol(&Status, GlobalProtocolHandle);
+
+    IoDeleteSymbolicLink(&DosDeviceName);
+    IoDeleteDevice(GlobalDeviceObject);
+
     DPRINT("NDISUIO: Unloaded\n");
 }
 
@@ -35,6 +45,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject,
 
     /* Setup dispatch functions */
     DriverObject->MajorFunction[IRP_MJ_CREATE] = NduDispatchCreate;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP] = NduDispatchCleanup;
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = NduDispatchClose;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = NduDispatchDeviceControl;
     DriverObject->MajorFunction[IRP_MJ_READ] = NduDispatchRead;
@@ -43,14 +54,14 @@ DriverEntry(PDRIVER_OBJECT DriverObject,
 
     /* Setup global state */
     InitializeListHead(&GlobalAdapterList);
-    KeInitializeSpinLock(&GlobalAdapterListLock);
+    ExInitializeFastMutex(&GlobalAdapterListLock);
 
     /* Create the NDISUIO device object */
     Status = IoCreateDevice(DriverObject,
                             0,
                             &NtDeviceName,
+                            FILE_DEVICE_NETWORK,
                             FILE_DEVICE_SECURE_OPEN,
-                            0,
                             FALSE,
                             &GlobalDeviceObject);
     if (!NT_SUCCESS(Status))
@@ -58,6 +69,9 @@ DriverEntry(PDRIVER_OBJECT DriverObject,
         DPRINT1("Failed to create device object with status 0x%x\n", Status);
         return Status;
     }
+
+    /* Reads and writes use the system buffer */
+    GlobalDeviceObject->Flags |= DO_BUFFERED_IO;
 
     /* Create a symbolic link into the DOS devices namespace */
     Status = IoCreateSymbolicLink(&DosDeviceName, &NtDeviceName);

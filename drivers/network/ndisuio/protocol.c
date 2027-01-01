@@ -107,13 +107,36 @@ NduSendComplete(NDIS_HANDLE ProtocolBindingContext,
                 PNDIS_PACKET Packet,
                 NDIS_STATUS Status)
 {
-    PNDISUIO_ADAPTER_CONTEXT AdapterContext = ProtocolBindingContext;
+    PNDISUIO_COMPLETION Completion = PACKET_CONTEXT(Packet);
 
     DPRINT("Asynchronous adapter send completed\n");
 
     /* Store the final status and signal the event */
-    AdapterContext->AsyncStatus = Status;
-    KeSetEvent(&AdapterContext->AsyncEvent, IO_NO_INCREMENT, FALSE);
+    Completion->Status = Status;
+    KeSetEvent(&Completion->Event, IO_NO_INCREMENT, FALSE);
+}
+
+/* Queues a packet whose data was transferred, and frees the packet descriptor */
+static
+NDIS_STATUS
+FinishTransfer(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
+               PNDISUIO_PACKET_ENTRY PacketEntry,
+               PNDIS_PACKET Packet,
+               NDIS_STATUS Status,
+               UINT BytesTransferred)
+{
+    CleanupAndFreePacket(Packet);
+
+    if (Status != NDIS_STATUS_SUCCESS)
+    {
+        DPRINT1("Failed to transfer data with status 0x%x\n", Status);
+        ExFreePool(PacketEntry);
+        return NDIS_STATUS_NOT_ACCEPTED;
+    }
+
+    PacketEntry->PacketLength = PacketEntry->HeaderLength + BytesTransferred;
+    QueueReceivedPacket(AdapterContext, PacketEntry);
+    return NDIS_STATUS_SUCCESS;
 }
 
 VOID
@@ -123,13 +146,11 @@ NduTransferDataComplete(NDIS_HANDLE ProtocolBindingContext,
                         NDIS_STATUS Status,
                         UINT BytesTransferred)
 {
-    PNDISUIO_ADAPTER_CONTEXT AdapterContext = ProtocolBindingContext;
+    PNDISUIO_PACKET_ENTRY PacketEntry = PACKET_CONTEXT(Packet);
 
     DPRINT("Asynchronous adapter transfer completed\n");
 
-    /* Store the final status and signal the event */
-    AdapterContext->AsyncStatus = Status;
-    KeSetEvent(&AdapterContext->AsyncEvent, IO_NO_INCREMENT, FALSE);
+    FinishTransfer(ProtocolBindingContext, PacketEntry, Packet, Status, BytesTransferred);
 }
 
 VOID
@@ -137,13 +158,7 @@ NTAPI
 NduResetComplete(NDIS_HANDLE ProtocolBindingContext,
                  NDIS_STATUS Status)
 {
-    PNDISUIO_ADAPTER_CONTEXT AdapterContext = ProtocolBindingContext;
-
-    DPRINT("Asynchronous adapter reset completed\n");
-
-    /* Store the final status and signal the event */
-    AdapterContext->AsyncStatus = Status;
-    KeSetEvent(&AdapterContext->AsyncEvent, IO_NO_INCREMENT, FALSE);
+    /* We never reset an adapter */
 }
 
 VOID
@@ -152,13 +167,13 @@ NduRequestComplete(NDIS_HANDLE ProtocolBindingContext,
                    PNDIS_REQUEST NdisRequest,
                    NDIS_STATUS Status)
 {
-    PNDISUIO_ADAPTER_CONTEXT AdapterContext = ProtocolBindingContext;
+    PNDISUIO_REQUEST Request = CONTAINING_RECORD(NdisRequest, NDISUIO_REQUEST, Request);
 
     DPRINT("Asynchronous adapter request completed\n");
 
     /* Store the final status and signal the event */
-    AdapterContext->AsyncStatus = Status;
-    KeSetEvent(&AdapterContext->AsyncEvent, IO_NO_INCREMENT, FALSE);
+    Request->Completion.Status = Status;
+    KeSetEvent(&Request->Completion.Event, IO_NO_INCREMENT, FALSE);
 }
 
 NDIS_STATUS
@@ -173,101 +188,66 @@ NduReceive(NDIS_HANDLE ProtocolBindingContext,
 {
     PNDISUIO_ADAPTER_CONTEXT AdapterContext = ProtocolBindingContext;
     PNDISUIO_PACKET_ENTRY PacketEntry;
-    PVOID PacketBuffer;
     PNDIS_PACKET Packet;
     NDIS_STATUS Status;
-    UINT BytesTransferred;
+    UINT BytesTransferred = 0;
 
     DPRINT("Received a %d byte packet\n", PacketSize);
 
-    /* Discard if nobody is waiting for it */
-    if (AdapterContext->OpenCount == 0)
+    /* Discard if nobody is waiting for it. This is only a shortcut,
+     * QueueReceivedPacket checks it again */
+    if (AdapterContext->OpenEntry == NULL)
         return NDIS_STATUS_NOT_ACCEPTED;
 
-    /* Allocate a buffer to hold the packet data and header */
-    PacketBuffer = ExAllocatePool(NonPagedPool, PacketSize + HeaderBufferSize);
-    if (!PacketBuffer)
+    /* Allocate a packet entry to hold the packet data and header */
+    PacketEntry = ExAllocatePool(NonPagedPool,
+                                 FIELD_OFFSET(NDISUIO_PACKET_ENTRY, PacketData) +
+                                 HeaderBufferSize + PacketSize);
+    if (!PacketEntry)
         return NDIS_STATUS_NOT_ACCEPTED;
 
-    /* Allocate the packet descriptor and buffer */
-    Packet = CreatePacketFromPoolBuffer(AdapterContext,
-                                        (PUCHAR)PacketBuffer + HeaderBufferSize,
-                                        PacketSize);
-    if (!Packet)
+    /* Copy the header data */
+    PacketEntry->HeaderLength = HeaderBufferSize;
+    RtlCopyMemory(PacketEntry->PacketData, HeaderBuffer, HeaderBufferSize);
+
+    if (LookaheadBufferSize >= PacketSize)
     {
-        ExFreePool(PacketBuffer);
-        return NDIS_STATUS_NOT_ACCEPTED;
-    }
-
-    /* Transfer the packet data into our data buffer */
-    if (LookaheadBufferSize == PacketSize)
-    {
-        NdisCopyLookaheadData((PVOID)((PUCHAR)PacketBuffer + HeaderBufferSize),
+        /* All of the packet is here already */
+        NdisCopyLookaheadData(PacketEntry->PacketData + HeaderBufferSize,
                               LookAheadBuffer,
                               PacketSize,
                               AdapterContext->MacOptions);
-        BytesTransferred = PacketSize;
+        PacketEntry->PacketLength = HeaderBufferSize + PacketSize;
+        QueueReceivedPacket(AdapterContext, PacketEntry);
+        return NDIS_STATUS_SUCCESS;
     }
-    else
+
+    /* Allocate the packet descriptor and buffer */
+    Packet = CreatePacketFromPoolBuffer(AdapterContext,
+                                        PacketEntry->PacketData + HeaderBufferSize,
+                                        PacketSize);
+    if (!Packet)
     {
-        NdisTransferData(&Status,
-                         AdapterContext->BindingHandle,
-                         MacReceiveContext,
-                         0,
-                         PacketSize,
-                         Packet,
-                         &BytesTransferred);
-        if (Status == NDIS_STATUS_PENDING)
-        {
-            KeWaitForSingleObject(&AdapterContext->AsyncEvent,
-                                  Executive,
-                                  KernelMode,
-                                  FALSE,
-                                  NULL);
-            Status = AdapterContext->AsyncStatus;
-        }
-        if (Status != NDIS_STATUS_SUCCESS)
-        {
-            DPRINT1("Failed to transfer data with status 0x%x\n", Status);
-            CleanupAndFreePacket(Packet, FALSE);
-            ExFreePool(PacketBuffer);
-            return NDIS_STATUS_NOT_ACCEPTED;
-        }
+        ExFreePool(PacketEntry);
+        return NDIS_STATUS_NOT_ACCEPTED;
     }
+    PACKET_CONTEXT(Packet) = PacketEntry;
 
-    /* Copy the header data */
-    RtlCopyMemory(PacketBuffer, HeaderBuffer, HeaderBufferSize);
-
-    /* Free the packet descriptor and buffers
-       but not the pool because we still need it */
-    CleanupAndFreePacket(Packet, FALSE);
-
-    /* Allocate a packet entry from pool */
-    PacketEntry = ExAllocatePool(NonPagedPool, sizeof(NDISUIO_PACKET_ENTRY) + BytesTransferred + HeaderBufferSize - 1);
-    if (!PacketEntry)
+    /* Transfer the packet data into our data buffer */
+    NdisTransferData(&Status,
+                     AdapterContext->BindingHandle,
+                     MacReceiveContext,
+                     0,
+                     PacketSize,
+                     Packet,
+                     &BytesTransferred);
+    if (Status == NDIS_STATUS_PENDING)
     {
-        ExFreePool(PacketBuffer);
-        return NDIS_STATUS_RESOURCES;
+        /* NduTransferDataComplete does the rest. We cannot wait here */
+        return NDIS_STATUS_SUCCESS;
     }
 
-    /* Initialize the packet entry and copy in packet data */
-    PacketEntry->PacketLength = BytesTransferred + HeaderBufferSize;
-    RtlCopyMemory(PacketEntry->PacketData, PacketBuffer, PacketEntry->PacketLength);
-
-    /* Free the old buffer */
-    ExFreePool(PacketBuffer);
-
-    /* Insert the packet on the adapter's packet list */
-    ExInterlockedInsertTailList(&AdapterContext->PacketList,
-                                &PacketEntry->ListEntry,
-                                &AdapterContext->Spinlock);
-
-    /* Signal the read event */
-    KeSetEvent(&AdapterContext->PacketReadEvent,
-               IO_NETWORK_INCREMENT,
-               FALSE);
-
-    return NDIS_STATUS_SUCCESS;
+    return FinishTransfer(AdapterContext, PacketEntry, Packet, Status, BytesTransferred);
 }
 
 VOID
@@ -294,73 +274,28 @@ NduStatusComplete(NDIS_HANDLE ProtocolBindingContext)
     /* FIXME: Implement status tracking */
 }
 
+/* Frees an adapter context that NDIS and the handles do not use (anymore) */
+static
+VOID
+FreeAdapterContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext)
+{
+    if (AdapterContext->PacketPoolHandle != NULL)
+        NdisFreePacketPool(AdapterContext->PacketPoolHandle);
+    if (AdapterContext->BufferPoolHandle != NULL)
+        NdisFreeBufferPool(AdapterContext->BufferPoolHandle);
+    RtlFreeUnicodeString(&AdapterContext->DeviceName);
+    RtlFreeUnicodeString(&AdapterContext->DeviceDesc);
+    ExFreePool(AdapterContext);
+}
+
 static
 NDIS_STATUS
-UnbindAdapterByContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext)
+CloseAdapterBinding(PNDISUIO_ADAPTER_CONTEXT AdapterContext)
 {
-    KIRQL OldIrql;
-    PLIST_ENTRY CurrentEntry;
-    PNDISUIO_OPEN_ENTRY OpenEntry;
-    PNDISUIO_PACKET_ENTRY PacketEntry;
     NDIS_STATUS Status;
 
-    DPRINT("Unbinding adapter %wZ\n", &AdapterContext->DeviceName);
-
-    /* FIXME: We don't do anything with outstanding reads */
-
-    /* Remove the adapter context from the global list */
-    KeAcquireSpinLock(&GlobalAdapterListLock, &OldIrql);
-    RemoveEntryList(&AdapterContext->ListEntry);
-    KeReleaseSpinLock(&GlobalAdapterListLock, OldIrql);
-
-    /* Free the device name string */
-    RtlFreeUnicodeString(&AdapterContext->DeviceName);
-
-    /* Free the device description string */
-    RtlFreeUnicodeString(&AdapterContext->DeviceDesc);
-
-    /* Invalidate all handles to this adapter */
-    CurrentEntry = AdapterContext->OpenEntryList.Flink;
-    while (CurrentEntry != &AdapterContext->OpenEntryList)
-    {
-        OpenEntry = CONTAINING_RECORD(CurrentEntry, NDISUIO_OPEN_ENTRY, ListEntry);
-
-        /* Make sure the entry is sane */
-        ASSERT(OpenEntry->FileObject);
-
-        /* Remove the adapter context pointer */
-        ASSERT(AdapterContext == OpenEntry->FileObject->FsContext);
-        OpenEntry->FileObject->FsContext = NULL;
-        AdapterContext->OpenCount--;
-
-        /* Remove the open entry pointer */
-        ASSERT(OpenEntry == OpenEntry->FileObject->FsContext2);
-        OpenEntry->FileObject->FsContext2 = NULL;
-
-        /* Move to the next entry */
-        CurrentEntry = CurrentEntry->Flink;
-
-        /* Free the open entry */
-        ExFreePool(OpenEntry);
-    }
-
-    /* If this fails, we have a refcount mismatch somewhere */
-    ASSERT(AdapterContext->OpenCount == 0);
-
-    /* Free all pending packet entries */
-    CurrentEntry = AdapterContext->PacketList.Flink;
-    while (CurrentEntry != &AdapterContext->PacketList)
-    {
-        PacketEntry = CONTAINING_RECORD(CurrentEntry, NDISUIO_PACKET_ENTRY, ListEntry);
-
-        /* Move to the next entry */
-        CurrentEntry = CurrentEntry->Flink;
-
-        /* Free the packet entry */
-        ExFreePool(PacketEntry);
-    }
-
     /* Send the close request */
+    KeClearEvent(&AdapterContext->AsyncEvent);
     NdisCloseAdapter(&Status,
                      AdapterContext->BindingHandle);
 
@@ -375,10 +310,94 @@ UnbindAdapterByContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext)
         Status = AdapterContext->AsyncStatus;
     }
 
-    /* Free the context */
-    ExFreePool(AdapterContext);
+    return Status;
+}
+
+/* Ends the use of an adapter that was taken out of the list */
+static
+NDIS_STATUS
+ReleaseAdapter(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
+               PLIST_ENTRY Reads)
+{
+    NDIS_STATUS Status;
+
+    DPRINT("Unbinding adapter %wZ\n", &AdapterContext->DeviceName);
+
+    /* Nobody finds the adapter anymore. End the reads that wait for a packet,
+     * and wait for the requests and sends: NDIS still completes them */
+    FailReads(Reads, STATUS_DEVICE_REMOVED);
+    ExWaitForRundownProtectionRelease(&AdapterContext->Rundown);
+
+    Status = CloseAdapterBinding(AdapterContext);
+
+    /* The timer is not set anymore, but its DPC may still run */
+    KeCancelTimer(&AdapterContext->ReadTimer);
+    KeFlushQueuedDpcs();
+
+    FreeAdapterContext(AdapterContext);
 
     return Status;
+}
+
+static
+NDIS_STATUS
+UnbindAdapterByContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext)
+{
+    LIST_ENTRY Reads;
+
+    InitializeListHead(&Reads);
+
+    /* Remove the adapter context from the global list, and from its handle */
+    ExAcquireFastMutex(&GlobalAdapterListLock);
+    RemoveEntryList(&AdapterContext->ListEntry);
+    DetachOpenEntry(AdapterContext, &Reads);
+    ExReleaseFastMutex(&GlobalAdapterListLock);
+
+    return ReleaseAdapter(AdapterContext, &Reads);
+}
+
+/* For the unload: NdisDeregisterProtocol does not unbind */
+VOID
+UnbindAllAdapters(VOID)
+{
+    PNDISUIO_ADAPTER_CONTEXT AdapterContext;
+    LIST_ENTRY Reads;
+
+    for (;;)
+    {
+        InitializeListHead(&Reads);
+        AdapterContext = NULL;
+
+        ExAcquireFastMutex(&GlobalAdapterListLock);
+        if (!IsListEmpty(&GlobalAdapterList))
+        {
+            AdapterContext = CONTAINING_RECORD(RemoveHeadList(&GlobalAdapterList),
+                                               NDISUIO_ADAPTER_CONTEXT, ListEntry);
+            DetachOpenEntry(AdapterContext, &Reads);
+        }
+        ExReleaseFastMutex(&GlobalAdapterListLock);
+
+        if (AdapterContext == NULL)
+            break;
+        ReleaseAdapter(AdapterContext, &Reads);
+    }
+}
+
+/* Queries a ULONG while the adapter is bound */
+static
+NDIS_STATUS
+QueryAdapterValue(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
+                  NDIS_OID Oid,
+                  PULONG Value)
+{
+    NDISUIO_REQUEST Request;
+
+    RtlZeroMemory(&Request, sizeof(Request));
+    Request.Request.RequestType = NdisRequestQueryInformation;
+    Request.Request.DATA.QUERY_INFORMATION.Oid = Oid;
+    Request.Request.DATA.QUERY_INFORMATION.InformationBuffer = Value;
+    Request.Request.DATA.QUERY_INFORMATION.InformationBufferLength = sizeof(*Value);
+    return SendAdapterRequest(AdapterContext, &Request);
 }
 
 static
@@ -390,7 +409,6 @@ BindAdapterByName(PNDIS_STRING DeviceName)
     NDIS_MEDIUM SupportedMedia[1] = {NdisMedium802_3};
     UINT SelectedMedium;
     NDIS_STATUS Status;
-    NDIS_REQUEST Request;
     ULONG NameLength;
 
     /* Allocate the adapter context */
@@ -403,11 +421,9 @@ BindAdapterByName(PNDIS_STRING DeviceName)
     /* Set up the adapter context */
     RtlZeroMemory(AdapterContext, sizeof(*AdapterContext));
     KeInitializeEvent(&AdapterContext->AsyncEvent, SynchronizationEvent, FALSE);
-    KeInitializeEvent(&AdapterContext->PacketReadEvent, SynchronizationEvent, FALSE);
     KeInitializeSpinLock(&AdapterContext->Spinlock);
-    InitializeListHead(&AdapterContext->PacketList);
-    InitializeListHead(&AdapterContext->OpenEntryList);
-    AdapterContext->OpenCount = 0;
+    ExInitializeRundownProtection(&AdapterContext->Rundown);
+    InitializeReads(AdapterContext);
 
     /* Store the name without a terminator, so an open matches
      * whether or not the caller passes one */
@@ -423,7 +439,7 @@ BindAdapterByName(PNDIS_STRING DeviceName)
     AdapterContext->DeviceName.Buffer = ExAllocatePool(NonPagedPool, NameLength);
     if (!AdapterContext->DeviceName.Buffer)
     {
-        ExFreePool(AdapterContext);
+        FreeAdapterContext(AdapterContext);
         return NDIS_STATUS_RESOURCES;
     }
 
@@ -439,8 +455,7 @@ BindAdapterByName(PNDIS_STRING DeviceName)
     if (Status != NDIS_STATUS_SUCCESS)
     {
         DPRINT1("Failed to allocate buffer pool with status 0x%x\n", Status);
-        RtlFreeUnicodeString(&AdapterContext->DeviceName);
-        ExFreePool(AdapterContext);
+        FreeAdapterContext(AdapterContext);
         return Status;
     }
 
@@ -452,9 +467,7 @@ BindAdapterByName(PNDIS_STRING DeviceName)
     if (Status != NDIS_STATUS_SUCCESS)
     {
         DPRINT1("Failed to allocate packet pool with status 0x%x\n", Status);
-        NdisFreeBufferPool(AdapterContext->BufferPoolHandle);
-        RtlFreeUnicodeString(&AdapterContext->DeviceName);
-        ExFreePool(AdapterContext);
+        FreeAdapterContext(AdapterContext);
         return Status;
     }
 
@@ -486,55 +499,27 @@ BindAdapterByName(PNDIS_STRING DeviceName)
     if (Status != NDIS_STATUS_SUCCESS)
     {
         DPRINT1("Failed to open adapter for bind with status 0x%x\n", Status);
-        NdisFreePacketPool(AdapterContext->PacketPoolHandle);
-        NdisFreeBufferPool(AdapterContext->BufferPoolHandle);
-        RtlFreeUnicodeString(&AdapterContext->DeviceName);
-        ExFreePool(AdapterContext);
+        FreeAdapterContext(AdapterContext);
         return Status;
     }
 
     /* Get the MAC options */
-    Request.RequestType = NdisRequestQueryInformation;
-    Request.DATA.QUERY_INFORMATION.Oid = OID_GEN_MAC_OPTIONS;
-    Request.DATA.QUERY_INFORMATION.InformationBuffer = &AdapterContext->MacOptions;
-    Request.DATA.QUERY_INFORMATION.InformationBufferLength = sizeof(ULONG);
-    NdisRequest(&Status,
-                AdapterContext->BindingHandle,
-                &Request);
-
-    /* Wait for a pending request */
-    if (Status == NDIS_STATUS_PENDING)
-    {
-        KeWaitForSingleObject(&AdapterContext->AsyncEvent,
-                              Executive,
-                              KernelMode,
-                              FALSE,
-                              NULL);
-        Status = AdapterContext->AsyncStatus;
-    }
-
-    /* Check the final status */
+    Status = QueryAdapterValue(AdapterContext, OID_GEN_MAC_OPTIONS, &AdapterContext->MacOptions);
     if (Status != NDIS_STATUS_SUCCESS)
     {
-        NDIS_STATUS CloseStatus;
-
         DPRINT1("Failed to get MAC options with status 0x%x\n", Status);
+        CloseAdapterBinding(AdapterContext);
+        FreeAdapterContext(AdapterContext);
+        return Status;
+    }
 
-        NdisCloseAdapter(&CloseStatus,
-                         AdapterContext->BindingHandle);
-        if (CloseStatus == NDIS_STATUS_PENDING)
-        {
-            KeWaitForSingleObject(&AdapterContext->AsyncEvent,
-                                  Executive,
-                                  KernelMode,
-                                  FALSE,
-                                  NULL);
-        }
-
-        NdisFreePacketPool(AdapterContext->PacketPoolHandle);
-        NdisFreeBufferPool(AdapterContext->BufferPoolHandle);
-        RtlFreeUnicodeString(&AdapterContext->DeviceName);
-        ExFreePool(AdapterContext);
+    /* And how much can be sent at once */
+    Status = QueryAdapterValue(AdapterContext, OID_GEN_MAXIMUM_TOTAL_SIZE, &AdapterContext->MaximumTotalSize);
+    if (Status != NDIS_STATUS_SUCCESS)
+    {
+        DPRINT1("Failed to get the maximum packet size with status 0x%x\n", Status);
+        CloseAdapterBinding(AdapterContext);
+        FreeAdapterContext(AdapterContext);
         return Status;
     }
 
@@ -548,9 +533,9 @@ BindAdapterByName(PNDIS_STRING DeviceName)
     }
 
     /* Add the adapter context to the global list */
-    ExInterlockedInsertTailList(&GlobalAdapterList,
-                                &AdapterContext->ListEntry,
-                                &GlobalAdapterListLock);
+    ExAcquireFastMutex(&GlobalAdapterListLock);
+    InsertTailList(&GlobalAdapterList, &AdapterContext->ListEntry);
+    ExReleaseFastMutex(&GlobalAdapterListLock);
 
     return STATUS_SUCCESS;
 }

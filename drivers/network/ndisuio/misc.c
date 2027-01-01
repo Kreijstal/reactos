@@ -11,49 +11,13 @@
 #define NDEBUG
 #include <debug.h>
 
-NDIS_STATUS
-AllocateAndChainBuffer(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
-                       PNDIS_PACKET Packet,
-                       PVOID Buffer,
-                       ULONG BufferSize,
-                       BOOLEAN Front)
-{
-    NDIS_STATUS Status;
-    PNDIS_BUFFER NdisBuffer;
-
-    /* Allocate the NDIS buffer mapping the pool */
-    NdisAllocateBuffer(&Status,
-                       &NdisBuffer,
-                       AdapterContext->BufferPoolHandle,
-                       Buffer,
-                       BufferSize);
-    if (Status != NDIS_STATUS_SUCCESS)
-    {
-        DPRINT1("No free buffer descriptors\n");
-        return Status;
-    }
-
-    if (Front)
-    {
-        /* Chain the buffer to front */
-        NdisChainBufferAtFront(Packet, NdisBuffer);
-    }
-    else
-    {
-        /* Chain the buffer to back */
-        NdisChainBufferAtBack(Packet, NdisBuffer);
-    }
-
-    /* Return success */
-    return NDIS_STATUS_SUCCESS;
-}
-
 PNDIS_PACKET
 CreatePacketFromPoolBuffer(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
                            PVOID Buffer,
                            ULONG BufferSize)
 {
     PNDIS_PACKET Packet;
+    PNDIS_BUFFER NdisBuffer;
     NDIS_STATUS Status;
 
     /* Allocate a packet descriptor */
@@ -66,27 +30,30 @@ CreatePacketFromPoolBuffer(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
         return NULL;
     }
 
-    /* Use the helper to chain the buffer */
-    Status = AllocateAndChainBuffer(AdapterContext, Packet,
-                                    Buffer, BufferSize, TRUE);
+    /* Allocate the NDIS buffer mapping the pool */
+    NdisAllocateBuffer(&Status,
+                       &NdisBuffer,
+                       AdapterContext->BufferPoolHandle,
+                       Buffer,
+                       BufferSize);
     if (Status != NDIS_STATUS_SUCCESS)
     {
+        DPRINT1("No free buffer descriptors\n");
         NdisFreePacket(Packet);
         return NULL;
     }
+    NdisChainBufferAtFront(Packet, NdisBuffer);
 
     /* Return the packet */
     return Packet;
 }
 
 VOID
-CleanupAndFreePacket(PNDIS_PACKET Packet, BOOLEAN FreePool)
+CleanupAndFreePacket(PNDIS_PACKET Packet)
 {
     PNDIS_BUFFER Buffer;
-    PVOID Data;
-    ULONG Length;
 
-    /* Free each buffer and its backing pool memory */
+    /* Free each buffer, the memory behind it belongs to the caller */
     while (TRUE)
     {
         /* Unchain each buffer */
@@ -94,32 +61,51 @@ CleanupAndFreePacket(PNDIS_PACKET Packet, BOOLEAN FreePool)
         if (!Buffer)
             break;
 
-        /* Get the backing memory */
-        NdisQueryBuffer(Buffer, &Data, &Length);
-
         /* Free the buffer */
         NdisFreeBuffer(Buffer);
-
-        if (FreePool)
-        {
-            /* Free the backing memory */
-            ExFreePool(Data);
-        }
     }
 
     /* Free the packet descriptor */
     NdisFreePacket(Packet);
 }
 
+/* Returns the adapter of a handle, or NULL. It stays valid until
+ * ReleaseAdapterContext is called */
 PNDISUIO_ADAPTER_CONTEXT
-FindAdapterContextByName(PNDIS_STRING DeviceName)
+AcquireAdapterContext(PFILE_OBJECT FileObject)
 {
-    KIRQL OldIrql;
-    PLIST_ENTRY CurrentEntry;
+    PNDISUIO_OPEN_ENTRY OpenEntry = FileObject->FsContext;
     PNDISUIO_ADAPTER_CONTEXT AdapterContext;
 
-    KeAcquireSpinLock(&GlobalAdapterListLock, &OldIrql);
-    CurrentEntry = GlobalAdapterList.Flink;
+    ExAcquireFastMutex(&GlobalAdapterListLock);
+    AdapterContext = OpenEntry->AdapterContext;
+    if (AdapterContext != NULL && !ExAcquireRundownProtection(&AdapterContext->Rundown))
+        AdapterContext = NULL;
+    ExReleaseFastMutex(&GlobalAdapterListLock);
+
+    return AdapterContext;
+}
+
+VOID
+ReleaseAdapterContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext)
+{
+    ExReleaseRundownProtection(&AdapterContext->Rundown);
+}
+
+NTSTATUS
+OpenAdapterContext(PNDISUIO_OPEN_ENTRY OpenEntry,
+                   PUNICODE_STRING DeviceName)
+{
+    PNDISUIO_ADAPTER_CONTEXT AdapterContext;
+    PLIST_ENTRY CurrentEntry;
+    /* No such device, or somebody has it open */
+    NTSTATUS Status = STATUS_INVALID_PARAMETER;
+    KIRQL OldIrql;
+
+    ExAcquireFastMutex(&GlobalAdapterListLock);
+
+    /* A handle has one adapter */
+    CurrentEntry = OpenEntry->AdapterContext ? &GlobalAdapterList : GlobalAdapterList.Flink;
     while (CurrentEntry != &GlobalAdapterList)
     {
         AdapterContext = CONTAINING_RECORD(CurrentEntry, NDISUIO_ADAPTER_CONTEXT, ListEntry);
@@ -127,50 +113,62 @@ FindAdapterContextByName(PNDIS_STRING DeviceName)
         /* Check if the device name matches */
         if (RtlEqualUnicodeString(&AdapterContext->DeviceName, DeviceName, TRUE))
         {
-            KeReleaseSpinLock(&GlobalAdapterListLock, OldIrql);
-            return AdapterContext;
+            /* An open for read-write is exclusive */
+            KeAcquireSpinLock(&AdapterContext->Spinlock, &OldIrql);
+            if (AdapterContext->OpenEntry == NULL)
+            {
+                AdapterContext->OpenEntry = OpenEntry;
+                OpenEntry->AdapterContext = AdapterContext;
+                Status = STATUS_SUCCESS;
+            }
+            KeReleaseSpinLock(&AdapterContext->Spinlock, OldIrql);
+            break;
         }
 
         CurrentEntry = CurrentEntry->Flink;
     }
-    KeReleaseSpinLock(&GlobalAdapterListLock, OldIrql);
 
-    return NULL;
+    ExReleaseFastMutex(&GlobalAdapterListLock);
+
+    return Status;
 }
 
 VOID
-ReferenceAdapterContext(PNDISUIO_ADAPTER_CONTEXT AdapterContext)
+CloseAdapterContext(PNDISUIO_OPEN_ENTRY OpenEntry)
 {
-    /* Increment the open count */
-    AdapterContext->OpenCount++;
+    LIST_ENTRY Reads;
+
+    InitializeListHead(&Reads);
+
+    ExAcquireFastMutex(&GlobalAdapterListLock);
+    if (OpenEntry->AdapterContext != NULL)
+        DetachOpenEntry(OpenEntry->AdapterContext, &Reads);
+    ExReleaseFastMutex(&GlobalAdapterListLock);
+
+    FailReads(&Reads, STATUS_CANCELLED);
 }
 
-VOID
-DereferenceAdapterContextWithOpenEntry(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
-                                       PNDISUIO_OPEN_ENTRY OpenEntry)
+/* Sends an OID request to the adapter and waits for its end */
+NDIS_STATUS
+SendAdapterRequest(PNDISUIO_ADAPTER_CONTEXT AdapterContext,
+                   PNDISUIO_REQUEST Request)
 {
-    KIRQL OldIrql;
+    NDIS_STATUS Status;
 
-    /* Lock the adapter context */
-    KeAcquireSpinLock(&AdapterContext->Spinlock, &OldIrql);
+    KeInitializeEvent(&Request->Completion.Event, NotificationEvent, FALSE);
 
-    /* Decrement the open count */
-    AdapterContext->OpenCount--;
-
-    /* Cleanup the open entry if we were given one */
-    if (OpenEntry != NULL)
+    NdisRequest(&Status,
+                AdapterContext->BindingHandle,
+                &Request->Request);
+    if (Status == NDIS_STATUS_PENDING)
     {
-        /* Remove the open entry */
-        RemoveEntryList(&OpenEntry->ListEntry);
-
-        /* Invalidate the FO */
-        OpenEntry->FileObject->FsContext = NULL;
-        OpenEntry->FileObject->FsContext2 = NULL;
-
-        /* Free the open entry */
-        ExFreePool(OpenEntry);
+        KeWaitForSingleObject(&Request->Completion.Event,
+                              Executive,
+                              KernelMode,
+                              FALSE,
+                              NULL);
+        Status = Request->Completion.Status;
     }
 
-    /* Release the adapter context lock */
-    KeReleaseSpinLock(&AdapterContext->Spinlock, OldIrql);
+    return Status;
 }
