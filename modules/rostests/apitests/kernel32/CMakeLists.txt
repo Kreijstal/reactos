@@ -90,6 +90,7 @@ list(APPEND SOURCE
     ProtectThreads.c
     QueryPerformanceCounter.c
     QueueUserAPC.c
+    RamDisk.c
     ReadFile.c
     RenameShortName.c
     ScsiAdapter.c

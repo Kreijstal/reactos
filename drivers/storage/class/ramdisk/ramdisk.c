@@ -851,9 +851,9 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
     NTSTATUS Status;
     PDEVICE_OBJECT DeviceObject;
     PRAMDISK_DRIVE_EXTENSION DriveExtension;
-    PVOID Buffer;
+    PVOID Buffer, VolatileBase = NULL;
     WCHAR LocalBuffer[16];
-    UNICODE_STRING SymbolicLinkName, DriveString, GuidString, DeviceName;
+    UNICODE_STRING SymbolicLinkName = {0}, DriveString, GuidString = {0}, DeviceName = {0};
     PPACKED_BOOT_SECTOR BootSector;
     BIOS_PARAMETER_BLOCK BiosBlock;
     ULONG BytesPerSector, SectorsPerTrack, Heads, BytesRead;
@@ -902,6 +902,9 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
              * table.  Advertising FixedMedia makes formatters query for
              * partition information that does not exist. */
             Input->Options.Fixed = FALSE;
+
+            if (Input->DiskLength.QuadPart <= 0 || Input->DiskLength.HighPart)
+                return STATUS_INVALID_PARAMETER;
         }
         else
         {
@@ -936,6 +939,18 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
         DeviceName.MaximumLength = Length;
         wcsncpy(Buffer, L"\\Device\\Ramdisk", Length / sizeof(WCHAR));
         wcsncat(Buffer, GuidString.Buffer, Length / sizeof(WCHAR));
+
+        /* Get the memory first, there is nothing to undo yet */
+        if (DiskType == RAMDISK_VOLATILE_DISK)
+        {
+            VolatileBase = ExAllocatePoolWithTag(NonPagedPool, Input->DiskLength.LowPart, 'vmaR');
+            if (!VolatileBase)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                goto FailCreate;
+            }
+            RtlZeroMemory(VolatileBase, Input->DiskLength.LowPart);
+        }
 
         /* Create the drive device */
         Status = IoCreateDevice(DeviceExtension->DeviceObject->DriverObject,
@@ -1030,23 +1045,7 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
         DriveExtension->DiskLength = DiskLength;
         DriveExtension->DiskOffset = Input->DiskOffset;
         DriveExtension->BasePage = Input->BasePage;
-        DriveExtension->VolatileBase = NULL;
-        if (Input->DiskType == RAMDISK_VOLATILE_DISK)
-        {
-            if (DiskLength.HighPart || !DiskLength.LowPart)
-            {
-                Status = STATUS_INVALID_PARAMETER;
-                goto FailCreate;
-            }
-            DriveExtension->VolatileBase =
-                ExAllocatePoolWithTag(NonPagedPool, DiskLength.LowPart, 'vmaR');
-            if (!DriveExtension->VolatileBase)
-            {
-                Status = STATUS_INSUFFICIENT_RESOURCES;
-                goto FailCreate;
-            }
-            RtlZeroMemory(DriveExtension->VolatileBase, DiskLength.LowPart);
-        }
+        DriveExtension->VolatileBase = VolatileBase;
         DriveExtension->BytesPerSector = 0;
         DriveExtension->SectorsPerTrack = 0;
         DriveExtension->NumberOfHeads = 0;
@@ -1060,14 +1059,9 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
         {
             Status = RamdiskSetupSource(DriveExtension);
             if (!NT_SUCCESS(Status))
-                goto FailCreate;
+                return Status;
             DiskLength = DriveExtension->DiskLength;
         }
-
-        /* Make sure we don't free it later */
-        DeviceName.Buffer = NULL;
-        SymbolicLinkName.Buffer = NULL;
-        GuidString.Buffer = NULL;
 
         /* Check if this is a boot disk, or a registry ram drive */
         if (!(Input->Options.ExportAsCd) &&
@@ -1103,9 +1097,8 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
             }
             else
             {
-                /* Fail */
-                Status = STATUS_INSUFFICIENT_RESOURCES;
-                goto FailCreate;
+                /* Fail. The system cannot start without this disk, so its device stays. */
+                return STATUS_INSUFFICIENT_RESOURCES;
             }
         }
 
@@ -1160,9 +1153,18 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
         return STATUS_SUCCESS;
     }
 
+    /* Disks from the registry or from a file are not supported */
+    return STATUS_NOT_SUPPORTED;
+
 FailCreate:
-    UNIMPLEMENTED_DBGBREAK();
-    return STATUS_SUCCESS;
+    /* There is no device yet */
+    if (VolatileBase)
+        ExFreePoolWithTag(VolatileBase, 'vmaR');
+    if (DeviceName.Buffer)
+        ExFreePoolWithTag(DeviceName.Buffer, 'dmaR');
+    if (GuidString.Buffer)
+        RtlFreeUnicodeString(&GuidString);
+    return Status;
 }
 
 NTSTATUS
@@ -1320,6 +1322,12 @@ RamdiskSetPartitionInfo(IN PIRP Irp,
         goto SetAndQuit;
     }
 
+    if (DeviceExtension->DiskOptions.Readonly)
+    {
+        Status = STATUS_MEDIA_WRITE_PROTECTED;
+        goto SetAndQuit;
+    }
+
     /* Map to get MBR */
     BaseAddress = RamdiskMapPages(DeviceExtension, Zero, PAGE_SIZE, &BytesRead);
     if (BaseAddress == NULL)
@@ -1386,10 +1394,6 @@ RamdiskWorkerThread(IN PDEVICE_OBJECT DeviceObject,
                         break;
                     }
 
-                    case IOCTL_DISK_GET_DRIVE_LAYOUT:
-                        UNIMPLEMENTED_DBGBREAK("Get drive layout request\n");
-                        break;
-
                     case IOCTL_DISK_GET_PARTITION_INFO:
                     {
                         Status = RamdiskGetPartitionInfo(Irp, (PRAMDISK_DRIVE_EXTENSION)DeviceExtension);
@@ -1397,7 +1401,7 @@ RamdiskWorkerThread(IN PDEVICE_OBJECT DeviceObject,
                     }
 
                     default:
-                        UNIMPLEMENTED_DBGBREAK("Invalid request\n");
+                        Status = STATUS_INVALID_DEVICE_REQUEST;
                         break;
                 }
 
@@ -1405,26 +1409,10 @@ RamdiskWorkerThread(IN PDEVICE_OBJECT DeviceObject,
                 break;
             }
 
-            /* Read or write request */
-            case IRP_MJ_READ:
-            case IRP_MJ_WRITE:
-                UNIMPLEMENTED_DBGBREAK("Read/Write request\n");
-                break;
-
-            /* Internal request (SCSI?) */
-            case IRP_MJ_INTERNAL_DEVICE_CONTROL:
-                UNIMPLEMENTED_DBGBREAK("SCSI request\n");
-                break;
-
-            /* Flush request */
-            case IRP_MJ_FLUSH_BUFFERS:
-                UNIMPLEMENTED_DBGBREAK("Flush request\n");
-                break;
-
-            /* Anything else */
+            /* Only needed for disks from the registry or from a file */
             default:
-                UNIMPLEMENTED_DBGBREAK("Invalid request: %lx\n",
-                                       IoStackLocation->MajorFunction);
+                DPRINT1("Invalid request: %lx\n", IoStackLocation->MajorFunction);
+                Status = STATUS_INVALID_DEVICE_REQUEST;
                 break;
         }
 
@@ -1449,13 +1437,13 @@ SendIrpToThread(IN PDEVICE_OBJECT DeviceObject,
 {
     PIO_WORKITEM WorkItem;
 
-    /* Mark the IRP pending */
-    IoMarkIrpPending(Irp);
-
     /* Allocate a work item */
     WorkItem = IoAllocateWorkItem(DeviceObject);
     if (WorkItem)
     {
+        /* Mark the IRP pending */
+        IoMarkIrpPending(Irp);
+
         /* Queue it up */
         Irp->Tail.Overlay.DriverContext[0] = WorkItem;
         IoQueueWorkItem(WorkItem, RamdiskWorkerThread, DelayedWorkQueue, Irp);
@@ -1582,8 +1570,8 @@ RamdiskReadWrite(IN PDEVICE_OBJECT DeviceObject,
                  IN PIRP Irp)
 {
     PRAMDISK_DRIVE_EXTENSION DeviceExtension;
-    // ULONG Length;
-    // LARGE_INTEGER ByteOffset;
+    ULONG Length;
+    ULONGLONG Offset;
     PIO_STACK_LOCATION IoStackLocation;
     NTSTATUS Status, ReturnStatus;
 
@@ -1598,10 +1586,24 @@ RamdiskReadWrite(IN PDEVICE_OBJECT DeviceObject,
 
     /* Capture parameters */
     IoStackLocation = IoGetCurrentIrpStackLocation(Irp);
-    // Length = IoStackLocation->Parameters.Read.Length;
-    // ByteOffset = IoStackLocation->Parameters.Read.ByteOffset;
+    Length = IoStackLocation->Parameters.Read.Length;
+    Offset = IoStackLocation->Parameters.Read.ByteOffset.QuadPart;
+    Irp->IoStatus.Information = 0;
 
-    /* FIXME: Validate offset */
+    /* What follows the disk in memory is not ours */
+    if (Offset > (ULONGLONG)DeviceExtension->DiskLength.QuadPart ||
+        Length > DeviceExtension->DiskLength.QuadPart - Offset)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Complete;
+    }
+
+    /* There is no MDL without data */
+    if (!Length)
+    {
+        Status = STATUS_SUCCESS;
+        goto Complete;
+    }
 
     /* FIXME: Validate sector */
 
@@ -1618,16 +1620,7 @@ RamdiskReadWrite(IN PDEVICE_OBJECT DeviceObject,
     if (DeviceExtension->ResidentLength &&
         (IoStackLocation->MajorFunction == IRP_MJ_READ))
     {
-        ULONGLONG Offset = IoStackLocation->Parameters.Read.ByteOffset.QuadPart;
-        ULONG Length = IoStackLocation->Parameters.Read.Length;
         KIRQL OldIrql;
-
-        if (Offset > (ULONGLONG)DeviceExtension->DiskLength.QuadPart ||
-            Length > DeviceExtension->DiskLength.QuadPart - Offset)
-        {
-            Status = STATUS_INVALID_PARAMETER;
-            goto Complete;
-        }
 
         /* RDSOURCETRACE: log every read, to see what a boot needs in memory */
         if (BootSourceTrace && Offset + Length <= DeviceExtension->ResidentLength)
@@ -1755,9 +1748,9 @@ RamdiskDeviceControl(IN PDEVICE_OBJECT DeviceObject,
 
             default:
             {
-                /* We don't handle anything else yet */
-                UNIMPLEMENTED_DBGBREAK("FSCTL: 0x%lx is UNSUPPORTED!\n",
-                                       IoStackLocation->Parameters.DeviceIoControl.IoControlCode);
+                DPRINT("FSCTL: 0x%lx is UNSUPPORTED!\n",
+                       IoStackLocation->Parameters.DeviceIoControl.IoControlCode);
+                goto CompleteRequest;
             }
         }
     }
@@ -2980,23 +2973,14 @@ RamdiskScsi(IN PDEVICE_OBJECT DeviceObject,
         goto CompleteIRP;
     }
 
-    /* Queue the IRP for worker */
-    Status = SendIrpToThread(DeviceObject, Irp);
-    if (Status != STATUS_PENDING)
-    {
-        goto CompleteIRP;
-    }
-
-    /* Release the remove lock */
+    /* There is no SCSI device behind a RAM disk */
+    Status = STATUS_INVALID_DEVICE_REQUEST;
     IoReleaseRemoveLock(&DeviceExtension->RemoveLock, Irp);
-    goto Quit;
 
 CompleteIRP:
     Irp->IoStatus.Information = 0;
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-Quit:
     return Status;
 }
 
