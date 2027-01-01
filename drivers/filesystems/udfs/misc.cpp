@@ -2096,7 +2096,7 @@ UDFGetCfgParameter(
             continue;
         }
         if(wait_val) {
-            if(i+3 > Length) {
+            if(i+3 <= Length) {
                 if(a=='0' && Cfg[i+1]=='x') {
                     i+=2;
                     radix=16;

@@ -1682,20 +1682,38 @@ UDFIsPathnameValid(
     UNICODE_STRING              PathName;
     UNICODE_STRING              CurName;
     PWCHAR                      TmpBuffer;
+    PWCHAR                      NameCopy;
+    ULONG                       Length;
 
     UDFPrint(("UDFIsPathnameValid\n"));
 
-    // Extract the pathname
     PathnameBuffer = (PPATHNAME_BUFFER)Irp->AssociatedIrp.SystemBuffer;
-    PathName.Buffer = PathnameBuffer->Name;
-    PathName.Length = (USHORT)PathnameBuffer->PathNameLength;
+    Length = IrpSp->Parameters.FileSystemControl.InputBufferLength;
+    Irp->IoStatus.Information = 0;
+
+    //  Check for an invalid buffer
+    if (!PathnameBuffer ||
+        Length < (ULONG)FIELD_OFFSET(PATHNAME_BUFFER, Name[0]) ||
+        PathnameBuffer->PathNameLength > Length - FIELD_OFFSET(PATHNAME_BUFFER, Name[0]) ||
+        PathnameBuffer->PathNameLength > MAXUSHORT - sizeof(WCHAR) ||
+        (PathnameBuffer->PathNameLength % sizeof(WCHAR)) != 0) {
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    // Extract the pathname, the parts are searched up to a zero
+    Length = PathnameBuffer->PathNameLength;
+    NameCopy = (PWCHAR)MyAllocatePool__(PagedPool, Length + sizeof(WCHAR));
+    if (!NameCopy) {
+        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlCopyMemory(NameCopy, PathnameBuffer->Name, Length);
+    NameCopy[Length / sizeof(WCHAR)] = 0;
+    PathName.Buffer = NameCopy;
+    PathName.Length = (USHORT)Length;
 
     _SEH2_TRY {
-        //  Check for an invalid buffer
-        if (FIELD_OFFSET(PATHNAME_BUFFER, Name[0]) + PathnameBuffer->PathNameLength >
-            IrpSp->Parameters.FileSystemControl.InputBufferLength) {
-            try_return( RC = STATUS_INVALID_PARAMETER);
-        }
         while (TRUE) {
             // get next path part...
             TmpBuffer = PathName.Buffer;
@@ -1703,7 +1721,7 @@ UDFIsPathnameValid(
             PathName.Length -= (USHORT)((ULONG_PTR)(PathName.Buffer) - (ULONG_PTR)TmpBuffer);
             CurName.Buffer = PathName.Buffer - CurName.Length;
             CurName.Length *= sizeof(WCHAR);
-            CurName.MaximumLength -= CurName.Length;
+            CurName.MaximumLength = CurName.Length;
 
             if (CurName.Length) {
                 // check path fragment size
@@ -1719,6 +1737,7 @@ UDFIsPathnameValid(
         }
 try_exit:   NOTHING;
     } _SEH2_FINALLY {
+        MyFreePool__(NameCopy);
         Irp->IoStatus.Information = 0;
         Irp->IoStatus.Status = RC;
     } _SEH2_END;
@@ -2085,8 +2104,6 @@ UDFGetVolumeBitmap(
     IN PIRP Irp
     )
 {
-//    NTSTATUS RC;
-
     PEXTENDED_IO_STACK_LOCATION IrpSp =
         (PEXTENDED_IO_STACK_LOCATION)IoGetCurrentIrpStackLocation( Irp );
 
@@ -2096,6 +2113,7 @@ UDFGetVolumeBitmap(
 
     UDFPrint(("UDFGetVolumeBitmap\n"));
 
+    NTSTATUS RC;
     ULONG BytesToCopy;
     ULONG TotalClusters;
     ULONG DesiredClusters;
@@ -2104,114 +2122,114 @@ UDFGetVolumeBitmap(
     ULONG OutputBufferLength;
     LARGE_INTEGER StartingLcn;
     PVOLUME_BITMAP_BUFFER OutputBuffer;
-    ULONG i, lim;
-    PULONG FSBM;
-//    PULONG Dest;
+    PSTARTING_LCN_INPUT_BUFFER InputBuffer;
+    PUCHAR Bitmap = NULL;
+    ULONG i, j;
     ULONG LSh;
+
+    Irp->IoStatus.Information = 0;
 
     // Decode the file object, the only type of opens we accept are
     // user volume opens.
     Ccb = (PtrUDFCCB)(IrpSp->FileObject->FsContext2);
     if(!Ccb) {
         UDFPrintErr(("  !Ccb\n"));
-        Irp->IoStatus.Information = 0;
         Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
         return STATUS_INVALID_PARAMETER;
     }
     Fcb = Ccb->Fcb;
     Vcb = Fcb->Vcb;
 
+    if(Vcb != (PVCB)Fcb || !(Ccb->CCBFlags & UDF_CCB_VOLUME_OPEN)) {
+        UDFPrintErr(("  !Volume\n"));
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
     InputBufferLength = IrpSp->Parameters.FileSystemControl.InputBufferLength;
     OutputBufferLength = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
-
-    OutputBuffer = (PVOLUME_BITMAP_BUFFER)UDFGetCallersBuffer(IrpContext, Irp);
-    if(!OutputBuffer)
-        return STATUS_INVALID_USER_BUFFER;
+    InputBuffer = (PSTARTING_LCN_INPUT_BUFFER)IrpSp->Parameters.FileSystemControl.Type3InputBuffer;
+    OutputBuffer = (PVOLUME_BITMAP_BUFFER)Irp->UserBuffer;
 
     // Check for a minimum length on the input and output buffers.
     if ((InputBufferLength < sizeof(STARTING_LCN_INPUT_BUFFER)) ||
         (OutputBufferLength < sizeof(VOLUME_BITMAP_BUFFER))) {
 
-        UDFUnlockCallersBuffer(IrpContext, Irp, OutputBuffer);
-        Irp->IoStatus.Information = 0;
         Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
         return STATUS_BUFFER_TOO_SMALL;
     }
 
-    //  Check if a starting cluster was specified.
-    TotalClusters = Vcb->FSBM_BitCount;
-    StartingLcn = ((PSTARTING_LCN_INPUT_BUFFER)IrpSp->Parameters.FileSystemControl.Type3InputBuffer)->StartingLcn;
+    _SEH2_TRY {
+        if (Irp->RequestorMode != KernelMode) {
+            ProbeForRead(InputBuffer, InputBufferLength, sizeof(UCHAR));
+            ProbeForWrite(OutputBuffer, OutputBufferLength, sizeof(UCHAR));
+        }
+        StartingLcn = InputBuffer->StartingLcn;
+        RC = STATUS_SUCCESS;
+    } _SEH2_EXCEPT(Irp->RequestorMode != KernelMode ? EXCEPTION_EXECUTE_HANDLER: EXCEPTION_CONTINUE_SEARCH) {
+        RC = STATUS_INVALID_USER_BUFFER;
+    } _SEH2_END;
+    if(!NT_SUCCESS(RC)) {
+        Irp->IoStatus.Status = RC;
+        return RC;
+    }
 
-    if (StartingLcn.HighPart || StartingLcn.LowPart >= TotalClusters) {
+    UDFAcquireResourceShared(&(Vcb->VCBResource), TRUE);
 
-        UDFUnlockCallersBuffer(IrpContext, Irp, OutputBuffer);
-        Irp->IoStatus.Information = 0;
-        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
-        return STATUS_INVALID_PARAMETER;
+    //  Our bitmap has a bit for each physical block, the clusters are logical blocks
+    LSh = Vcb->LB2B_Bits;
+    TotalClusters = Vcb->FSBM_BitCount >> LSh;
 
+    if(!(Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_MOUNTED)) {
+        RC = STATUS_VOLUME_DISMOUNTED;
+    } else if(!Vcb->FSBM_Bitmap) {
+        RC = STATUS_INVALID_DEVICE_REQUEST;
+    } else if(StartingLcn.HighPart || StartingLcn.LowPart >= TotalClusters) {
+        RC = STATUS_INVALID_PARAMETER;
     } else {
 
         StartingCluster = StartingLcn.LowPart & ~7;
-    }
-
-    OutputBufferLength -= FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer);
-    DesiredClusters = TotalClusters - StartingCluster;
-
-    if (OutputBufferLength < (DesiredClusters + 7) / 8) {
-
-        BytesToCopy = OutputBufferLength;
-//        RC = STATUS_BUFFER_OVERFLOW;
-
-    } else {
-
+        DesiredClusters = TotalClusters - StartingCluster;
         BytesToCopy = (DesiredClusters + 7) / 8;
-//        RC = STATUS_SUCCESS;
-    }
-
-    UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE );
-
-    _SEH2_TRY {
-
-        //  Fill in the fixed part of the output buffer
-        OutputBuffer->StartingLcn.QuadPart = StartingCluster;
-        OutputBuffer->BitmapSize.QuadPart = DesiredClusters;
-
-        RtlZeroMemory( &OutputBuffer->Buffer[0], BytesToCopy );
-        lim = BytesToCopy * 8;
-        FSBM = (PULONG)(Vcb->FSBM_Bitmap);
-        LSh = Vcb->LB2B_Bits;
-//        Dest = (PULONG)(&OutputBuffer->Buffer[0]);
-
-        for(i=StartingCluster & ~7; i<lim; i++) {
-            if(UDFGetFreeBit(FSBM, i<<LSh))
-                UDFSetFreeBit(FSBM, i);
+        if (BytesToCopy > OutputBufferLength - FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer)) {
+            BytesToCopy = OutputBufferLength - FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer);
+            RC = STATUS_BUFFER_OVERFLOW;
         }
 
-    } _SEH2_EXCEPT(UDFExceptionFilter(IrpContext, _SEH2_GetExceptionInformation())) {
-
-        BrutePoint();
-        UDFPrintErr(("UDFGetVolumeBitmap: Exception\n"));
-//        UDFUnlockCallersBuffer(IrpContext, Irp, OutputBuffer);
-        BrutePoint();
-//        RC = UDFExceptionHandler(IrpContext, Irp);
-        UDFReleaseResource(&(Vcb->VCBResource));
-        UDFUnlockCallersBuffer(IrpContext, Irp, OutputBuffer);
-
-        Irp->IoStatus.Information = 0;
-        Irp->IoStatus.Status = STATUS_INVALID_USER_BUFFER;
-        return STATUS_INVALID_USER_BUFFER;
-    } _SEH2_END;
+        //  The caller's memory is not touched while the resource is held
+        Bitmap = (PUCHAR)MyAllocatePool__(PagedPool, BytesToCopy);
+        if(!Bitmap) {
+            RC = STATUS_INSUFFICIENT_RESOURCES;
+        } else {
+            //  A bit is set if a part of the cluster is in use
+            RtlZeroMemory(Bitmap, BytesToCopy);
+            for(i=0; i<min(DesiredClusters, BytesToCopy*8); i++) {
+                for(j=0; j<(1UL<<LSh); j++) {
+                    if(UDFGetUsedBit(Vcb->FSBM_Bitmap, ((StartingCluster+i)<<LSh)+j)) {
+                        Bitmap[i>>3] |= (UCHAR)(1<<(i&7));
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     UDFReleaseResource(&(Vcb->VCBResource));
 
-    UDFUnlockCallersBuffer(IrpContext, Irp, OutputBuffer);
-    Irp->IoStatus.Information = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer) +
-                                BytesToCopy;
-    Irp->IoStatus.Status = STATUS_SUCCESS;
+    if(Bitmap) {
+        _SEH2_TRY {
+            OutputBuffer->StartingLcn.QuadPart = StartingCluster;
+            OutputBuffer->BitmapSize.QuadPart = DesiredClusters;
+            RtlCopyMemory(&OutputBuffer->Buffer[0], Bitmap, BytesToCopy);
+            Irp->IoStatus.Information = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer) + BytesToCopy;
+        } _SEH2_EXCEPT(Irp->RequestorMode != KernelMode ? EXCEPTION_EXECUTE_HANDLER: EXCEPTION_CONTINUE_SEARCH) {
+            RC = STATUS_INVALID_USER_BUFFER;
+        } _SEH2_END;
+        MyFreePool__(Bitmap);
+    }
 
-    return STATUS_SUCCESS;
-
-
+    Irp->IoStatus.Status = RC;
+    return RC;
 } // end UDFGetVolumeBitmap()
 
 
@@ -2240,6 +2258,8 @@ UDFGetRetrievalPointers(
 
     LARGE_INTEGER StartingVcn;
     int64 AllocationSize;
+    int64 NextOffset;
+    KPROCESSOR_MODE ProbeMode;
 
     PEXTENT_MAP SubMapping = NULL;
     ULONG SubExtInfoSz;
@@ -2267,15 +2287,15 @@ UDFGetRetrievalPointers(
     InputBufferLength = IrpSp->Parameters.FileSystemControl.InputBufferLength;
     OutputBufferLength = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
 
-    //OutputBuffer = (PRETRIEVAL_POINTERS_BUFFER)UDFGetCallersBuffer( IrpContext, Irp );
-    if(Special) {
+    //  Our own device control requests are buffered, the file system control is not
+    if(IrpSp->MajorFunction == IRP_MJ_DEVICE_CONTROL) {
         OutputBuffer = (PRETRIEVAL_POINTERS_BUFFER)Irp->AssociatedIrp.SystemBuffer;
+        InputBuffer = (PSTARTING_VCN_INPUT_BUFFER)OutputBuffer;
+        ProbeMode = KernelMode;
     } else {
         OutputBuffer = (PRETRIEVAL_POINTERS_BUFFER)Irp->UserBuffer;
-    }
-    InputBuffer = (PSTARTING_VCN_INPUT_BUFFER)IrpSp->Parameters.FileSystemControl.Type3InputBuffer;
-    if(!InputBuffer) {
-        InputBuffer = (PSTARTING_VCN_INPUT_BUFFER)OutputBuffer;
+        InputBuffer = (PSTARTING_VCN_INPUT_BUFFER)IrpSp->Parameters.FileSystemControl.Type3InputBuffer;
+        ProbeMode = Irp->RequestorMode;
     }
 
     _SEH2_TRY {
@@ -2290,15 +2310,15 @@ UDFGetRetrievalPointers(
 
         _SEH2_TRY {
 
-            if (Irp->RequestorMode != KernelMode) {
-                ProbeForRead( IrpSp->Parameters.FileSystemControl.Type3InputBuffer,
+            if (ProbeMode != KernelMode) {
+                ProbeForRead( InputBuffer,
                               InputBufferLength,
                               sizeof(UCHAR) );
                 ProbeForWrite( OutputBuffer, OutputBufferLength, sizeof(UCHAR) );
             }
             StartingVcn = InputBuffer->StartingVcn;
 
-        } _SEH2_EXCEPT(Irp->RequestorMode != KernelMode ? EXCEPTION_EXECUTE_HANDLER: EXCEPTION_CONTINUE_SEARCH) {
+        } _SEH2_EXCEPT(ProbeMode != KernelMode ? EXCEPTION_EXECUTE_HANDLER: EXCEPTION_CONTINUE_SEARCH) {
 
             RC = _SEH2_GetExceptionCode();
             RC = FsRtlIsNtstatusExpected(RC) ?
@@ -2334,36 +2354,49 @@ UDFGetRetrievalPointers(
         }
 
         SubExtInfoSz = (OutputBufferLength - FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents[0])) / (sizeof(LARGE_INTEGER)*2);
-        // re-use AllocationSize as NextVcn
+        // the caller comes back for more if there are really that many
+        SubExtInfoSz = min(SubExtInfoSz, 0x10000);
         RC = UDFReadFileLocation__(Vcb, FileInfo, StartingVcn.QuadPart << LBSh,
-                                   &SubMapping, &SubExtInfoSz, &AllocationSize);
+                                   &SubMapping, &SubExtInfoSz, &NextOffset);
         if(!NT_SUCCESS(RC))
             try_return(RC);
 
-        OutputBuffer->ExtentCount = SubExtInfoSz;
-        OutputBuffer->StartingVcn = StartingVcn;
-        for(i=0; i<SubExtInfoSz; i++) {
-            // assume, that
-            // for not-allocated extents we have start Lba = -1
-            // for not-recorded extents start Lba.LowPart contains real Lba, Lba.HighPart = 0x80000000
-            // for recorded extents Lba.LowPart contains real Lba, Lba.HighPart = 0
-            if(SubMapping[i].extLocation == LBA_NOT_ALLOCATED) {
-                OutputBuffer->Extents[i].Lcn.QuadPart = (int64)(-1);
-            } else
-            if(SubMapping[i].extLocation & 0x80000000) {
-                OutputBuffer->Extents[i].Lcn.LowPart = (SubMapping[i].extLocation & 0x7fffffff) >> L2BSh;
-                OutputBuffer->Extents[i].Lcn.HighPart = 0x80000000;
-            } else {
-                OutputBuffer->Extents[i].Lcn.LowPart = SubMapping[i].extLocation >> L2BSh;
-                OutputBuffer->Extents[i].Lcn.HighPart = 0;
-            }
-            // alignment for last sector
-            SubMapping[i].extLength += LBS-1;
-            StartingVcn.QuadPart += SubMapping[i].extLength   >> LBSh;
-            OutputBuffer->Extents[i].NextVcn = StartingVcn;
-        }
+        _SEH2_TRY {
 
-        Irp->IoStatus.Information = FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents[0]) + i * sizeof(LARGE_INTEGER) * 2;
+            OutputBuffer->ExtentCount = SubExtInfoSz;
+            OutputBuffer->StartingVcn = StartingVcn;
+            for(i=0; i<SubExtInfoSz; i++) {
+                // assume, that
+                // for not-allocated extents we have start Lba = -1
+                // for not-recorded extents start Lba.LowPart contains real Lba, Lba.HighPart = 0x80000000
+                // for recorded extents Lba.LowPart contains real Lba, Lba.HighPart = 0
+                if(SubMapping[i].extLocation == LBA_NOT_ALLOCATED) {
+                    OutputBuffer->Extents[i].Lcn.QuadPart = (int64)(-1);
+                } else
+                if(SubMapping[i].extLocation & 0x80000000) {
+                    OutputBuffer->Extents[i].Lcn.LowPart = (SubMapping[i].extLocation & 0x7fffffff) >> L2BSh;
+                    OutputBuffer->Extents[i].Lcn.HighPart = 0x80000000;
+                } else {
+                    OutputBuffer->Extents[i].Lcn.LowPart = SubMapping[i].extLocation >> L2BSh;
+                    OutputBuffer->Extents[i].Lcn.HighPart = 0;
+                }
+                // alignment for last sector
+                SubMapping[i].extLength += LBS-1;
+                StartingVcn.QuadPart += SubMapping[i].extLength   >> LBSh;
+                OutputBuffer->Extents[i].NextVcn = StartingVcn;
+            }
+
+            Irp->IoStatus.Information = FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents[0]) + i * sizeof(LARGE_INTEGER) * 2;
+
+            //  The buffer has no room for the rest
+            if (StartingVcn.QuadPart < (AllocationSize >> LBSh))
+                RC = STATUS_BUFFER_OVERFLOW;
+
+        } _SEH2_EXCEPT(ProbeMode != KernelMode ? EXCEPTION_EXECUTE_HANDLER: EXCEPTION_CONTINUE_SEARCH) {
+
+            Irp->IoStatus.Information = 0;
+            RC = STATUS_INVALID_USER_BUFFER;
+        } _SEH2_END;
 
 try_exit:   NOTHING;
     } _SEH2_FINALLY {
@@ -2440,10 +2473,10 @@ UDFIsVolumeDirty(
     if(Vcb->origIntegrityType == INTEGRITY_TYPE_OPEN) {
         UDFPrint(("  Dirty\n"));
         (*VolumeState) |= VOLUME_IS_DIRTY;
-        Irp->IoStatus.Information = sizeof(ULONG);
     } else {
         UDFPrint(("  Clean\n"));
     }
+    Irp->IoStatus.Information = sizeof(ULONG);
     Irp->IoStatus.Status = STATUS_SUCCESS;
 
     return STATUS_SUCCESS;
@@ -2482,22 +2515,25 @@ UDFInvalidateVolumes(
 
     //  Check for the correct security access.
     //  The caller must have the SeTcbPrivilege.
-    if (IrpSp->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL &&
-        IrpSp->MinorFunction == IRP_MN_USER_FS_REQUEST &&
-        IrpSp->Parameters.FileSystemControl.FsControlCode == FSCTL_INVALIDATE_VOLUMES &&
-        !SeSinglePrivilegeCheck( TcbPrivilege, UserMode )) {
+    if (!SeSinglePrivilegeCheck( TcbPrivilege, UserMode )) {
         UDFPrintErr(("UDFInvalidateVolumes: STATUS_PRIVILEGE_NOT_HELD\n"));
         Irp->IoStatus.Status = STATUS_PRIVILEGE_NOT_HELD;
         return STATUS_PRIVILEGE_NOT_HELD;
     }
     //  Try to get a pointer to the device object from the handle passed in.
-    if (IrpSp->Parameters.FileSystemControl.InputBufferLength != sizeof( HANDLE )) {
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if (IoIs32bitProcess(Irp) &&
+        IrpSp->Parameters.FileSystemControl.InputBufferLength == sizeof( LONG )) {
+        Handle = LongToHandle(*((PLONG) Irp->AssociatedIrp.SystemBuffer));
+    } else
+#endif
+    if (IrpSp->Parameters.FileSystemControl.InputBufferLength == sizeof( HANDLE )) {
+        Handle = *((PHANDLE) Irp->AssociatedIrp.SystemBuffer);
+    } else {
         UDFPrintErr(("UDFInvalidateVolumes: STATUS_INVALID_PARAMETER\n"));
         Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
         return STATUS_INVALID_PARAMETER;
     }
-
-    Handle = *((PHANDLE) Irp->AssociatedIrp.SystemBuffer);
 
     RC = ObReferenceObjectByHandle( Handle,
                                     0,
@@ -2517,6 +2553,13 @@ UDFInvalidateVolumes(
 
     //  Grab the DeviceObject from the FileObject.
     DeviceToMarkBad = FileToMarkBad->DeviceObject;
+
+    //  Only the device of a volume has one
+    if (!DeviceToMarkBad->Vpb) {
+        UDFPrintErr(("UDFInvalidateVolumes: no volume\n"));
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
 
     //  Create a new Vpb for this device so that any new opens will mount
     //  a new volume.
@@ -2570,7 +2613,7 @@ UDFInvalidateVolumes(
                 if(!Buf) {
                     UDFPrintErr(("UDFInvalidateVolumes: STATUS_INSUFFICIENT_RESOURCES (2)\n"));
                     UDFReleaseResource(&(Vcb->VCBResource));
-                    MyFreePool__(NewVpb);
+                    UDFReleaseResource( &(UDFGlobalData.GlobalDataResource) );
                     Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
                     return STATUS_INSUFFICIENT_RESOURCES;
                 }

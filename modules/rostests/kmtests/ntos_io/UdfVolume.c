@@ -9,6 +9,7 @@
 #include <ntifs.h>
 #include <ntdddisk.h>
 #include <ntddcdrm.h>
+#include <ntddscsi.h>
 
 /* Exported by ntoskrnl but not by every import library kmtest_drv links with */
 typedef NTSTATUS (NTAPI *PFN_IO_CREATE_DRIVER)(PUNICODE_STRING, PDRIVER_INITIALIZE);
@@ -49,6 +50,10 @@ typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
 /* A file with this many blocks, each with an own block of allocation descriptors */
 #define FRAG_COUNT      400
 #define ROOT_FILES      4
+
+/* These blocks are free in the test of the bitmap */
+#define FREE_LBN        908
+#define FREE_COUNT      10
 
 /* The virtual partition of a CD-R */
 #define VAT_LBN         (BLOCK_COUNT - 1 - PART_START)
@@ -92,6 +97,11 @@ typedef VOID (NTAPI *PFN_IO_DELETE_DRIVER)(PDRIVER_OBJECT);
 
 #define FID_DIRECTORY   2
 #define FID_PARENT      8
+
+/* The own requests of our driver */
+#define IOCTL_UDF_SET_NOTIFICATION_EVENT    CTL_CODE(0x911, 0x000c, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_UDF_IS_VOLUME_JUST_MOUNTED    CTL_CODE(0x911, 0x000d, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_UDF_SET_OPTIONS               CTL_CODE(0x911, 0x000f, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 static PDRIVER_OBJECT TestDriverObject;
 static PDEVICE_OBJECT DiskDevice;
@@ -1390,6 +1400,240 @@ TestShareAccess(VOID)
     DismountVolume();
 }
 
+/* The bits of the clusters that are not in the expected state */
+static
+ULONG
+CountWrongClusters(
+    _In_ PVOLUME_BITMAP_BUFFER Bitmap,
+    _In_ ULONG Count)
+{
+    ULONG i, Cluster, Wrong = 0;
+    BOOLEAN Free;
+
+    for (i = 0; i < Count; i++)
+    {
+        Cluster = (ULONG)Bitmap->StartingLcn.QuadPart + i;
+        Free = Cluster >= PART_START + FREE_LBN && Cluster < PART_START + FREE_LBN + FREE_COUNT;
+        if (((Bitmap->Buffer[i / 8] >> (i % 8)) & 1) == Free)
+            Wrong++;
+    }
+    return Wrong;
+}
+
+static
+VOID
+TestBitmap(
+    _In_ HANDLE Volume)
+{
+    ULONG Size = FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer) + BLOCK_COUNT / 8 + 8;
+    PVOLUME_BITMAP_BUFFER Bitmap;
+    STARTING_LCN_INPUT_BUFFER Start;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE File;
+    NTSTATUS Status;
+    ULONG i, Wrong;
+
+    Bitmap = ExAllocatePoolWithTag(PagedPool, Size, 'tseT');
+    if (skip(Bitmap != NULL, "Out of memory\n"))
+        return;
+
+    /* Asking must not change the answer */
+    for (i = 0; i < 2; i++)
+    {
+        RtlFillMemory(Bitmap, Size, 0x55);
+        Start.StartingLcn.QuadPart = 0;
+        Status = ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, FSCTL_GET_VOLUME_BITMAP,
+                                 &Start, sizeof(Start), Bitmap, Size);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok(Bitmap->StartingLcn.QuadPart == 0, "Starts at %I64d\n", Bitmap->StartingLcn.QuadPart);
+        ok(Bitmap->BitmapSize.QuadPart >= PART_START + PART_LENGTH && Bitmap->BitmapSize.QuadPart < BLOCK_COUNT + 32,
+           "%I64d clusters\n", Bitmap->BitmapSize.QuadPart);
+        Wrong = CountWrongClusters(Bitmap, PART_START + PART_LENGTH);
+        ok(Wrong == 0, "Call %lu: %lu clusters are wrong\n", i, Wrong);
+    }
+
+    /* A part of it, from the middle of a byte */
+    RtlFillMemory(Bitmap, Size, 0x55);
+    Start.StartingLcn.QuadPart = PART_START + FREE_LBN + 3;
+    Status = ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, FSCTL_GET_VOLUME_BITMAP,
+                             &Start, sizeof(Start), Bitmap, sizeof(*Bitmap));
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(Bitmap->StartingLcn.QuadPart == ((PART_START + FREE_LBN + 3) & ~7), "Starts at %I64d\n", Bitmap->StartingLcn.QuadPart);
+    Wrong = CountWrongClusters(Bitmap, 8);
+    ok(Wrong == 0, "%lu clusters are wrong\n", Wrong);
+
+    Start.StartingLcn.QuadPart = 0;
+    Status = ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, FSCTL_GET_VOLUME_BITMAP,
+                             &Start, sizeof(Start), Bitmap, sizeof(*Bitmap));
+    ok_eq_hex(Status, STATUS_BUFFER_OVERFLOW);
+    ok(Bitmap->BitmapSize.QuadPart >= PART_START + PART_LENGTH, "%I64d clusters\n", Bitmap->BitmapSize.QuadPart);
+    ExFreePoolWithTag(Bitmap, 'tseT');
+
+    /* Only a volume has one */
+    Status = OpenFile(&File, L"\\Device\\KmtestUdfDisc\\ONE.TXT", GENERIC_READ, FILE_OPEN);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        UCHAR Small[64];
+
+        Start.StartingLcn.QuadPart = 0;
+        Status = ZwFsControlFile(File, NULL, NULL, NULL, &IoStatusBlock, FSCTL_GET_VOLUME_BITMAP,
+                                 &Start, sizeof(Start), Small, sizeof(Small));
+        ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+        ZwClose(File);
+    }
+}
+
+static
+VOID
+TestExtents(VOID)
+{
+    UCHAR Buffer[FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents) + 4 * 2 * sizeof(LARGE_INTEGER)];
+    PRETRIEVAL_POINTERS_BUFFER Extents = (PRETRIEVAL_POINTERS_BUFFER)Buffer;
+    STARTING_VCN_INPUT_BUFFER Start;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE File;
+    NTSTATUS Status;
+
+    Status = OpenFile(&File, L"\\Device\\KmtestUdfDisc\\TWO.BIN", GENERIC_READ, FILE_OPEN);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    Start.StartingVcn.QuadPart = 0;
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    Status = ZwFsControlFile(File, NULL, NULL, NULL, &IoStatusBlock, FSCTL_GET_RETRIEVAL_POINTERS,
+                             &Start, sizeof(Start), Extents, sizeof(*Extents));
+    ok_eq_hex(Status, STATUS_BUFFER_OVERFLOW);
+    ok_eq_ulong(Extents->ExtentCount, 1UL);
+    ok(Extents->Extents[0].Lcn.QuadPart == PART_START + TWO_DATA1_LBN, "At %I64d\n", Extents->Extents[0].Lcn.QuadPart);
+
+    Status = ZwFsControlFile(File, NULL, NULL, NULL, &IoStatusBlock, FSCTL_GET_RETRIEVAL_POINTERS,
+                             &Start, sizeof(Start), Extents, sizeof(Buffer));
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(Extents->ExtentCount, 2UL);
+    ok(Extents->Extents[1].Lcn.QuadPart == PART_START + TWO_DATA2_LBN, "At %I64d\n", Extents->Extents[1].Lcn.QuadPart);
+    ZwClose(File);
+}
+
+static
+NTSTATUS
+SendModeSelect(
+    _In_ HANDLE Volume,
+    _In_ UCHAR Page,
+    _In_ ULONG_PTR Offset)
+{
+    struct
+    {
+        SCSI_PASS_THROUGH Spt;
+        UCHAR Data[16];
+    } Request;
+    IO_STATUS_BLOCK IoStatusBlock;
+
+    RtlZeroMemory(&Request, sizeof(Request));
+    Request.Spt.Length = sizeof(Request.Spt);
+    Request.Spt.CdbLength = 10;
+    Request.Spt.DataIn = SCSI_IOCTL_DATA_OUT;
+    Request.Spt.DataTransferLength = sizeof(Request.Data);
+    Request.Spt.TimeOutValue = 10;
+    Request.Spt.DataBufferOffset = Offset;
+    Request.Spt.Cdb[0] = 0x55; /* MODE SELECT(10) */
+    Request.Spt.Cdb[8] = sizeof(Request.Data);
+    Request.Data[8] = Page;
+    Request.Data[9] = 6;
+    return ZwDeviceIoControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, IOCTL_SCSI_PASS_THROUGH,
+                                 &Request, sizeof(Request), &Request, sizeof(Request));
+}
+
+/* What programs can ask of the volume, also with wrong lengths and offsets */
+static
+VOID
+TestControlRequests(VOID)
+{
+    UNICODE_STRING DirectoryName = RTL_CONSTANT_STRING(L"\\Device");
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Volume, Directory;
+    ULONG Options[8], Dirty, i;
+    UCHAR Mounted;
+    PUCHAR Bits;
+    NTSTATUS Status;
+
+    trace("Control requests\n");
+    BuildVolume();
+    Bits = PartBlock(BITMAP_LBN) + 24;
+    for (i = FREE_LBN; i < FREE_LBN + FREE_COUNT; i++)
+        Bits[i / 8] |= 1 << (i % 8);
+
+    Status = OpenFile(&Volume, L"\\Device\\KmtestUdfDisc", GENERIC_READ | GENERIC_WRITE, FILE_OPEN);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!NT_SUCCESS(Status))
+        return;
+
+    TestBitmap(Volume);
+    TestExtents();
+
+    Dirty = 0x55555555;
+    Status = ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, FSCTL_IS_VOLUME_DIRTY,
+                             NULL, 0, &Dirty, sizeof(Dirty));
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulongptr(IoStatusBlock.Information, sizeof(Dirty));
+    ok_eq_hex(Dirty, 0UL);
+
+    Status = ZwDeviceIoControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, IOCTL_UDF_IS_VOLUME_JUST_MOUNTED,
+                                   NULL, 0, &Mounted, sizeof(Mounted));
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulongptr(IoStatusBlock.Information, sizeof(Mounted));
+
+    /* This is not an event */
+    InitializeObjectAttributes(&ObjectAttributes, &DirectoryName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = ZwOpenDirectoryObject(&Directory, DIRECTORY_QUERY, &ObjectAttributes);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwDeviceIoControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, IOCTL_UDF_SET_NOTIFICATION_EVENT,
+                                       &Directory, sizeof(Directory), NULL, 0);
+        ok_eq_hex(Status, STATUS_OBJECT_TYPE_MISMATCH);
+        ZwClose(Directory);
+        if (NT_SUCCESS(Status))
+        {
+            /* Before it is used as one */
+            Directory = NULL;
+            ZwDeviceIoControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, IOCTL_UDF_SET_NOTIFICATION_EVENT,
+                                  &Directory, sizeof(Directory), NULL, 0);
+        }
+    }
+
+    /* Only some pages change how the disc is written, then the volume is forgotten */
+    Status = SendModeSelect(Volume, 0x0E, sizeof(SCSI_PASS_THROUGH));
+    ok_eq_hex(Status, STATUS_INVALID_DEVICE_REQUEST);
+    Status = ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, FSCTL_IS_VOLUME_DIRTY,
+                             NULL, 0, &Dirty, sizeof(Dirty));
+    ok_eq_hex(Status, STATUS_SUCCESS);
+
+    /* There is no such data */
+    trace("Wrong lengths\n");
+    Status = ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, FSCTL_IS_PATHNAME_VALID, NULL, 0, NULL, 0);
+    ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+
+    Status = SendModeSelect(Volume, 0x05, 0x70000000);
+    ok_eq_hex(Status, STATUS_INVALID_DEVICE_REQUEST);
+
+    RtlZeroMemory(Options, sizeof(Options));
+    Options[0] = 0x70000000;
+    Status = ZwDeviceIoControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, IOCTL_UDF_SET_OPTIONS,
+                                   Options, sizeof(Options), NULL, 0);
+    ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+
+    Status = SendModeSelect(Volume, 0x05, sizeof(SCSI_PASS_THROUGH));
+    ok_eq_hex(Status, STATUS_INVALID_DEVICE_REQUEST);
+    Status = ZwFsControlFile(Volume, NULL, NULL, NULL, &IoStatusBlock, FSCTL_IS_VOLUME_DIRTY,
+                             NULL, 0, &Dirty, sizeof(Dirty));
+    ok_eq_hex(Status, STATUS_VOLUME_DISMOUNTED);
+
+    ZwClose(Volume);
+}
+
 START_TEST(UdfVolume)
 {
     static const UCHAR EvenName[] = { 16, 0, 'M', 0, 'a', 0, 'n', 0 };
@@ -1525,6 +1769,8 @@ START_TEST(UdfVolume)
     Put32(Desc, 452, FSD_LBN);
     SetTag(Desc, TAG_FSD, FSD_LBN, 512);
     TestRefused("File set loop");
+
+    TestControlRequests();
 
     /* The volume is still fine */
     TestGoodVolume();

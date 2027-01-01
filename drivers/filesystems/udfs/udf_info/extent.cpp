@@ -2932,6 +2932,7 @@ UDFReadExtentLocation(
         } else {
             SubExtInfo->extLocation = Lba;
         }
+        SubExtInfo++;
         (*_SubExtInfoSz)++;
         SubExtInfoSz--;
         NextOffset += to_read;

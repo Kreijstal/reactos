@@ -60,6 +60,189 @@ typedef struct _QUERY_PATH_RESPONSE {
 #endif*/
 
 
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+// The requests of a 32-bit program
+typedef struct _UDF_PASS_THROUGH32 {
+    USHORT Length;
+    UCHAR ScsiStatus;
+    UCHAR PathId;
+    UCHAR TargetId;
+    UCHAR Lun;
+    UCHAR CdbLength;
+    UCHAR SenseInfoLength;
+    UCHAR DataIn;
+    ULONG DataTransferLength;
+    ULONG TimeOutValue;
+    ULONG DataBuffer;           // offset or address
+    ULONG SenseInfoOffset;
+    UCHAR Cdb[16];
+} UDF_PASS_THROUGH32, *PUDF_PASS_THROUGH32;
+#endif
+
+/*
+    Finds the command of a SCSI pass-through request and the data that goes
+    with it. Returns NULL if the request is not complete. The data can be at
+    an address of the caller, which is not checked here.
+ */
+static
+PCDB
+UDFGetPassThroughCdb(
+    IN PIRP Irp,
+    OUT PUCHAR* Data,
+    OUT PULONG DataLength
+    )
+{
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG InputLength = IrpSp->Parameters.DeviceIoControl.InputBufferLength;
+    PVOID Buffer = Irp->AssociatedIrp.SystemBuffer;
+    ULONG_PTR Location;
+    PCDB Cdb;
+
+    *Data = NULL;
+    *DataLength = 0;
+    if(!Buffer)
+        return NULL;
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if(IoIs32bitProcess(Irp)) {
+        PUDF_PASS_THROUGH32 Request = (PUDF_PASS_THROUGH32)Buffer;
+
+        if(InputLength < sizeof(*Request))
+            return NULL;
+        Cdb = (PCDB)Request->Cdb;
+        Location = Request->DataBuffer;
+        *DataLength = Request->DataTransferLength;
+    } else
+#endif
+    if(IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_SCSI_PASS_THROUGH_DIRECT) {
+        PSCSI_PASS_THROUGH_DIRECT Request = (PSCSI_PASS_THROUGH_DIRECT)Buffer;
+
+        if(InputLength < sizeof(*Request))
+            return NULL;
+        Cdb = (PCDB)Request->Cdb;
+        Location = (ULONG_PTR)Request->DataBuffer;
+        *DataLength = Request->DataTransferLength;
+    } else {
+        PSCSI_PASS_THROUGH Request = (PSCSI_PASS_THROUGH)Buffer;
+
+        if(InputLength < sizeof(*Request))
+            return NULL;
+        Cdb = (PCDB)Request->Cdb;
+        Location = Request->DataBufferOffset;
+        *DataLength = Request->DataTransferLength;
+    }
+
+    if(IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_SCSI_PASS_THROUGH_DIRECT) {
+        *Data = (PUCHAR)Location;
+    } else if(Location < InputLength) {
+        *Data = (PUCHAR)Buffer + Location;
+        *DataLength = min(*DataLength, InputLength - (ULONG)Location);
+    } else {
+        *DataLength = 0;
+    }
+    return Cdb;
+} // end UDFGetPassThroughCdb()
+
+/*
+    Whether a MODE SELECT command changes how the disc is written
+ */
+static
+BOOLEAN
+UDFIsUnsafeModeSelect(
+    IN PIRP Irp,
+    IN PUCHAR Data,
+    IN ULONG DataLength,
+    IN ULONG HeaderLength       // 4 or 8
+    )
+{
+    BOOLEAN Direct = (IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.IoControlCode ==
+                      IOCTL_SCSI_PASS_THROUGH_DIRECT);
+    UCHAR Header[8];
+    UCHAR Page = 0;
+    ULONG PageOffset;
+    BOOLEAN Found = FALSE;
+
+    if(!Data || DataLength <= HeaderLength)
+        return FALSE;
+
+    _SEH2_TRY {
+        if(Direct && Irp->RequestorMode != KernelMode)
+            ProbeForRead(Data, DataLength, sizeof(UCHAR));
+        RtlCopyMemory(Header, Data, HeaderLength);
+        // the block descriptors are between the header and the page
+        PageOffset = HeaderLength +
+                     (HeaderLength == 4 ? Header[3] : ((Header[6] << 8) | Header[7]));
+        if(PageOffset < DataLength) {
+            Page = Data[PageOffset] & 0x3f;
+            Found = TRUE;
+        }
+    } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+        // the driver below can't read it either
+        Found = FALSE;
+    } _SEH2_END;
+
+    return Found && (Page == MODE_PAGE_MRW2 ||
+                     Page == MODE_PAGE_WRITE_PARAMS ||
+                     Page == MODE_PAGE_MRW);
+} // end UDFIsUnsafeModeSelect()
+
+/*
+    Sets or removes the event that is signaled when a volume has been mounted
+ */
+static
+NTSTATUS
+UDFSetMountEvent(
+    IN PIRP Irp
+    )
+{
+    ULONG InputLength = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.InputBufferLength;
+    PVOID Buffer = Irp->AssociatedIrp.SystemBuffer;
+    PKEVENT Event = NULL;
+    HANDLE Handle;
+    NTSTATUS RC;
+
+#if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
+    if(IoIs32bitProcess(Irp)) {
+        if(!Buffer || InputLength != sizeof(LONG))
+            return STATUS_INVALID_PARAMETER;
+        Handle = LongToHandle(*(PLONG)Buffer);
+    } else
+#endif
+    {
+        if(!Buffer || InputLength != sizeof(HANDLE))
+            return STATUS_INVALID_PARAMETER;
+        Handle = *(PHANDLE)Buffer;
+    }
+
+    if(Handle) {
+        RC = ObReferenceObjectByHandle(Handle,
+                                       EVENT_MODIFY_STATE,
+                                       *ExEventObjectType,
+                                       UserMode,
+                                       (PVOID*)&Event,
+                                       NULL);
+        if(!NT_SUCCESS(RC))
+            return RC;
+    }
+
+    // a mount uses the event with this resource held
+    UDFAcquireResourceExclusive(&(UDFGlobalData.GlobalDataResource), TRUE);
+    if((Event != NULL) == (UDFGlobalData.MountEvent != NULL)) {
+        RC = STATUS_INVALID_PARAMETER;
+    } else {
+        PKEVENT OldEvent = UDFGlobalData.MountEvent;
+
+        UDFGlobalData.MountEvent = Event;
+        Event = OldEvent;
+        RC = STATUS_SUCCESS;
+    }
+    UDFReleaseResource(&(UDFGlobalData.GlobalDataResource));
+
+    if(Event)
+        ObDereferenceObject(Event);
+    return RC;
+} // end UDFSetMountEvent()
+
 /*************************************************************************
 *
 * Function: UDFDeviceControl()
@@ -168,8 +351,8 @@ UDFCommonDeviceControl(
     UCHAR                   ScsiCommand;
     PPREVENT_MEDIA_REMOVAL_USER_IN Buf = NULL;    // FSD buffer
     PCDB                    Cdb;
-    PCHAR                   CdbData;
-    PCHAR                   ModeSelectData;
+    PUCHAR                  CdbData;
+    ULONG                   CdbDataLength;
 
     UDFPrint(("UDFCommonDeviceControl\n"));
 
@@ -188,7 +371,6 @@ UDFCommonDeviceControl(
 
         if(FSDevObj) {
             switch (IoControlCode) {
-            case IOCTL_UDF_DISABLE_DRIVER:
             case IOCTL_UDF_INVALIDATE_VOLUMES:
             case IOCTL_UDF_SET_NOTIFICATION_EVENT:
 #ifndef UDF_READ_ONLY_BUILD
@@ -205,7 +387,9 @@ UDFCommonDeviceControl(
             Ccb = (PtrUDFCCB)(FileObject->FsContext2);
             if(!Ccb) {
                 UDFPrint(("  !Ccb\n"));
-                goto ioctl_do_default;
+                CompleteIrp = TRUE;
+                Irp->IoStatus.Information = 0;
+                try_return(RC = STATUS_INVALID_PARAMETER);
             }
             ASSERT(Ccb);
             Fcb = Ccb->Fcb;
@@ -331,21 +515,9 @@ UDFCommonDeviceControl(
         case IOCTL_SCSI_PASS_THROUGH_DIRECT:
         case IOCTL_SCSI_PASS_THROUGH:
 
-            if(!Irp->AssociatedIrp.SystemBuffer)
+            Cdb = UDFGetPassThroughCdb(Irp, &CdbData, &CdbDataLength);
+            if(!Cdb)
                 goto ioctl_do_default;
-
-            if(IoControlCode == IOCTL_SCSI_PASS_THROUGH_DIRECT) {
-                Cdb = (PCDB)&(((PSCSI_PASS_THROUGH_DIRECT)(Irp->AssociatedIrp.SystemBuffer))->Cdb);
-                CdbData = (PCHAR)(((PSCSI_PASS_THROUGH_DIRECT)(Irp->AssociatedIrp.SystemBuffer))->DataBuffer);
-            } else {
-                Cdb = (PCDB)&(((PSCSI_PASS_THROUGH)(Irp->AssociatedIrp.SystemBuffer))->Cdb);
-                if(((PSCSI_PASS_THROUGH)(Irp->AssociatedIrp.SystemBuffer))->DataBufferOffset) {
-                    CdbData = ((PCHAR)Cdb) +
-                              ((PSCSI_PASS_THROUGH)(Irp->AssociatedIrp.SystemBuffer))->DataBufferOffset;
-                } else {
-                    CdbData = NULL;
-                }
-            }
             ScsiCommand = Cdb->CDB6.OperationCode;
 
             if(ScsiCommand == SCSIOP_WRITE_CD) {
@@ -367,29 +539,14 @@ UDFCommonDeviceControl(
             }
 
             switch(ScsiCommand) {
-            case SCSIOP_MODE_SELECT: {
-//                PMODE_PARAMETER_HEADER ParamHdr = (PMODE_PARAMETER_HEADER)CdbData;
-                ModeSelectData = CdbData+4;
-                switch(ModeSelectData[0]) {
-                case MODE_PAGE_MRW2:
-                case MODE_PAGE_WRITE_PARAMS:
-                case MODE_PAGE_MRW:
-                    UDFPrint(("Unsafe MODE_SELECT_6 via pass-through (%2.2x)\n", ModeSelectData[0]));
+            case SCSIOP_MODE_SELECT:
+            case SCSIOP_MODE_SELECT10:
+                if(UDFIsUnsafeModeSelect(Irp, CdbData, CdbDataLength,
+                                         ScsiCommand == SCSIOP_MODE_SELECT ? 4 : 8)) {
+                    UDFPrint(("Unsafe MODE_SELECT via pass-through (%2.2x)\n", ScsiCommand));
                     goto unsafe_direct_scsi_cmd;
                 }
-                break; }
-
-            case SCSIOP_MODE_SELECT10: {
-//                PMODE_PARAMETER_HEADER10 ParamHdr = (PMODE_PARAMETER_HEADER10)CdbData;
-                ModeSelectData = CdbData+8;
-                switch(ModeSelectData[0]) {
-                case MODE_PAGE_MRW2:
-                case MODE_PAGE_WRITE_PARAMS:
-                case MODE_PAGE_MRW:
-                    UDFPrint(("Unsafe MODE_SELECT_10 via pass-through (%2.2x)\n", ModeSelectData[0]));
-                    goto unsafe_direct_scsi_cmd;
-                }
-                break; }
+                break;
 
             case SCSIOP_RESERVE_TRACK:
             case SCSIOP_SEND_CUE_SHEET:
@@ -485,33 +642,6 @@ notify_media_change:
             break;
         }
 
-        case IOCTL_UDF_DISABLE_DRIVER: {
-
-            UDFPrint(("UDF Disable driver\n"));
-            IoUnregisterFileSystem(UDFGlobalData.UDFDeviceObject);
-            // Now, delete any device objects, etc. we may have created
-            if (UDFGlobalData.UDFDeviceObject) {
-                IoDeleteDevice(UDFGlobalData.UDFDeviceObject);
-                UDFGlobalData.UDFDeviceObject = NULL;
-            }
-
-            // free up any memory we might have reserved for zones/lookaside
-            //  lists
-            if (UDFGlobalData.UDFFlags & UDF_DATA_FLAGS_ZONES_INITIALIZED) {
-                UDFDestroyZones();
-            }
-
-            // delete the resource we may have initialized
-            if (UDFGlobalData.UDFFlags & UDF_DATA_FLAGS_RESOURCE_INITIALIZED) {
-                // un-initialize this resource
-                UDFDeleteResource(&(UDFGlobalData.GlobalDataResource));
-                UDFClearFlag(UDFGlobalData.UDFFlags, UDF_DATA_FLAGS_RESOURCE_INITIALIZED);
-            }
-            RC = STATUS_SUCCESS;
-            CompleteIrp = TRUE;
-            Irp->IoStatus.Information = 0;
-            break;
-        }
         case IOCTL_UDF_INVALIDATE_VOLUMES: {
             UDFPrint(("UDF Invaidate volume\n"));
             if(AcquiredVcb) {
@@ -526,49 +656,11 @@ notify_media_change:
 
         case IOCTL_UDF_SET_NOTIFICATION_EVENT:
         {
-            if (IrpSp->Parameters.DeviceIoControl.InputBufferLength != sizeof(HANDLE))
-            {
-                RC = STATUS_INVALID_PARAMETER;
+            if(AcquiredVcb) {
+                UDFReleaseResource(&(Vcb->VCBResource));
+                AcquiredVcb = FALSE;
             }
-            else
-            {
-                HANDLE MountEventHandle = *(PHANDLE)Irp->AssociatedIrp.SystemBuffer;
-                if (MountEventHandle)
-                {
-                    if (!UDFGlobalData.MountEvent)
-                    {
-                        RC = ObReferenceObjectByHandle(
-                            MountEventHandle,
-                            0,
-                            NULL,
-                            UserMode,
-                            (PVOID *) &UDFGlobalData.MountEvent,
-                            NULL);
-
-                        if (!NT_SUCCESS(RC))
-                        {
-                            UDFGlobalData.MountEvent = NULL;
-                        }
-                    }
-                    else
-                    {
-                        RC = STATUS_INVALID_PARAMETER;
-                    }
-                }
-                else
-                {
-                    if (!UDFGlobalData.MountEvent)
-                    {
-                        RC = STATUS_INVALID_PARAMETER;
-                    }
-                    else
-                    {
-                        ObDereferenceObject(UDFGlobalData.MountEvent);
-                        UDFGlobalData.MountEvent = NULL;
-                    }
-                }
-            }
-
+            RC = UDFSetMountEvent(Irp);
             CompleteIrp = TRUE;
             Irp->IoStatus.Information = 0;
             break;
@@ -576,6 +668,7 @@ notify_media_change:
 
         case IOCTL_UDF_IS_VOLUME_JUST_MOUNTED:
         {
+            Irp->IoStatus.Information = 0;
             if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(BOOLEAN))
             {
                 RC = STATUS_INVALID_PARAMETER;
@@ -584,10 +677,10 @@ notify_media_change:
             {
                 *(PBOOLEAN)Irp->AssociatedIrp.SystemBuffer = Vcb->IsVolumeJustMounted;
                 Vcb->IsVolumeJustMounted = FALSE;
+                Irp->IoStatus.Information = sizeof(BOOLEAN);
             }
 
             CompleteIrp = TRUE;
-            Irp->IoStatus.Information = 0;
             break;
         }
 
@@ -602,6 +695,11 @@ notify_media_change:
         case IOCTL_UDF_GET_SPEC_RETRIEVAL_POINTERS: {
             UDFPrint(("UDF: Get Spec Retrieval Pointers\n"));
             PUDF_GET_SPEC_RETRIEVAL_POINTERS_IN SpecRetrPointer;
+            if(IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(UDF_GET_SPEC_RETRIEVAL_POINTERS_IN)) {
+                CompleteIrp = TRUE;
+                Irp->IoStatus.Information = 0;
+                try_return(RC = STATUS_BUFFER_TOO_SMALL);
+            }
             SpecRetrPointer = (PUDF_GET_SPEC_RETRIEVAL_POINTERS_IN)(Irp->AssociatedIrp.SystemBuffer);
             RC = UDFGetRetrievalPointers( PtrIrpContext, Irp, SpecRetrPointer->Special );
             CompleteIrp = TRUE;
@@ -739,6 +837,12 @@ notify_media_change:
                 try_return(RC = STATUS_INVALID_PARAMETER);
             }
 
+            if(udf_opt->header.HdrLength < offsetof(UDF_SET_OPTIONS_IN, Data) ||
+               udf_opt->header.HdrLength > IrpSp->Parameters.DeviceIoControl.InputBufferLength) {
+                UDFPrint(("invalid HdrLength\n"));
+                try_return(RC = STATUS_INVALID_PARAMETER);
+            }
+
             if(AcquiredVcb) {
                 UDFReleaseResource(&(Vcb->VCBResource));
                 AcquiredVcb = FALSE;
@@ -749,7 +853,7 @@ notify_media_change:
             PrevVerifyOnWrite = Vcb->VerifyOnWrite;
 
             Vcb->Cfg = ((PUCHAR)(udf_opt)) + udf_opt->header.HdrLength;
-            Vcb->CfgLength = IrpSp->Parameters.DeviceIoControl.InputBufferLength - offsetof(UDF_SET_OPTIONS_IN, Data);
+            Vcb->CfgLength = IrpSp->Parameters.DeviceIoControl.InputBufferLength - udf_opt->header.HdrLength;
             UDFReadRegKeys(Vcb, TRUE /*update*/, TRUE /*cfg*/);
             Vcb->Cfg = NULL;
             Vcb->CfgLength = 0;
@@ -903,7 +1007,8 @@ notify_media_change:
             UDFPrint(("UDF Lock/Unlock\n"));
             PPREVENT_MEDIA_REMOVAL_USER_IN buffer; // user supplied buffer
             buffer = (PPREVENT_MEDIA_REMOVAL_USER_IN)(Irp->AssociatedIrp.SystemBuffer);
-            if(!buffer) {
+            if(!buffer ||
+               IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(PREVENT_MEDIA_REMOVAL_USER_IN)) {
                 if(!(Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_MOUNTED)) {
                     UDFPrint(("!mounted\n"));
                     goto ioctl_do_default;
@@ -1158,6 +1263,10 @@ UDFGetFileAllocModeFromICB(
     if(!OutputBuffer)
         return STATUS_INVALID_USER_BUFFER;
 
+    // a volume has no file entry
+    if(!Fcb->FileInfo)
+        return STATUS_INVALID_PARAMETER;
+
     OutputBuffer->AllocMode = UDFGetFileICBAllocMode__(Fcb->FileInfo);
     Irp->IoStatus.Information = sizeof(UDF_GET_FILE_ALLOCATION_MODE_OUT);
 
@@ -1195,6 +1304,10 @@ UDFSetFileAllocModeFromICB(
     if(!InputBuffer)
         return STATUS_INVALID_USER_BUFFER;
 
+    // a volume has no file entry
+    if(!Fcb->FileInfo)
+        return STATUS_INVALID_PARAMETER;
+
     UDFFlushAFile(Fcb, Ccb, &(Irp->IoStatus), 0);
     RC = Irp->IoStatus.Status;
     if(!NT_SUCCESS(RC))
@@ -1214,6 +1327,6 @@ UDFSetFileAllocModeFromICB(
         RC = STATUS_INVALID_PARAMETER;
     }
 
-    return STATUS_SUCCESS;
+    return RC;
 } // end UDFSetFileAllocModeFromICB()
 #endif //UDF_READ_ONLY_BUILD
