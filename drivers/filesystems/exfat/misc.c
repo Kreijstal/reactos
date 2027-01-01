@@ -38,9 +38,6 @@ typedef struct _EXFAT_IO_CONTEXT
 {
     KEVENT Event;
     IO_STATUS_BLOCK IoStatus;
-    BOOLEAN ReusableIrp;
-    BOOLEAN OwnMdl;
-    BOOLEAN UnlockPages;
 } EXFAT_IO_CONTEXT, *PEXFAT_IO_CONTEXT;
 
 static VOID ExFatInvalidateSectorCache(PEXFAT_VCB Vcb);
@@ -251,29 +248,80 @@ ExFatReadWriteCompletion(
     PVOID Context)
 {
     PEXFAT_IO_CONTEXT IoContext = Context;
-    PMDL Mdl;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
+    /* The IRP and its MDL belong to ExFatSubmitDeviceIo(), which waits. */
     IoContext->IoStatus = Irp->IoStatus;
-
-    if (!IoContext->OwnMdl)
-    {
-        Irp->MdlAddress = NULL;
-    }
-    while (IoContext->OwnMdl && (Mdl = Irp->MdlAddress) != NULL)
-    {
-        Irp->MdlAddress = Mdl->Next;
-        if (IoContext->UnlockPages)
-            MmUnlockPages(Mdl);
-        IoFreeMdl(Mdl);
-    }
-
-    if (!IoContext->ReusableIrp)
-        IoFreeIrp(Irp);
     KeSetEvent(&IoContext->Event, IO_NO_INCREMENT, FALSE);
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
+
+/*
+ * The medium of a removable disk may have been exchanged, or the disk was only
+ * reset: the storage stack refuses everything with STATUS_VERIFY_REQUIRED until
+ * the file system has looked. Compare the boot sector with the mounted volume.
+ * TRUE if it is still the same volume and the request can be repeated.
+ */
+BOOLEAN
+ExFatVerifyMedium(
+    PDEVICE_OBJECT StorageDevice)
+{
+    PEXFAT_VCB Vcb = NULL;
+    PUCHAR BootSector;
+    ULONG SectorSize = 0;
+    ULONG SerialNumber = 0;
+    LARGE_INTEGER Offset;
+    BOOLEAN Same = FALSE;
+    KIRQL OldIrql;
+
+    IoAcquireVpbSpinLock(&OldIrql);
+    if (StorageDevice->Vpb &&
+        (StorageDevice->Vpb->Flags & VPB_MOUNTED) &&
+        StorageDevice->Vpb->DeviceObject &&
+        StorageDevice->Vpb->DeviceObject->DriverObject == ExFatGlobalData->DriverObject)
+    {
+        Vcb = StorageDevice->Vpb->DeviceObject->DeviceExtension;
+        SectorSize = Vcb->BytesPerSector;
+        SerialNumber = Vcb->SerialNumber;
+    }
+    IoReleaseVpbSpinLock(OldIrql);
+    if (!Vcb)
+        return FALSE;
+
+    /* Clear the flag before reading, so that another change meanwhile is not lost. */
+    if (!(InterlockedAnd((PLONG)&StorageDevice->Flags, ~DO_VERIFY_VOLUME) & DO_VERIFY_VOLUME))
+        return TRUE;
+
+    BootSector = ExAllocatePoolWithTag(NonPagedPool, SectorSize, TAG_EXFAT_IO);
+    if (BootSector)
+    {
+        Offset.QuadPart = 0;
+        if (NT_SUCCESS(ExFatReadWriteDevice(StorageDevice,
+                                            IRP_MJ_READ,
+                                            BootSector,
+                                            SectorSize,
+                                            &Offset,
+                                            TRUE)))
+        {
+            Same = ExFatIsBootSector(BootSector) &&
+                   RtlEqualMemory(&BootSector[EXFAT_SERIAL_NUMBER_OFFSET],
+                                  &SerialNumber,
+                                  sizeof(SerialNumber));
+        }
+        ExFreePoolWithTag(BootSector, TAG_EXFAT_IO);
+    }
+
+    if (!Same)
+    {
+        DPRINT1("The volume on %p is gone, or cannot be read\n", StorageDevice);
+        InterlockedOr((PLONG)&StorageDevice->Flags, DO_VERIFY_VOLUME);
+    }
+    return Same;
+}
+
+/* How often a request is repeated because the volume had to be verified */
+#define EXFAT_MAX_VERIFIES 4
 
 /*
  * Submit an I/O request built around a caller-prepared MDL and wait for it.
@@ -296,36 +344,23 @@ ExFatSubmitDeviceIo(
 {
     EXFAT_IO_CONTEXT IoContext;
     PIO_STACK_LOCATION Stack;
+    ULONG Tries = 0;
     PIRP Irp;
 
+    Irp = ReusableIrp;
+    if (!Irp)
+        Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
+    if (!Irp)
+    {
+        IoContext.IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Cleanup;
+    }
+
+Repeat:
     KeInitializeEvent(&IoContext.Event, NotificationEvent, FALSE);
     IoContext.IoStatus.Status = STATUS_UNSUCCESSFUL;
     IoContext.IoStatus.Information = 0;
-    IoContext.ReusableIrp = (ReusableIrp != NULL);
-    IoContext.OwnMdl = OwnMdl;
-    IoContext.UnlockPages = UnlockPages;
-
-    Irp = ReusableIrp;
-    if (Irp)
-    {
-        IoReuseIrp(Irp, STATUS_UNSUCCESSFUL);
-    }
-    else
-    {
-        Irp = IoAllocateIrp(DeviceObject->StackSize, FALSE);
-    }
-    if (!Irp)
-    {
-        while (OwnMdl && Mdl)
-        {
-            PMDL Next = Mdl->Next;
-            if (UnlockPages)
-                MmUnlockPages(Mdl);
-            IoFreeMdl(Mdl);
-            Mdl = Next;
-        }
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
+    IoReuseIrp(Irp, STATUS_UNSUCCESSFUL);
 
     Irp->MdlAddress = Mdl;
     Irp->Tail.Overlay.Thread = PsGetCurrentThread();
@@ -355,10 +390,32 @@ ExFatSubmitDeviceIo(
     IoCallDriver(DeviceObject, Irp);
     KeWaitForSingleObject(&IoContext.Event, Executive, KernelMode, FALSE, NULL);
 
+    if (IoContext.IoStatus.Status == STATUS_VERIFY_REQUIRED &&
+        !OverrideVerify &&
+        Tries++ < EXFAT_MAX_VERIFIES &&
+        ExFatVerifyMedium(DeviceObject))
+    {
+        goto Repeat;
+    }
+
     if (NT_SUCCESS(IoContext.IoStatus.Status) && Length != 0 &&
         IoContext.IoStatus.Information != Length)
     {
-        return STATUS_DEVICE_DATA_ERROR;
+        IoContext.IoStatus.Status = STATUS_DEVICE_DATA_ERROR;
+    }
+
+    Irp->MdlAddress = NULL;
+    if (!ReusableIrp)
+        IoFreeIrp(Irp);
+
+Cleanup:
+    while (OwnMdl && Mdl)
+    {
+        PMDL Next = Mdl->Next;
+        if (UnlockPages)
+            MmUnlockPages(Mdl);
+        IoFreeMdl(Mdl);
+        Mdl = Next;
     }
     return IoContext.IoStatus.Status;
 }
@@ -620,7 +677,7 @@ ExFatReadDataDevice(
                                FALSE,
                                Length,
                                Offset,
-                               TRUE);
+                               !Vcb->Identified);
 
 Fallback:
     return ExFatReadWriteDevice(Vcb->StorageDevice,
@@ -628,7 +685,7 @@ Fallback:
                                 Buffer,
                                 Length,
                                 Offset,
-                                TRUE);
+                                !Vcb->Identified);
 }
 
 NTSTATUS
@@ -2098,7 +2155,7 @@ ExFatFlushStreamCache(
                                       Vcb->StreamCacheBuffer,
                                       Length,
                                       &Offset,
-                                      TRUE);
+                                      !Vcb->Identified);
     if (NT_SUCCESS(Status))
     {
         Vcb->StreamCacheMode = EXFAT_STREAM_CACHE_EMPTY;
@@ -2206,7 +2263,7 @@ ExFatFlushSectorCacheSlot(
                                                  (SIZE_T)Slot * BlockBytes,
                                              BlockBytes,
                                              &Offset,
-                                             TRUE)))
+                                             !Vcb->Identified)))
     {
         return STATUS_IO_DEVICE_ERROR;
     }
@@ -2460,7 +2517,7 @@ ExFatGetSectorCacheBlock(
                                           CacheBlock,
                                           BlockBytes,
                                           &Offset,
-                                          TRUE);
+                                          !Vcb->Identified);
         if (!NT_SUCCESS(Status))
             return Status;
         Vcb->SectorCacheTags[Slot] = Block;
@@ -2658,7 +2715,7 @@ disk_read(
                                                Vcb->StreamCacheBuffer,
                                                Length,
                                                &Offset,
-                                               TRUE);
+                                               !Vcb->Identified);
             if (NT_SUCCESS(Status))
             {
                 Vcb->StreamCacheSector = Sector;
@@ -2806,7 +2863,7 @@ disk_write(
                                                (PVOID)Buffer,
                                                Length,
                                                &Offset,
-                                               TRUE)) ? RES_OK : RES_ERROR;
+                                               !Vcb->Identified)) ? RES_OK : RES_ERROR;
     }
 
     if (Vcb->StreamCacheMode == EXFAT_STREAM_CACHE_READ &&
@@ -2846,7 +2903,7 @@ disk_write(
                                            (PVOID)Buffer,
                                            Length,
                                            &Offset,
-                                           TRUE)) ? RES_OK : RES_ERROR;
+                                           !Vcb->Identified)) ? RES_OK : RES_ERROR;
 }
 
 DRESULT

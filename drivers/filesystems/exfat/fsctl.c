@@ -10,7 +10,7 @@
 #define NDEBUG
 #include <debug.h>
 
-static BOOLEAN
+BOOLEAN
 ExFatIsBootSector(
     const UCHAR* BootSector)
 {
@@ -229,6 +229,7 @@ ExFatMountVolume(
                       Vpb->VolumeLabelLength);
     }
     StorageDevice->Vpb->Flags |= VPB_MOUNTED;
+    Vcb->Identified = TRUE;
 
     VolumeDevice->Flags &= ~DO_DEVICE_INITIALIZING;
 
@@ -275,36 +276,12 @@ ExFatVerifyVolume(
     PDEVICE_OBJECT DeviceObject)
 {
     PEXFAT_VCB Vcb;
-    PUCHAR BootSector;
-    LARGE_INTEGER Offset;
-    NTSTATUS Status;
 
     if (DeviceObject == ExFatGlobalData->DeviceObject)
         return STATUS_INVALID_DEVICE_REQUEST;
 
     Vcb = DeviceObject->DeviceExtension;
-    BootSector = ExAllocatePoolWithTag(NonPagedPool,
-                                       Vcb->BytesPerSector,
-                                       TAG_EXFAT_IO);
-    if (!BootSector)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    Offset.QuadPart = 0;
-    Status = ExFatReadWriteDevice(Vcb->StorageDevice,
-                                  IRP_MJ_READ,
-                                  BootSector,
-                                  Vcb->BytesPerSector,
-                                  &Offset,
-                                  TRUE);
-    if (!NT_SUCCESS(Status) || !ExFatIsBootSector(BootSector))
-    {
-        ExFreePoolWithTag(BootSector, TAG_EXFAT_IO);
-        return STATUS_WRONG_VOLUME;
-    }
-
-    ExFreePoolWithTag(BootSector, TAG_EXFAT_IO);
-    Vcb->StorageDevice->Flags &= ~DO_VERIFY_VOLUME;
-    return STATUS_SUCCESS;
+    return ExFatVerifyMedium(Vcb->StorageDevice) ? STATUS_SUCCESS : STATUS_WRONG_VOLUME;
 }
 
 static NTSTATUS

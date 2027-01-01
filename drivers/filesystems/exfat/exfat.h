@@ -62,6 +62,7 @@ typedef union _EXFAT_FATFS_ALLOCATION_HEADER
 
 #define EXFAT_NAME_OFFSET           3
 #define EXFAT_NAME_LENGTH           8
+#define EXFAT_SERIAL_NUMBER_OFFSET  100
 #define EXFAT_SECTOR_SHIFT_OFFSET   108
 #define EXFAT_BOOT_SIGNATURE_OFFSET 510
 /* Returned by ExFatWindowOffset() when the buffer is outside the window. */
@@ -174,6 +175,8 @@ struct _EXFAT_VCB
     ULONG SerialNumber;
     BOOLEAN ReadOnly;
     BOOLEAN Mounted;
+    /* The volume is known, its medium has to be checked when the disk wants it */
+    BOOLEAN Identified;
     BOOLEAN Locked;
     PFILE_OBJECT LockOwner;
     ERESOURCE Resource;
@@ -255,6 +258,8 @@ VOID ExFatBeginDataRead(PEXFAT_VCB Vcb, PMDL Mdl, PVOID Buffer, ULONG Length);
 VOID ExFatEndDataRead(PEXFAT_VCB Vcb);
 NTSTATUS ExFatLockUserBuffer(PIRP Irp, ULONG Length, LOCK_OPERATION Operation);
 NTSTATUS ExFatReadWriteDevice(PDEVICE_OBJECT DeviceObject, UCHAR MajorFunction, PVOID Buffer, ULONG Length, PLARGE_INTEGER Offset, BOOLEAN OverrideVerify);
+BOOLEAN ExFatIsBootSector(const UCHAR* BootSector);
+BOOLEAN ExFatVerifyMedium(PDEVICE_OBJECT StorageDevice);
 NTSTATUS ExFatRawWriteDevice(PEXFAT_VCB Vcb, PVOID Buffer, ULONG Length, PLARGE_INTEGER Offset);
 NTSTATUS ExFatInitializeVcbIo(PEXFAT_VCB Vcb);
 NTSTATUS ExFatFlushStorageDevice(PEXFAT_VCB Vcb);
