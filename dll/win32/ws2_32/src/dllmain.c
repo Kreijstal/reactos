@@ -43,8 +43,9 @@ DllMain(HANDLE hModule,
     PWSPROCESS WsProcess;
 
 #if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
-    /* Initialize ws2help */
-    if (!Ws2HelpDllMain(hModule, dwReason, lpReserved))
+    /* Initialize ws2help. At the end it goes last, since our cleanup uses it */
+    if (dwReason != DLL_PROCESS_DETACH &&
+        !Ws2HelpDllMain(hModule, dwReason, lpReserved))
     {
         /* Should never happen */
         ASSERT(FALSE);
@@ -95,8 +96,9 @@ DllMain(HANDLE hModule,
             /* Make sure we were initialized */
             if (!WsDllHandle) break;
 
-            /* Check if this was a FreeLibrary call (ie: not process cleanup) */
-            if (lpReserved)
+            /* Check if this was a FreeLibrary call (ie: not process cleanup).
+             * At process end the other threads are gone, maybe with our locks. */
+            if (!lpReserved)
             {
                 /* Destroy the thread which is exiting */
                 WsThreadDestroyCurrentThread();
@@ -116,14 +118,19 @@ DllMain(HANDLE hModule,
 
                 /* Free the TLS Index */
                 TlsFree(GlobalTlsIndex);
-            }
+                GlobalTlsIndex = TLS_OUT_OF_INDEXES;
 
-            /* Cleanup RAS auto-dial helper */
-            WsRasUninitializeAutodial();
+                /* Cleanup RAS auto-dial helper */
+                WsRasUninitializeAutodial();
+            }
 
             /* Clear our handle */
             WsDllHandle = NULL;
             WsDllProcessId = 0;
+
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_VISTA)
+            Ws2HelpDllMain(hModule, dwReason, lpReserved);
+#endif
             break;
     }
 

@@ -116,6 +116,7 @@ list(APPEND SOURCE
     PartialMemoryCopy.c
     RegistryLazyFlush.c
     SectionFaultWait.c
+    WinsockUnload.c
     SectionViewSize.c
     probelib.c
     RtlAllocateHeap.c

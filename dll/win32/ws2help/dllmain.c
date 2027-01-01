@@ -167,8 +167,8 @@ Ws2HelpDllMain(
             /* Make sure we loaded */
             if (!LibraryHdl) break;
 
-            /* Check if we are cleaning up */
-            if (lpReserved)
+            /* Nothing to clean up if the process ends */
+            if (!lpReserved)
             {
                 /* Free the security descriptor */
                 if (pSDPipe) HeapFree(GlobalHeap, 0, pSDPipe);

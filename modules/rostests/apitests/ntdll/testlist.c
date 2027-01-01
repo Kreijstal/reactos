@@ -180,6 +180,7 @@ extern void func_TlbShootdown(void);
 extern void func_UserExceptionXState(void);
 extern void func_UserModeException(void);
 extern void func_UserStackGuardPage(void);
+extern void func_WinsockUnload(void);
 
 const struct test winetest_testlist[] =
 {
@@ -359,6 +360,7 @@ const struct test winetest_testlist[] =
     { "UserExceptionXState",            func_UserExceptionXState },
     { "UserModeException",              func_UserModeException },
     { "UserStackGuardPage",             func_UserStackGuardPage },
+    { "WinsockUnload",                  func_WinsockUnload },
 #ifdef _M_IX86
     { "RtlUnwind",                      func_RtlUnwind },
 #endif
