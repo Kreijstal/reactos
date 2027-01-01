@@ -105,13 +105,14 @@ CcpDereferenceBcb(
     IN PINTERNAL_BCB Bcb);
 
 /*
- * An explicit flush of a view of a pinned stream. Windows' CcFlushCache
+ * An explicit flush of a part of a view of a pinned stream. Windows' CcFlushCache
  * acquires the resource of each dirty BCB before it writes it, so it waits
  * for a pinner that has not made its change yet (fastfat puts a FAT sector in
  * its DirtyFatMcb before it changes the entry, and its volume-file write takes
  * the sector off after writing it: a write in between loses the change).
- * Wait until no other thread has a BCB of the view pinned, then keep new pins
- * of the view waiting, as for the lazy writer, until
+ * Wait until no other thread has a BCB of the range pinned (PinnedElsewhere
+ * tells whether another part of the view is: that must not be written, and
+ * waiting for it can take forever), then keep new pins of the view waiting, as for the lazy writer, until
  * CcRosUngateVacbForFlush. A repinned BCB is done with its change and is not
  * waited for, nor is a pin the flushing thread holds itself. Returns FALSE
  * if the stream is not pinned, and nothing is to be undone.
@@ -119,12 +120,16 @@ CcpDereferenceBcb(
 BOOLEAN
 CcRosGateVacbForFlush(
     _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
-    _In_ PROS_VACB Vacb)
+    _In_ PROS_VACB Vacb,
+    _In_ LONGLONG Start,
+    _In_ LONGLONG End,
+    _Out_ PBOOLEAN PinnedElsewhere)
 {
     PLIST_ENTRY Entry;
     PINTERNAL_BCB Bcb;
     KIRQL OldIrql;
 
+    *PinnedElsewhere = FALSE;
     if (!SharedCacheMap->PinAccess)
         return FALSE;
 
@@ -145,6 +150,7 @@ CcRosGateVacbForFlush(
         }
 
         Bcb = NULL;
+        *PinnedElsewhere = FALSE;
         for (Entry = SharedCacheMap->BcbList.Flink;
              Entry != &SharedCacheMap->BcbList;
              Entry = Entry->Flink)
@@ -154,6 +160,15 @@ CcRosGateVacbForFlush(
             if (Candidate->Vacb == Vacb && Candidate->PinCount != 0 &&
                 !ExIsResourceAcquiredSharedLite(&Candidate->Lock))
             {
+                /* A file system can keep a BCB pinned for long, and flush
+                 * only what is around it (ext2) */
+                if (Candidate->PFCB.MappedFileOffset.QuadPart >= End ||
+                    Candidate->PFCB.MappedFileOffset.QuadPart + Candidate->PFCB.MappedLength <= Start)
+                {
+                    *PinnedElsewhere = TRUE;
+                    continue;
+                }
+
                 Bcb = Candidate;
                 break;
             }
@@ -357,7 +372,7 @@ CcpGetAppropriateBcb(
             if (Result)
             {
                 DupBcb->ResourceThreadId = ExGetCurrentResourceThread();
-                DupBcb->PinCount++;
+                InterlockedIncrement((PLONG)&DupBcb->PinCount);
             }
             else
             {
@@ -473,7 +488,7 @@ CcpPinData(
             return FALSE;
         }
 
-        NewBcb->PinCount++;
+        InterlockedIncrement((PLONG)&NewBcb->PinCount);
         NewBcb->ResourceThreadId = ExGetCurrentResourceThread();
     }
     else
@@ -840,20 +855,19 @@ CcUnpinDataForThread (
 
     if (iBcb->PinCount != 0)
     {
-        if ((ExIsResourceAcquiredLite(&iBcb->Lock) == 0) &&
+        /* An owner set by CcSetBcbOwnerPointer, or another thread, is the one
+         * that has to be released */
+        if (ResourceThreadId == ExGetCurrentResourceThread() &&
+            (ExIsResourceAcquiredLite(&iBcb->Lock) == 0) &&
             (iBcb->ResourceThreadId != 0))
         {
             ResourceThreadId = iBcb->ResourceThreadId;
         }
 
+        /* Who waits for the resource looks at the count next */
+        InterlockedDecrement((PLONG)&iBcb->PinCount);
         ExReleaseResourceForThreadLite(&iBcb->Lock, ResourceThreadId);
-        iBcb->PinCount--;
         CcpReleasePinHold(SharedCacheMap, iBcb->Vacb);
-
-        if (iBcb->PinCount == 0)
-        {
-            iBcb->ResourceThreadId = 0;
-        }
     }
 
     CcpDereferenceBcb(SharedCacheMap, iBcb);

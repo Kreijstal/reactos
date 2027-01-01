@@ -23,6 +23,11 @@
  * The same again with the flusher at APC_LEVEL: the memory manager pages out
  * at that IRQL, and a file system can have to flush its metadata then. The
  * paging write also reads a part of the file that is not in memory yet.
+ *
+ * At last, page 0 stays pinned while another thread flushes only page 2. That
+ * is not held up by the pin, and leaves page 0 alone: ext2 keeps BCBs pinned
+ * for long and flushes what is between them. It also gives these BCBs to an
+ * owner of its own, and another thread unpins them for that owner.
  */
 
 #include <kmt_test.h>
@@ -50,6 +55,9 @@ static UCHAR Fat1Byte = OLD_BYTE;
 static UCHAR Fat2Byte = OLD_BYTE;
 static volatile LONG DiskWrites = 0;
 
+/* The last byte written to page 2 */
+static UCHAR OtherByte = OLD_BYTE;
+
 /* What the paging write of page 0 saw */
 static volatile KIRQL WriteIrql;
 static volatile LONG ReadsInWrite = 0;
@@ -64,6 +72,8 @@ typedef struct _FLUSHER
     PTEST_FCB Fcb;
     KIRQL Irql;
     KIRQL IrqlAfter;
+    PLARGE_INTEGER Offset;
+    ULONG Length;
     IO_STATUS_BLOCK IoStatus;
 } FLUSHER, *PFLUSHER;
 
@@ -190,7 +200,7 @@ FlusherRoutine(
     KIRQL OldIrql;
 
     KeRaiseIrql(Flusher->Irql, &OldIrql);
-    CcFlushCache(&Flusher->Fcb->SectionObjectPointers, NULL, 0, &Flusher->IoStatus);
+    CcFlushCache(&Flusher->Fcb->SectionObjectPointers, Flusher->Offset, Flusher->Length, &Flusher->IoStatus);
     Flusher->IrqlAfter = KeGetCurrentIrql();
     KeLowerIrql(OldIrql);
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -295,6 +305,122 @@ TestFlushWhilePinned(
        Fat1Byte, NewByte);
     ok(Fat2Byte == NewByte, "Second FAT copy has 0x%x, expected 0x%x: the change was lost\n",
        Fat2Byte, NewByte);
+}
+
+static
+VOID
+TestFlushBesidePin(
+    _In_ PFILE_OBJECT FileObject)
+{
+    LARGE_INTEGER Offset = RTL_CONSTANT_LARGE_INTEGER(2LL * PAGE_SIZE);
+    PTEST_FCB Fcb = FileObject->FsContext;
+    FLUSHER Context = { Fcb, PASSIVE_LEVEL, 0xFF, &Offset, PAGE_SIZE };
+    LARGE_INTEGER Timeout;
+    IO_STATUS_BLOCK IoStatus;
+    PKTHREAD Flusher;
+    PVOID Bcb, OtherBcb;
+    PUCHAR Buffer, OtherBuffer;
+    BOOLEAN Ret;
+
+    /* Both pages are dirty, page 0 is about to be changed again */
+    if (!PinForChange(FileObject, &Bcb, &Buffer))
+        return;
+    Buffer[1] = FIRST_BYTE + 1;
+    CcUnpinData(Bcb);
+
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_WAIT, &OtherBcb, (PVOID *)&OtherBuffer);
+    ok_bool_true(Ret, "CcPinRead");
+    if (!Ret)
+        return;
+    OtherBuffer[0] = NEW_BYTE;
+    CcSetDirtyPinnedData(OtherBcb, NULL);
+    CcUnpinData(OtherBcb);
+
+    if (!PinForChange(FileObject, &Bcb, &Buffer))
+        return;
+    DiskWrites = 0;
+
+    Flusher = KmtStartThread(FlusherRoutine, &Context);
+    if (!Flusher)
+    {
+        CcUnpinData(Bcb);
+        return;
+    }
+    Timeout.QuadPart = -5 * 1000 * 1000 * 10LL;
+    ok(KeWaitForSingleObject(Flusher, Executive, KernelMode, FALSE, &Timeout) == STATUS_SUCCESS,
+       "CcFlushCache of page 2 waits for the pin of page 0\n");
+    ok(OtherByte == NEW_BYTE, "Page 2 was not written\n");
+    ok(DiskWrites == 0, "Page 0 was written while pinned\n");
+
+    CcUnpinData(Bcb);
+    KmtFinishThread(Flusher, NULL);
+    ok_eq_hex(Context.IoStatus.Status, STATUS_SUCCESS);
+
+    CcFlushCache(&Fcb->SectionObjectPointers, NULL, 0, &IoStatus);
+    ok_eq_hex(IoStatus.Status, STATUS_SUCCESS);
+    ok(DiskWrites > 0, "Page 0 was forgotten\n");
+}
+
+typedef struct _UNPINNER
+{
+    PVOID Bcb;
+    ERESOURCE_THREAD Owner;
+} UNPINNER, *PUNPINNER;
+
+static
+VOID
+NTAPI
+UnpinRoutine(
+    _In_ PVOID Context)
+{
+    PUNPINNER Unpinner = Context;
+
+    FsRtlEnterFileSystem();
+    CcUnpinDataForThread(Unpinner->Bcb, Unpinner->Owner);
+    FsRtlExitFileSystem();
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static
+VOID
+TestOwnerPointer(
+    _In_ PFILE_OBJECT FileObject)
+{
+    LARGE_INTEGER Offset = RTL_CONSTANT_LARGE_INTEGER(0LL);
+    UNPINNER Context;
+    PVOID Bcb, Again;
+    PUCHAR Buffer;
+    PKTHREAD Thread;
+    BOOLEAN Ret;
+
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_WAIT, &Bcb, (PVOID *)&Buffer);
+    ok_bool_true(Ret, "CcPinRead");
+    if (!Ret)
+        return;
+    Context.Bcb = Bcb;
+    Context.Owner = (ERESOURCE_THREAD)&Context | 3;
+    CcSetBcbOwnerPointer(Bcb, (PVOID)Context.Owner);
+
+    /* Pins of this thread come and go in between */
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_WAIT, &Again, (PVOID *)&Buffer);
+    ok_bool_true(Ret, "CcPinRead");
+    ok_eq_pointer(Again, Bcb);
+    if (Ret)
+        CcUnpinData(Again);
+
+    /* The pin of the owner is still there */
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_EXCLUSIVE, &Again, (PVOID *)&Buffer);
+    ok_bool_false(Ret, "CcPinRead");
+    if (Ret)
+        CcUnpinData(Again);
+
+    Thread = KmtStartThread(UnpinRoutine, &Context);
+    KmtFinishThread(Thread, NULL);
+
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_EXCLUSIVE, &Again, (PVOID *)&Buffer);
+    ok_bool_true(Ret, "CcPinRead");
+    if (Ret)
+        CcUnpinData(Again);
 }
 
 static
@@ -405,6 +531,8 @@ TestIrpHandler(
             FsRtlEnterFileSystem();
             TestFlushWhilePinned(IoStack->FileObject, PASSIVE_LEVEL, OLD_BYTE, NEW_BYTE);
             TestFlushWhilePinned(IoStack->FileObject, APC_LEVEL, NEW_BYTE, NEW_BYTE + 1);
+            TestFlushBesidePin(IoStack->FileObject);
+            TestOwnerPointer(IoStack->FileObject);
             FsRtlExitFileSystem();
             Irp->IoStatus.Information = Length;
             Status = STATUS_SUCCESS;
@@ -415,6 +543,11 @@ TestIrpHandler(
                both FAT copies, as two I/Os, then take it off */
             Buffer = MapAndLockUserBuffer(Irp, Length);
             ok(Buffer != NULL, "Null pointer!\n");
+            if (Buffer != NULL && IoStack->Parameters.Write.ByteOffset.QuadPart <= 2 * PAGE_SIZE &&
+                IoStack->Parameters.Write.ByteOffset.QuadPart + Length > 2 * PAGE_SIZE)
+            {
+                OtherByte = Buffer[2 * PAGE_SIZE - IoStack->Parameters.Write.ByteOffset.QuadPart];
+            }
             if (Buffer != NULL && IoStack->Parameters.Write.ByteOffset.QuadPart == 0)
             {
                 InterlockedIncrement(&DiskWrites);

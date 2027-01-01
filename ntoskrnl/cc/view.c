@@ -1551,14 +1551,21 @@ CcFlushCache (
     {
         PROS_VACB vacb = CcRosLookupNextVacb(SharedCacheMap, FlushStart, FlushEnd, TRUE);
         IO_STATUS_BLOCK VacbIosb = { 0 };
-        BOOLEAN Gated;
+        BOOLEAN Gated, PinnedElsewhere;
 
         if (vacb == NULL)
             break;
 
-        /* Wait for the pinners of the view, as Windows waits for the BCBs */
-        Gated = CcRosGateVacbForFlush(SharedCacheMap, vacb);
-        Status = CcRosFlushVacb(vacb, &VacbIosb);
+        /* Wait for the pinners of the range, as Windows waits for the BCBs.
+           While something else in the view is pinned, the view stays dirty,
+           and only the pages of the range are written (below). */
+        Gated = CcRosGateVacbForFlush(SharedCacheMap,
+                                      vacb,
+                                      max(FlushStart, vacb->FileOffset.QuadPart),
+                                      min(FlushEnd, vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY),
+                                      &PinnedElsewhere);
+        if (!PinnedElsewhere)
+            Status = CcRosFlushVacb(vacb, &VacbIosb);
         if (Gated)
             CcRosUngateVacbForFlush(SharedCacheMap, vacb);
         FlushStart = vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY;
@@ -1581,10 +1588,10 @@ CcFlushCache (
         {
             PROS_VACB vacb = NULL;
             LONGLONG MmEnd = FlushEnd;
-            BOOLEAN Gated = FALSE;
+            BOOLEAN Gated = FALSE, PinnedElsewhere;
 
             /* In a pinned stream, write a view's pages only while no one
-               has a BCB of it pinned (see above); where there is no view
+               has a BCB of them pinned (see above); where there is no view
                there is no pin */
             if (SharedCacheMap->PinAccess)
             {
@@ -1601,7 +1608,7 @@ CcFlushCache (
                     else
                     {
                         MmEnd = min(FlushEnd, vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY);
-                        Gated = CcRosGateVacbForFlush(SharedCacheMap, vacb);
+                        Gated = CcRosGateVacbForFlush(SharedCacheMap, vacb, MmOffset.QuadPart, MmEnd, &PinnedElsewhere);
                     }
                 }
             }

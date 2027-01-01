@@ -417,7 +417,10 @@ CcMdlWriteComplete2(
 BOOLEAN
 CcRosGateVacbForFlush(
     _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
-    _In_ PROS_VACB Vacb);
+    _In_ PROS_VACB Vacb,
+    _In_ LONGLONG Start,
+    _In_ LONGLONG End,
+    _Out_ PBOOLEAN PinnedElsewhere);
 
 VOID
 CcRosUngateVacbForFlush(
