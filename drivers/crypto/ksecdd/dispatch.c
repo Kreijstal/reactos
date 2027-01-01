@@ -119,6 +119,8 @@ KsecDeviceControl(
     {
         case IOCTL_KSEC_REGISTER_LSA_PROCESS:
 
+            /* There is nothing to return */
+            *OutputLength = 0;
             Status = STATUS_SUCCESS;
             break;
 
@@ -171,8 +173,7 @@ KsecDeviceControl(
 
         default:
             DPRINT1("Unhandled control code 0x%lx\n", IoControlCode);
-            __debugbreak();
-            return STATUS_INVALID_PARAMETER;
+            return STATUS_INVALID_DEVICE_REQUEST;
     }
 
     return Status;
@@ -280,7 +281,7 @@ KsecDdDispatch(
                                        Buffer,
                                        InputLength,
                                        &OutputLength);
-            Information = OutputLength;
+            Information = NT_SUCCESS(Status) ? OutputLength : 0;
             break;
 
         default:

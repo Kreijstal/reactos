@@ -41,6 +41,7 @@ list(APPEND SOURCE
     DllLoadNotification.c
     BadUserBuffers.c
     FsctlLockVolume.c
+    KsecDevice.c
     LdrEnumResources.c
     LdrFindResource_U.c
     LdrInitFailure.c

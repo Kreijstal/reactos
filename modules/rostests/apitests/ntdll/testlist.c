@@ -28,6 +28,7 @@ extern void func_wcstombs(void);
 extern void func_DllLoadNotification(void);
 extern void func_BadUserBuffers(void);
 extern void func_FsctlLockVolume(void);
+extern void func_KsecDevice(void);
 extern void func_LdrEnumResources(void);
 extern void func_LdrFindResource_U(void);
 extern void func_LdrInitFailure(void);
@@ -211,6 +212,7 @@ const struct test winetest_testlist[] =
     { "DllLoadNotification",            func_DllLoadNotification },
     { "BadUserBuffers",                 func_BadUserBuffers },
     { "FsctlLockVolume",                func_FsctlLockVolume },
+    { "KsecDevice",                     func_KsecDevice },
     { "LdrEnumResources",               func_LdrEnumResources },
     { "LdrFindResource_U",              func_LdrFindResource_U },
     { "LdrInitFailure",                 func_LdrInitFailure },
