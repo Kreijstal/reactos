@@ -98,6 +98,7 @@ KMT_TESTFUNC Test_IoPciBridgeReopened;
 KMT_TESTFUNC Test_IoPciBridgeReserved;
 KMT_TESTFUNC Test_IoPciDevicePresent;
 KMT_TESTFUNC Test_IoUsbDiskStress;
+KMT_TESTFUNC Test_IoVerifyRequired;
 KMT_TESTFUNC Test_IoVolume;
 KMT_TESTFUNC Test_KdLoadSymbolsFrozen;
 KMT_TESTFUNC Test_KdSystemDebugControl;
@@ -344,6 +345,7 @@ const KMT_TEST TestList[] =
     { "-IoPciBridgeReserved",               Test_IoPciBridgeReserved },
     { "IoPciDevicePresent",                 Test_IoPciDevicePresent },
     { "IoUsbDiskStress",                    Test_IoUsbDiskStress },
+    { "IoVerifyRequired",                   Test_IoVerifyRequired },
     { "IoVolume",                           Test_IoVolume },
     { "KdLoadSymbolsFrozen",                Test_KdLoadSymbolsFrozen },
     { "KdSystemDebugControl",               Test_KdSystemDebugControl },

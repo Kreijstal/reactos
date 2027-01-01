@@ -115,6 +115,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoPciBridgeWindows.c
     ntos_io/IoPciDevicePresent.c
     ntos_io/IoUsbDiskStress.c
+    ntos_io/IoVerifyRequired.c
     ntos_io/IoVolume.c
     ntos_io/FatPerf.c
     ntos_io/NtfsAllocation.c
