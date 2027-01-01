@@ -364,6 +364,9 @@ IopCreateArcNamesCd(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                                            &IoStatusBlock);
         if (Irp)
         {
+            /* No file system is involved that could verify the volume */
+            IoGetNextIrpStackLocation(Irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
+
             /* Call the driver, and wait for it if needed */
             KeInitializeEvent(&Event, NotificationEvent, FALSE);
             Status = IoCallDriver(DeviceObject, Irp);
@@ -682,6 +685,9 @@ IopCreateArcNamesDisk(IN PLOADER_PARAMETER_BLOCK LoaderBlock,
             Status = STATUS_INSUFFICIENT_RESOURCES;
             goto Cleanup;
         }
+
+        /* No file system is involved that could verify the volume */
+        IoGetNextIrpStackLocation(Irp)->Flags |= SL_OVERRIDE_VERIFY_VOLUME;
 
         /* Call the driver to perform reading */
         KeInitializeEvent(&Event, NotificationEvent, FALSE);
