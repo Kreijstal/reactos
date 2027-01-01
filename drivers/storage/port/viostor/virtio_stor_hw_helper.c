@@ -115,7 +115,13 @@ RhelDoFlush(
     element = &adaptExt->processing_srbs[QueueNumber];
     if (!resend) {
         VioStorVQLock(DeviceExtension, MessageId, &LockHandle, FALSE);
+        if (adaptExt->reset_in_progress) {
+            VioStorVQUnlock(DeviceExtension, MessageId, &LockHandle, FALSE);
+            CompleteRequestWithStatus(DeviceExtension, Srb, SRB_STATUS_BUS_RESET);
+            return TRUE;
+        }
     }
+    vq = adaptExt->vq[QueueNumber];
     if (virtqueue_add_buf(vq,
                      &srbExt->sg[0],
                      srbExt->out, srbExt->in,
@@ -198,6 +204,12 @@ RhelDoReadWrite(PVOID DeviceExtension,
 
     element = &adaptExt->processing_srbs[QueueNumber];
     VioStorVQLock(DeviceExtension, MessageId, &LockHandle, FALSE);
+    if (adaptExt->reset_in_progress) {
+        VioStorVQUnlock(DeviceExtension, MessageId, &LockHandle, FALSE);
+        CompleteRequestWithStatus(DeviceExtension, Srb, SRB_STATUS_BUS_RESET);
+        return TRUE;
+    }
+    vq = adaptExt->vq[QueueNumber];
     if (virtqueue_add_buf(vq,
                      &srbExt->sg[0],
                      srbExt->out, srbExt->in,
@@ -339,6 +351,12 @@ RhelDoUnMap(
 
     element = &adaptExt->processing_srbs[QueueNumber];
     VioStorVQLock(DeviceExtension, MessageId, &LockHandle, FALSE);
+    if (adaptExt->reset_in_progress) {
+        VioStorVQUnlock(DeviceExtension, MessageId, &LockHandle, FALSE);
+        CompleteRequestWithStatus(DeviceExtension, Srb, SRB_STATUS_BUS_RESET);
+        return TRUE;
+    }
+    vq = adaptExt->vq[QueueNumber];
     if (virtqueue_add_buf(vq,
                      &srbExt->sg[0],
                      srbExt->out, srbExt->in,
@@ -430,6 +448,12 @@ RhelGetSerialNumber(
 
     element = &adaptExt->processing_srbs[QueueNumber];
     VioStorVQLock(DeviceExtension, MessageId, &LockHandle, FALSE);
+    if (adaptExt->reset_in_progress) {
+        VioStorVQUnlock(DeviceExtension, MessageId, &LockHandle, FALSE);
+        CompleteRequestWithStatus(DeviceExtension, Srb, SRB_STATUS_BUS_RESET);
+        return TRUE;
+    }
+    vq = adaptExt->vq[QueueNumber];
     if (virtqueue_add_buf(vq,
                      &srbExt->sg[0],
                      srbExt->out, srbExt->in,

@@ -912,12 +912,13 @@ VirtIoHwInitialize(
     return ret;
 }
 
-VOID
+BOOLEAN
 CompletePendingRequests(
     IN PVOID DeviceExtension
 )
 {
     PADAPTER_EXTENSION adaptExt;
+    BOOLEAN result = TRUE;
 
     adaptExt = (PADAPTER_EXTENSION)DeviceExtension;
 #ifdef DBG
@@ -927,6 +928,16 @@ CompletePendingRequests(
     {
         adaptExt->reset_in_progress = TRUE;
         StorPortPause(DeviceExtension, 10);
+
+        /* Whoever gets one of these locks from here on sees reset_in_progress and keeps off */
+        for (ULONG index = 0; index < adaptExt->num_queues; index++) {
+            STOR_LOCK_HANDLE    LockHandle = { 0 };
+            VioStorVQLock(DeviceExtension, index + 1, &LockHandle, FALSE);
+            VioStorVQUnlock(DeviceExtension, index + 1, &LockHandle, FALSE);
+        }
+
+        /* The device must not write to the buffers of requests that have completed */
+        RhelShutDown(DeviceExtension);
 
         for (ULONG index = 0; index < adaptExt->num_queues; index++) {
             PREQUEST_LIST element = &adaptExt->processing_srbs[index];
@@ -950,12 +961,20 @@ CompletePendingRequests(
             }
             VioStorVQUnlock(DeviceExtension, MessageID, &LockHandle, FALSE);
         }
+        if (!VirtIoHwReinitialize(DeviceExtension)) {
+            RhelDbgPrint(TRACE_LEVEL_FATAL, " Cannot reinitialize HW after a reset\n");
+            result = FALSE;
+        }
+        else {
+            adaptExt->reset_in_progress = FALSE;
+        }
         StorPortResume(DeviceExtension);
     }
     else {
         RhelDbgPrint(TRACE_LEVEL_ERROR, "RESET IN THE PROGRESS !!!!\n");
+        result = FALSE;
     }
-    adaptExt->reset_in_progress = FALSE;
+    return result;
 }
 
 BOOLEAN
@@ -1030,8 +1049,9 @@ VirtIoStartIo(
         case SRB_FUNCTION_RESET_BUS:
         case SRB_FUNCTION_RESET_DEVICE:
         case SRB_FUNCTION_RESET_LOGICAL_UNIT: {
-            CompletePendingRequests(DeviceExtension);
-            CompleteRequestWithStatus(DeviceExtension, (PSRB_TYPE)Srb, SRB_STATUS_SUCCESS);
+            CompleteRequestWithStatus(DeviceExtension, (PSRB_TYPE)Srb,
+                                      CompletePendingRequests(DeviceExtension) ?
+                                      SRB_STATUS_SUCCESS : SRB_STATUS_ERROR);
 #ifdef DBG
             RhelDbgPrint(TRACE_LEVEL_INFORMATION, " RESET (%p) Function %x Cnt %d InQueue %d\n",
                         Srb, SRB_FUNCTION(Srb), adaptExt->srb_cnt, adaptExt->inqueue_cnt);
@@ -1217,11 +1237,8 @@ VirtIoResetBus(
     )
 {
     UNREFERENCED_PARAMETER( PathId );
-    PADAPTER_EXTENSION  adaptExt;
-    adaptExt = (PADAPTER_EXTENSION)DeviceExtension;
 
-    CompletePendingRequests(DeviceExtension);
-    return TRUE;
+    return CompletePendingRequests(DeviceExtension);
 }
 
 SCSI_ADAPTER_CONTROL_STATUS
@@ -2071,10 +2088,15 @@ VioStorCompleteRequest(
 
     adaptExt = (PADAPTER_EXTENSION)DeviceExtension;
 
-    vq = adaptExt->vq[QueueNumber];
     element = &adaptExt->processing_srbs[QueueNumber];
 
     VioStorVQLock(DeviceExtension, MessageID, &queueLock, bIsr);
+    if (adaptExt->reset_in_progress) {
+        /* The reset completes the requests, and the queue may be gone */
+        VioStorVQUnlock(DeviceExtension, MessageID, &queueLock, bIsr);
+        return;
+    }
+    vq = adaptExt->vq[QueueNumber];
     do {
         virtqueue_disable_cb(vq);
         while ((vbr = (pblk_req)virtqueue_get_buf(vq, &len)) != NULL) {

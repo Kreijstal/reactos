@@ -1081,9 +1081,10 @@ AhciHwStartIo (
 
 /**
  * @name AhciHwResetBus
- * @not_implemented
+ * @implemented
  *
  * The HwStorResetBus routine is called by the port driver to clear error conditions.
+ * It completes every request that the port was working on.
  *
  * @param adapterExtension
  * @param PathId
@@ -1104,14 +1105,16 @@ AhciHwResetBus (
     AHCI_PORT_CMD cmd;
     AHCI_SERIAL_ATA_CONTROL sctl;
     AHCI_SERIAL_ATA_STATUS ssts;
-    ULONG ticks;
+    AHCI_TASK_FILE_DATA tfd;
+    PSCSI_REQUEST_BLOCK Srb;
+    ULONG ticks, slots, i, NCS;
     BOOLEAN Result = FALSE;
 
     AhciDebugPrint("AhciHwResetBus()\n");
 
     adapterExtension = AdapterExtension;
 
-    if (!IsPortValid(adapterExtension, PathId))
+    if (PathId >= adapterExtension->PortCount || !IsPortValid(adapterExtension, PathId))
         return FALSE;
 
     PortExtension = &adapterExtension->PortExtension[PathId];
@@ -1136,11 +1139,6 @@ AhciHwResetBus (
             break;
         StorPortStallExecution(50000);
     }
-    if (cmd.CR != 0)
-    {
-        AhciDebugPrint("\tCannot clear PxCMD.CR (cmd=0x%08x)\n", cmd.Status);
-        goto out;
-    }
 
     sctl.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->SCTL);
     sctl.DET = 1;
@@ -1148,6 +1146,36 @@ AhciHwResetBus (
     StorPortStallExecution(2000);   // 2 ms >= 1 ms minimum
     sctl.DET = 0;
     StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->SCTL, sctl.Status);
+
+    // The requests may only complete once the port can no longer transfer their data.
+    cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
+    if (cmd.CR != 0)
+    {
+        AhciDebugPrint("\tCannot clear PxCMD.CR (cmd=0x%08x)\n", cmd.Status);
+        goto out;
+    }
+
+    // Clearing PxCMD.ST has also cleared PxCI, so these would never complete.
+    // Requests in the completion queue are done, and those in the SRB queue still wait.
+    NCS = AHCI_Global_Port_CAP_NCS(adapterExtension->CAP);
+    slots = PortExtension->CommandIssuedSlots | PortExtension->QueueSlots;
+    PortExtension->CommandIssuedSlots = 0;
+    PortExtension->QueueSlots = 0;
+    for (i = 0; i < NCS; i++)
+    {
+        if ((slots & (1 << i)) == 0)
+            continue;
+
+        Srb = PortExtension->Slot[i];
+        PortExtension->Slot[i] = NULL;
+        if (Srb == NULL)
+            continue;
+
+        NT_ASSERT(Srb->SrbStatus == SRB_STATUS_PENDING);
+        Srb->SrbStatus = SRB_STATUS_BUS_RESET;
+        Srb->DataTransferLength = 0;
+        StorPortNotification(RequestComplete, adapterExtension, Srb);
+    }
 
     for (ticks = 0; ticks < 100; ticks++)
     {
@@ -1162,8 +1190,23 @@ AhciHwResetBus (
         goto out;
     }
 
-    // Clear any sticky SError bits the reset just produced.
+    // Clear any sticky SError bits and interrupts the reset just produced.
     StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->SERR, (ULONG)~0);
+    StorPortWriteRegisterUlong(adapterExtension, &PortExtension->Port->IS, (ULONG)~0);
+
+    // The device sends its signature when it is ready, commands have to wait for that.
+    for (ticks = 0; ticks < 100; ticks++)
+    {
+        tfd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->TFD);
+        if (!tfd.STS.BSY && !tfd.STS.DRQ)
+            break;
+        StorPortStallExecution(10000);  // 10 ms * 100 = 1 s
+    }
+    if (tfd.STS.BSY || tfd.STS.DRQ)
+    {
+        AhciDebugPrint("\tDevice not ready after COMRESET (tfd=0x%08x)\n", tfd.Status);
+        goto out;
+    }
 
     // Re-enable command engine.
     cmd.Status = StorPortReadRegisterUlong(adapterExtension, &PortExtension->Port->CMD);
@@ -1184,6 +1227,9 @@ AhciHwResetBus (
     }
 
     Result = TRUE;
+
+    // Requests that came in the meantime are still waiting.
+    AhciDrivePortQueue(PortExtension);
 
 out:
     StorPortReleaseSpinLock(adapterExtension, &lockhandle);

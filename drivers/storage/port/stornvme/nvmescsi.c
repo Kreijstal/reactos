@@ -871,6 +871,13 @@ NvmpBuildScsi(
     SrbGetPathTargetLun(Srb, &PathId, &TargetId, &Lun);
     Namespace = NvmpNamespaceFromLun(Adapter, Lun);
 
+    /* A reset is under way, the request is fine and has to come again */
+    if (Adapter->State == NvmeAdapterStopped)
+    {
+        NvmpCompleteRequest(Adapter, Srb, SRB_STATUS_BUSY);
+        return FALSE;
+    }
+
     if (Adapter->State != NvmeAdapterRunning || PathId != 0 || TargetId != 0 ||
         Namespace == NULL || Cdb == NULL || SrbGetCdbLength(Srb) < 6)
     {
