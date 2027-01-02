@@ -1260,6 +1260,8 @@ typedef struct _EXT2_FILLDIR_CONTEXT {
 int Ext2CheckInodeAccess(PEXT2_VCB Vcb, struct inode *in, int attempt);
 int Ext2CheckFileAccess (PEXT2_VCB Vcb, PEXT2_MCB Mcb, int attempt);
 ULONG Ext2InodeAttributes(PEXT2_VCB Vcb, struct inode *in);
+ULONG Ext2InodeEaBlocks(struct inode *in);
+BOOLEAN Ext2IsFastSymlink(struct inode *in);
 
 //
 // Block.c

@@ -53,6 +53,20 @@ int Ext2CheckFileAccess(PEXT2_VCB Vcb, PEXT2_MCB Mcb, int attempt)
     return Ext2CheckInodeAccess(Vcb, &Mcb->Inode, attempt);
 }
 
+/* What the block of the extended attributes adds to i_blocks */
+ULONG Ext2InodeEaBlocks(struct inode *in)
+{
+    return in->i_file_acl ? (ULONG)(in->i_sb->s_blocksize >> 9) : 0;
+}
+
+/* Is the path of this symbolic link in the inode, instead of in a block? */
+BOOLEAN Ext2IsFastSymlink(struct inode *in)
+{
+    return S_ISLNK(in->i_mode) &&
+           in->i_size < EXT2_LINKLEN_IN_INODE &&
+           in->i_blocks <= Ext2InodeEaBlocks(in);
+}
+
 /* Attributes of a file as far as its inode tells them */
 ULONG Ext2InodeAttributes(PEXT2_VCB Vcb, struct inode *in)
 {

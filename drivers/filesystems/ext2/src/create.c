@@ -94,7 +94,7 @@ Ext2FollowLink (
         }
 
         /* read the symlink target path */
-        if (!Mcb->Inode.i_blocks) {
+        if (Ext2IsFastSymlink(&Mcb->Inode)) {
 
             OemName.Buffer = (PUCHAR) (&Mcb->Inode.i_block[0]);
             OemName.Length = (USHORT)Mcb->Inode.i_size;

@@ -1083,8 +1083,8 @@ Ext2TruncateIndirectFast(
     Ext2ClearAllExtents(&Mcb->MetaExts);
     ClearFlag(Mcb->Flags, MCB_ZONE_INITED);
 
-    /* clear inode blocks & sizes */
-    Mcb->Inode.i_blocks = 0;
+    /* clear inode blocks & sizes, the block of the attributes stays */
+    Mcb->Inode.i_blocks = Ext2InodeEaBlocks(&Mcb->Inode);
     Mcb->Inode.i_size = 0;
     memset(&Mcb->Inode.i_block[0], 0, sizeof(__u32) * 15);
 

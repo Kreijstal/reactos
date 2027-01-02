@@ -2219,7 +2219,7 @@ Ext2DeleteFile(
             if (S_ISLNK(Mcb->Inode.i_mode)) {
 
                 /* for symlink, we should do differenctly  */
-                if (Mcb->Inode.i_size > EXT2_LINKLEN_IN_INODE) {
+                if (!Ext2IsFastSymlink(&Mcb->Inode)) {
                     Size.QuadPart = (LONGLONG)0;
                     Status = Ext2TruncateFile(IrpContext, Vcb, Mcb, &Size);
                 }

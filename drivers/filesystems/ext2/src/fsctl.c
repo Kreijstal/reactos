@@ -1531,7 +1531,7 @@ Ext2WriteSymlink (
     if (Size >= EXT2_LINKLEN_IN_INODE) {
 
         /* initialize inode i_block[] */
-        if (0 == Mcb->Inode.i_blocks) {
+        if (Mcb->Inode.i_blocks <= Ext2InodeEaBlocks(&Mcb->Inode)) {
             memset(Data, 0, EXT2_LINKLEN_IN_INODE);
             ClearFlag(Mcb->Inode.i_flags, EXT4_EXTENTS_FL);
             Ext2SaveInode(IrpContext, Vcb, &Mcb->Inode);
@@ -1547,7 +1547,7 @@ Ext2WriteSymlink (
     } else {
 
         /* free inode blocks before writing in line */
-        if (Mcb->Inode.i_blocks) {
+        if (Mcb->Inode.i_blocks > Ext2InodeEaBlocks(&Mcb->Inode)) {
             LARGE_INTEGER Zero = {0, 0};
             Ext2TruncateFile(IrpContext, Vcb, Mcb, &Zero);
         }
@@ -1767,12 +1767,9 @@ Ext2TruncateSymlink(
 {
     NTSTATUS status = STATUS_SUCCESS;
     PUCHAR   data = (PUCHAR)&Mcb->Inode.i_block;
-    ULONG    len = (ULONG)Mcb->Inode.i_size;
     LARGE_INTEGER NewSize;
-    ULONG    eaBlocks = Mcb->Inode.i_file_acl ? (Vcb->BlockSize >> 9) : 0;
 
-    /* the block of the extended attributes is counted, but is no data */
-    if (len < EXT2_LINKLEN_IN_INODE && Mcb->Inode.i_blocks <= eaBlocks) {
+    if (Ext2IsFastSymlink(&Mcb->Inode)) {
 
         RtlZeroMemory(data + Size, EXT2_LINKLEN_IN_INODE - Size);
         Mcb->Inode.i_size = Size;
