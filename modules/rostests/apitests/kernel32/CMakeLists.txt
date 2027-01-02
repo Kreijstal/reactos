@@ -26,6 +26,7 @@ list(APPEND SOURCE
     DebugSetContext.c
     DefaultActCtx.c
     DepPolicy.c
+    DeleteReparsePoint.c
     DeviceIoControl.c
     DiskFlush.c
     DiskLargeTransfer.c

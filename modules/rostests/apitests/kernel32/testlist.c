@@ -27,6 +27,7 @@ extern void func_DebugFreeze(void);
 extern void func_DebugLoadDll(void);
 extern void func_DebugSetContext(void);
 extern void func_DefaultActCtx(void);
+extern void func_DeleteReparsePoint(void);
 extern void func_DeviceIoControl(void);
 extern void func_DiskFlush(void);
 extern void func_DiskLargeTransfer(void);
@@ -175,6 +176,7 @@ const struct test winetest_testlist[] =
     { "DebugLoadDll",                func_DebugLoadDll },
     { "DebugSetContext",             func_DebugSetContext },
     { "DefaultActCtx",               func_DefaultActCtx },
+    { "DeleteReparsePoint",          func_DeleteReparsePoint },
     { "DeviceIoControl",             func_DeviceIoControl },
     { "DiskFlush",                   func_DiskFlush },
     { "DiskLargeTransfer",           func_DiskLargeTransfer },
