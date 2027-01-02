@@ -1109,7 +1109,7 @@
 @ stdcall RtlPrefixUnicodeString(ptr ptr long)
 @ stdcall -stub -version=0x600+ -arch=x86_64 RtlPrepareForProcessCloning()
 @ stdcall -version=0x600-0x603 RtlProcessFlsData(ptr)
-@ stdcall -version=0xA00+ RtlProcessFlsData(ptr ptr)
+@ stdcall -version=0xA00+ RtlProcessFlsData(ptr long)
 @ stdcall RtlProtectHeap(ptr long)
 @ stdcall RtlPushFrame(ptr)
 @ stdcall -version=0x600+ RtlQueryActivationContextApplicationSettings(long ptr wstr wstr ptr ptr ptr)

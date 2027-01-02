@@ -19,6 +19,8 @@
 // - https://ntquery.wordpress.com/2014/03/29/anti-debug-fiber-local-storage-fls/
 //
 
+#if (DLL_EXPORT_VERSION < _WIN32_WINNT_WIN10)
+
 /* The FLS lock. We don't use it yet since kernel32 uses the PEB lock and we need to synchronize with this for now */
 //RTL_SRWLOCK RtlpFlsLock = RTL_SRWLOCK_INIT;
 
@@ -259,7 +261,6 @@ RtlFlsFree(
 // This function has different signatures between Vista and Windows 10
 // See https://debugactiveprocess.medium.com/rtlprocessflsdata-as-anti-debugging-technique-c531174c6dc8
 // and https://ntquery.wordpress.com/2014/03/29/anti-debug-fiber-local-storage-fls/#more-18
-#if (DLL_EXPORT_VERSION < _WIN32_WINNT_WIN10)
 NTSTATUS
 NTAPI
 RtlProcessFlsData(
@@ -268,42 +269,340 @@ RtlProcessFlsData(
     UNIMPLEMENTED;
     return STATUS_NOT_IMPLEMENTED;
 }
-#else
+
+#else // (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+
+/*
+ * Since Windows 10 1903 a process can have 4079 FLS indices. The callbacks
+ * and the values of each thread or fiber are in 8 arrays, which are allocated
+ * when they are needed. The first one is for 16 indices, and each one after it
+ * is twice as large. The fields in the PEB are not used any more.
+ *
+ * The layout is known from the tests (kernel32_winetest fiber, ntdll_apitest
+ * RtlFls).
+ */
+#define RTLP_FLS_ARRAY_COUNT 8
+#define RTLP_FLS_FIRST_ARRAY_SIZE 16
+#define RTLP_FLS_INDEX_COUNT (RTLP_FLS_FIRST_ARRAY_SIZE * ((1 << RTLP_FLS_ARRAY_COUNT) - 1))
+
+/* The callback of an index that was allocated without one */
+#define RTLP_FLS_NO_CALLBACK ((PFLS_CALLBACK_FUNCTION)~(ULONG_PTR)0)
+
+typedef struct _RTLP_FLS_CALLBACK_ENTRY
+{
+    PVOID Unknown;
+    PFLS_CALLBACK_FUNCTION Callback; // NULL when the index is free
+} RTLP_FLS_CALLBACK_ENTRY, *PRTLP_FLS_CALLBACK_ENTRY;
+
+typedef struct _RTLP_FLS_CALLBACK_ARRAY
+{
+    ULONG_PTR Count; // Allocated indices
+    RTLP_FLS_CALLBACK_ENTRY Entries[ANYSIZE_ARRAY];
+} RTLP_FLS_CALLBACK_ARRAY, *PRTLP_FLS_CALLBACK_ARRAY;
+
+typedef struct _RTLP_FLS_CONTEXT
+{
+    PRTLP_FLS_CALLBACK_ARRAY CallbackArrays[RTLP_FLS_ARRAY_COUNT];
+    LIST_ENTRY ListHead;
+    ULONG HighIndex;
+} RTLP_FLS_CONTEXT;
+
+typedef struct _RTLP_FLS_DATA
+{
+    LIST_ENTRY ListEntry;
+    PVOID* ValueArrays[RTLP_FLS_ARRAY_COUNT]; // The first element is not used
+} RTLP_FLS_DATA, *PRTLP_FLS_DATA;
+
+static RTLP_FLS_CONTEXT RtlpFlsContext =
+{
+    { NULL },
+    { &RtlpFlsContext.ListHead, &RtlpFlsContext.ListHead },
+    0
+};
+
+/* A callback may use the FLS functions while FlsFree has the lock */
+static RTL_CRITICAL_SECTION_DEBUG RtlpFlsLockDebug;
+static RTL_CRITICAL_SECTION RtlpFlsLock = { &RtlpFlsLockDebug, -1, 0, 0, 0, 0 };
+
+static
+ULONG
+RtlpGetFlsArraySize(
+    _In_ ULONG ArrayIndex)
+{
+    return RTLP_FLS_FIRST_ARRAY_SIZE << ArrayIndex;
+}
+
+/* Returns the number of the array an index is in, and its position there */
+static
+ULONG
+RtlpGetFlsArrayIndex(
+    _In_ ULONG FlsIndex,
+    _Out_ PULONG Position)
+{
+    ULONG arrayIndex = 0;
+
+    ASSERT(FlsIndex < RTLP_FLS_INDEX_COUNT);
+
+    while (FlsIndex >= RtlpGetFlsArraySize(arrayIndex))
+    {
+        FlsIndex -= RtlpGetFlsArraySize(arrayIndex);
+        arrayIndex++;
+    }
+
+    *Position = FlsIndex;
+    return arrayIndex;
+}
+
+/* Gives the current thread its FLS data */
 NTSTATUS
 NTAPI
-RtlProcessFlsData(
-    _In_ HANDLE ProcessHandle,
-    _Out_ PVOID* FlsData)
+RtlpAllocateThreadFlsData(VOID)
 {
-    return STATUS_NOT_IMPLEMENTED;
+    PRTLP_FLS_DATA flsData;
+
+    flsData = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*flsData));
+    if (flsData == NULL)
+    {
+        return STATUS_NO_MEMORY;
+    }
+
+    RtlEnterCriticalSection(&RtlpFlsLock);
+    InsertTailList(&RtlpFlsContext.ListHead, &flsData->ListEntry);
+    RtlLeaveCriticalSection(&RtlpFlsLock);
+
+    NtCurrentTeb()->FlsData = flsData;
+
+    return STATUS_SUCCESS;
 }
-#endif
 
-#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+/* Makes sure that the current thread has an array of values */
+static
+NTSTATUS
+RtlpAllocateFlsValueArray(
+    _In_ ULONG ArrayIndex)
+{
+    PRTLP_FLS_DATA flsData;
+    NTSTATUS status;
 
-// Windows 10
+    if (NtCurrentTeb()->FlsData == NULL)
+    {
+        status = RtlpAllocateThreadFlsData();
+        if (!NT_SUCCESS(status))
+        {
+            return status;
+        }
+    }
+
+    flsData = NtCurrentTeb()->FlsData;
+    if (flsData->ValueArrays[ArrayIndex] == NULL)
+    {
+        flsData->ValueArrays[ArrayIndex] = RtlAllocateHeap(RtlGetProcessHeap(),
+                                                           HEAP_ZERO_MEMORY,
+                                                           (RtlpGetFlsArraySize(ArrayIndex) + 1) * sizeof(PVOID));
+        if (flsData->ValueArrays[ArrayIndex] == NULL)
+        {
+            return STATUS_NO_MEMORY;
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+// Windows 11
+NTSTATUS
+NTAPI
+RtlFlsAllocEx(
+    _In_ PFLS_CALLBACK_FUNCTION Callback,
+    _Out_opt_ PULONG Unknown,
+    _Out_ PULONG FlsIndex)
+{
+    PRTLP_FLS_CALLBACK_ARRAY callbacks = NULL;
+    ULONG arrayIndex, arraySize, position, firstIndex = 0;
+    NTSTATUS status;
+
+    RtlEnterCriticalSection(&RtlpFlsLock);
+
+    /* Find the first array with a free index */
+    for (arrayIndex = 0; arrayIndex < RTLP_FLS_ARRAY_COUNT; arrayIndex++)
+    {
+        arraySize = RtlpGetFlsArraySize(arrayIndex);
+        callbacks = RtlpFlsContext.CallbackArrays[arrayIndex];
+        if ((callbacks == NULL) || (callbacks->Count < arraySize))
+        {
+            break;
+        }
+
+        firstIndex += arraySize;
+    }
+
+    if (arrayIndex == RTLP_FLS_ARRAY_COUNT)
+    {
+        RtlLeaveCriticalSection(&RtlpFlsLock);
+        return STATUS_NO_MEMORY;
+    }
+
+    /* The thread gets the memory for the value now, not when it sets it */
+    status = RtlpAllocateFlsValueArray(arrayIndex);
+    if (!NT_SUCCESS(status))
+    {
+        RtlLeaveCriticalSection(&RtlpFlsLock);
+        return status;
+    }
+
+    if (callbacks == NULL)
+    {
+        callbacks = RtlAllocateHeap(RtlGetProcessHeap(),
+                                    HEAP_ZERO_MEMORY,
+                                    FIELD_OFFSET(RTLP_FLS_CALLBACK_ARRAY, Entries) +
+                                        arraySize * sizeof(RTLP_FLS_CALLBACK_ENTRY));
+        if (callbacks == NULL)
+        {
+            RtlLeaveCriticalSection(&RtlpFlsLock);
+            return STATUS_NO_MEMORY;
+        }
+
+        /* Index 0 is never given out */
+        if (arrayIndex == 0)
+        {
+            callbacks->Entries[0].Callback = RTLP_FLS_NO_CALLBACK;
+            callbacks->Count = 1;
+        }
+
+        RtlpFlsContext.CallbackArrays[arrayIndex] = callbacks;
+    }
+
+    /* Windows does not simply take the first free index. It behaves as if it
+       began to look at the number of allocated ones. */
+    position = (ULONG)callbacks->Count;
+    while (callbacks->Entries[position].Callback != NULL)
+    {
+        position = (position + 1) % arraySize;
+    }
+
+    callbacks->Entries[position].Callback = (Callback != NULL) ? Callback : RTLP_FLS_NO_CALLBACK;
+    callbacks->Count++;
+
+    /* Update high index */
+    RtlpFlsContext.HighIndex = max(RtlpFlsContext.HighIndex, firstIndex + position);
+
+    RtlLeaveCriticalSection(&RtlpFlsLock);
+
+    /* Return the index */
+    *FlsIndex = firstIndex + position;
+
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+RtlFlsAlloc(
+    _In_ PFLS_CALLBACK_FUNCTION Callback,
+    _Out_ PULONG FlsIndex)
+{
+    return RtlFlsAllocEx(Callback, NULL, FlsIndex);
+}
+
+NTSTATUS
+NTAPI
+RtlFlsFree(
+    _In_ ULONG FlsIndex)
+{
+    PRTLP_FLS_CALLBACK_ARRAY callbacks;
+    PFLS_CALLBACK_FUNCTION callback;
+    ULONG arrayIndex, position;
+
+    /* Check if the FLS index is within the valid range */
+    if ((FlsIndex == 0) || (FlsIndex >= RTLP_FLS_INDEX_COUNT))
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    arrayIndex = RtlpGetFlsArrayIndex(FlsIndex, &position);
+
+    RtlEnterCriticalSection(&RtlpFlsLock);
+
+    /* Validate that the index is allocated */
+    callbacks = RtlpFlsContext.CallbackArrays[arrayIndex];
+    callback = (callbacks != NULL) ? callbacks->Entries[position].Callback : NULL;
+    if (callback == NULL)
+    {
+        RtlLeaveCriticalSection(&RtlpFlsLock);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* The newest thread comes first. A callback that throws must not leave the
+       lock behind, and the values are cleared nevertheless. */
+    _SEH2_VOLATILE PLIST_ENTRY listEntry = RtlpFlsContext.ListHead.Blink;
+    _SEH2_TRY
+    {
+        while (listEntry != &RtlpFlsContext.ListHead)
+        {
+            PRTLP_FLS_DATA flsData = CONTAINING_RECORD(listEntry, RTLP_FLS_DATA, ListEntry);
+            PVOID* values = flsData->ValueArrays[arrayIndex];
+
+            if ((values != NULL) && (values[position + 1] != NULL))
+            {
+                PVOID value = values[position + 1];
+
+                /* The value is gone already when the callback is called */
+                values[position + 1] = NULL;
+                if (callback != RTLP_FLS_NO_CALLBACK)
+                {
+                    callback(value);
+                }
+            }
+
+            listEntry = listEntry->Blink;
+        }
+    }
+    _SEH2_FINALLY
+    {
+        /* Clear what is left after an exception */
+        while (listEntry != &RtlpFlsContext.ListHead)
+        {
+            PRTLP_FLS_DATA flsData = CONTAINING_RECORD(listEntry, RTLP_FLS_DATA, ListEntry);
+
+            if (flsData->ValueArrays[arrayIndex] != NULL)
+            {
+                flsData->ValueArrays[arrayIndex][position + 1] = NULL;
+            }
+
+            listEntry = listEntry->Blink;
+        }
+
+        /* Free the index, if the callback did not do that itself */
+        if (callbacks->Entries[position].Callback != NULL)
+        {
+            callbacks->Entries[position].Callback = NULL;
+            callbacks->Count--;
+        }
+
+        RtlLeaveCriticalSection(&RtlpFlsLock);
+    }
+    _SEH2_END;
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 NTAPI
 RtlFlsGetValue(
     _In_ ULONG FlsIndex,
     _Out_ PVOID* FlsData)
 {
+    PRTLP_FLS_DATA flsData = NtCurrentTeb()->FlsData;
+    ULONG arrayIndex, position;
+
     /* Check if the FLS index is within the valid range */
-    if ((FlsIndex == 0) || (FlsIndex >= FLS_MAXIMUM_AVAILABLE))
+    if ((FlsIndex == 0) || (FlsIndex >= RTLP_FLS_INDEX_COUNT) || (flsData == NULL))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* Check if we have a thread FLS data structure */
-    PTEB teb = NtCurrentTeb();
-    if (teb->FlsData == NULL)
-    {
-        return ERROR_INVALID_PARAMETER;
-    }
-
-    /* Return the value (the function doesnt check the bitmap!) */
-    PRTL_FLS_DATA flsData = teb->FlsData;
-    *FlsData = flsData->Data[FlsIndex];
+    /* Return the value (the function doesn't check if the index is allocated!) */
+    arrayIndex = RtlpGetFlsArrayIndex(FlsIndex, &position);
+    *FlsData = (flsData->ValueArrays[arrayIndex] != NULL) ?
+        flsData->ValueArrays[arrayIndex][position + 1] : NULL;
 
     return STATUS_SUCCESS;
 }
@@ -314,11 +613,9 @@ WINAPI
 RtlFlsGetValue2(
     _In_ ULONG FlsIndex)
 {
-    NTSTATUS status;
     PVOID flsData;
 
-    status = RtlFlsGetValue(FlsIndex, &flsData);
-    if (!NT_SUCCESS(status))
+    if (!NT_SUCCESS(RtlFlsGetValue(FlsIndex, &flsData)))
     {
         return NULL;
     }
@@ -326,38 +623,115 @@ RtlFlsGetValue2(
     return flsData;
 }
 
-// Windows 10
 NTSTATUS
 NTAPI
 RtlFlsSetValue(
     _In_ ULONG FlsIndex,
     _In_ PVOID FlsData)
 {
+    PRTLP_FLS_DATA flsData;
+    ULONG arrayIndex, position;
     NTSTATUS status;
 
     /* Check if the FLS index is within the valid range */
-    if ((FlsIndex == 0) || (FlsIndex >= FLS_MAXIMUM_AVAILABLE))
+    if ((FlsIndex == 0) || (FlsIndex >= RTLP_FLS_INDEX_COUNT))
     {
         return STATUS_INVALID_PARAMETER;
     }
 
-    /* Check if we have a thread FLS data structure */
-    PTEB teb = NtCurrentTeb();
-    if (teb->FlsData == NULL)
+    arrayIndex = RtlpGetFlsArrayIndex(FlsIndex, &position);
+    status = RtlpAllocateFlsValueArray(arrayIndex);
+    if (!NT_SUCCESS(status))
     {
-        /* Allocate a new thread FLS data structure */
-        status = RtlpAllocateThreadFlsData();
-        if (!NT_SUCCESS(status))
-        {
-            return status;
-        }
+        return status;
     }
 
-    /* Set the value (the function doesnt check the bitmap!) */
-    PRTL_FLS_DATA flsData = teb->FlsData;
-    flsData->Data[FlsIndex] = FlsData;
+    /* Set the value (the function doesn't check if the index is allocated!) */
+    flsData = NtCurrentTeb()->FlsData;
+    flsData->ValueArrays[arrayIndex][position + 1] = FlsData;
 
     return STATUS_SUCCESS;
 }
 
-#endif // (DLL_EXPORT_VERSION >= DLL_EXPORT_VERSION_WIN10)
+// This function has different signatures between Vista and Windows 10
+VOID
+NTAPI
+RtlProcessFlsData(
+    _In_ PVOID FlsData,
+    _In_ ULONG Flags)
+{
+    PRTLP_FLS_DATA flsData = FlsData;
+    PRTLP_FLS_CALLBACK_ARRAY callbacks;
+    PFLS_CALLBACK_FUNCTION callback;
+    PLIST_ENTRY listEntry;
+    ULONG i, position;
+    PVOID value;
+
+    if (flsData == NULL)
+    {
+        return;
+    }
+
+    if (Flags & RTLP_FLS_DATA_RUN_CALLBACKS)
+    {
+        /* Take it off the list, so RtlFlsFree no longer visits it. It can be
+           off already: a callback can end the process. */
+        RtlEnterCriticalSection(&RtlpFlsLock);
+        for (listEntry = RtlpFlsContext.ListHead.Flink;
+             listEntry != &RtlpFlsContext.ListHead;
+             listEntry = listEntry->Flink)
+        {
+            if (listEntry == &flsData->ListEntry)
+            {
+                RemoveEntryList(listEntry);
+                break;
+            }
+        }
+        RtlLeaveCriticalSection(&RtlpFlsLock);
+
+        /* Clear the values. Don't hold the lock for the callbacks: they can
+           wait for a thread that needs it. */
+        for (i = 0; i < RTLP_FLS_ARRAY_COUNT; i++)
+        {
+            if (flsData->ValueArrays[i] == NULL)
+            {
+                continue;
+            }
+
+            for (position = 0; position < RtlpGetFlsArraySize(i); position++)
+            {
+                value = flsData->ValueArrays[i][position + 1];
+                if (value == NULL)
+                {
+                    continue;
+                }
+
+                RtlEnterCriticalSection(&RtlpFlsLock);
+                callbacks = RtlpFlsContext.CallbackArrays[i];
+                callback = (callbacks != NULL) ? callbacks->Entries[position].Callback : NULL;
+                RtlLeaveCriticalSection(&RtlpFlsLock);
+
+                flsData->ValueArrays[i][position + 1] = NULL;
+                if ((callback != NULL) && (callback != RTLP_FLS_NO_CALLBACK))
+                {
+                    callback(value);
+                }
+            }
+        }
+    }
+
+    if (Flags & RTLP_FLS_DATA_FREE)
+    {
+        for (i = 0; i < RTLP_FLS_ARRAY_COUNT; i++)
+        {
+            if (flsData->ValueArrays[i] != NULL)
+            {
+                RtlFreeHeap(RtlGetProcessHeap(), 0, flsData->ValueArrays[i]);
+            }
+        }
+
+        RtlFreeHeap(RtlGetProcessHeap(), 0, flsData);
+    }
+}
+
+#endif // (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)

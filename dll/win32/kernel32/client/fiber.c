@@ -47,6 +47,7 @@ C_ASSERT(RTL_FLS_MAXIMUM_AVAILABLE == FLS_MAXIMUM_AVAILABLE);
 
 /* PRIVATE FUNCTIONS **********************************************************/
 
+#if (DLL_EXPORT_VERSION < _WIN32_WINNT_WIN10)
 VOID
 WINAPI
 BaseRundownFls(_In_ PVOID FlsData)
@@ -73,6 +74,7 @@ BaseRundownFls(_In_ PVOID FlsData)
 
     RtlFreeHeap(RtlGetProcessHeap(), 0, FlsData);
 }
+#endif
 
 /* PUBLIC FUNCTIONS ***********************************************************/
 
@@ -364,7 +366,11 @@ DeleteFiber(_In_ LPVOID lpFiber)
                         MEM_RELEASE);
 
     /* Get rid of FLS */
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    RtlProcessFlsData(Fiber->FlsData, RTLP_FLS_DATA_RUN_CALLBACKS | RTLP_FLS_DATA_FREE);
+#else
     if (Fiber->FlsData) BaseRundownFls(Fiber->FlsData);
+#endif
 
     /* Free the fiber data */
     RtlFreeHeap(RtlGetProcessHeap(),
@@ -539,6 +545,20 @@ PVOID
 WINAPI
 FlsGetValue(DWORD dwFlsIndex)
 {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    NTSTATUS Status;
+    PVOID Data;
+
+    Status = RtlFlsGetValue(dwFlsIndex, &Data);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return NULL;
+    }
+
+    SetLastError(ERROR_SUCCESS);
+    return Data;
+#else
     PRTL_FLS_DATA pFlsData;
 
     pFlsData = NtCurrentTeb()->FlsData;
@@ -550,6 +570,7 @@ FlsGetValue(DWORD dwFlsIndex)
 
     SetLastError(ERROR_SUCCESS);
     return pFlsData->Data[dwFlsIndex];
+#endif
 }
 
 
@@ -561,6 +582,18 @@ WINAPI
 FlsSetValue(DWORD dwFlsIndex,
             PVOID lpFlsData)
 {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    NTSTATUS Status;
+
+    Status = RtlFlsSetValue(dwFlsIndex, lpFlsData);
+    if (!NT_SUCCESS(Status))
+    {
+        BaseSetLastNTError(Status);
+        return FALSE;
+    }
+
+    return TRUE;
+#else
     PRTL_FLS_DATA pFlsData;
 
     if (!dwFlsIndex || dwFlsIndex >= FLS_MAXIMUM_AVAILABLE)
@@ -587,6 +620,7 @@ FlsSetValue(DWORD dwFlsIndex,
     }
     pFlsData->Data[dwFlsIndex] = lpFlsData;
     return TRUE;
+#endif
 }
 
 /* EOF */

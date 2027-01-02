@@ -5454,6 +5454,16 @@ RtlFlsSetValue(
     _In_ ULONG FlsIndex,
     _In_ PVOID FlsData);
 
+/* Flags for RtlProcessFlsData */
+#define RTLP_FLS_DATA_RUN_CALLBACKS 0x1
+#define RTLP_FLS_DATA_FREE          0x2
+
+VOID
+NTAPI
+RtlProcessFlsData(
+    _In_ PVOID FlsData,
+    _In_ ULONG Flags);
+
 #endif /* NTDDI_VERSION >= NTDDI_WIN10 */
 
 #if (NTDDI_VERSION >= NTDDI_WIN11)

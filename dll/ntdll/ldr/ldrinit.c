@@ -49,7 +49,9 @@ static BOOL (WINAPI *Kernel32BaseQueryModuleData)(IN LPSTR ModuleName, IN LPSTR 
 
 RTL_BITMAP TlsBitMap;
 RTL_BITMAP TlsExpansionBitMap;
+#if (DLL_EXPORT_VERSION < _WIN32_WINNT_WIN10)
 RTL_BITMAP FlsBitMap;
+#endif
 BOOLEAN LdrpImageHasTls;
 LIST_ENTRY LdrpTlsList;
 BOOLEAN LdrpStaticTlsInitialized;
@@ -617,6 +619,8 @@ LdrpInitSecurityCookie(PLDR_DATA_TABLE_ENTRY LdrEntry)
     return Cookie;
 }
 
+#if (DLL_EXPORT_VERSION < _WIN32_WINNT_WIN10)
+
 #if (NTDDI_VERSION >= NTDDI_VISTA)
 /* Gives the current thread its FLS data, as Windows does before the
    DLL_THREAD_ATTACH notifications */
@@ -678,6 +682,8 @@ LdrpRundownThreadFls(VOID)
     }
 }
 
+#endif /* (DLL_EXPORT_VERSION < _WIN32_WINNT_WIN10) */
+
 VOID
 NTAPI
 LdrpInitializeThread(IN PCONTEXT Context)
@@ -737,7 +743,12 @@ LdrpInitializeThread(IN PCONTEXT Context)
 
 #if (NTDDI_VERSION >= NTDDI_VISTA)
     /* Allocate FLS */
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    if (!NtCurrentTeb()->FlsData)
+        RtlpAllocateThreadFlsData();
+#else
     LdrpAllocateThreadFls();
+#endif
 #endif
 
     /* Make sure we are not shutting down */
@@ -1222,7 +1233,11 @@ LdrShutdownProcess(VOID)
     LdrpShutdownInProgress = TRUE;
 
     /* Run the FLS callbacks of this thread before the DLLs are told */
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    RtlProcessFlsData(NtCurrentTeb()->FlsData, RTLP_FLS_DATA_RUN_CALLBACKS);
+#else
     LdrpRundownThreadFls();
+#endif
 
     /* Enter the Loader Lock */
     RtlEnterCriticalSection(&LdrpLoaderLock);
@@ -1356,6 +1371,9 @@ LdrShutdownThread(VOID)
     PLIST_ENTRY NextEntry, ListHead;
     RTL_CALLER_ALLOCATED_ACTIVATION_CONTEXT_STACK_FRAME_EXTENDED ActCtx;
     PVOID EntryPoint;
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    PVOID FlsData;
+#endif
 
     DPRINT("LdrShutdownThread() called for %wZ\n",
             &LdrpImageEntry->BaseDllName);
@@ -1373,8 +1391,14 @@ LdrShutdownThread(VOID)
     }
 #endif
 
-    /* Run the FLS callbacks before the DLLs are told */
+    /* Run the FLS callbacks before the DLLs are told. The FLS data stays
+     * allocated, so FlsGetValue still works in the notifications. */
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    FlsData = Teb->FlsData;
+    RtlProcessFlsData(FlsData, RTLP_FLS_DATA_RUN_CALLBACKS);
+#else
     LdrpRundownThreadFls();
+#endif
 
     /* Get the Ldr Lock */
     RtlEnterCriticalSection(&LdrpLoaderLock);
@@ -1491,8 +1515,15 @@ LdrShutdownThread(VOID)
     /* Free the FLS data, whose callbacks already ran */
     if (Teb->FlsData)
     {
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+        /* They did not if a DLL has created it only now */
+        RtlProcessFlsData(Teb->FlsData,
+                          (Teb->FlsData == FlsData) ? RTLP_FLS_DATA_FREE :
+                          (RTLP_FLS_DATA_RUN_CALLBACKS | RTLP_FLS_DATA_FREE));
+#else
         LdrpRundownThreadFls();
         RtlFreeHeap(RtlGetProcessHeap(), 0, Teb->FlsData);
+#endif
         Teb->FlsData = NULL;
     }
 
@@ -2420,17 +2451,19 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     /* Initialize VEH Call lists */
     RtlpInitializeVectoredExceptionHandling();
 
-    /* Set TLS/FLS Bitmap data */
-    Peb->FlsBitmap = &FlsBitMap;
+    /* Set TLS Bitmap data */
     Peb->TlsBitmap = &TlsBitMap;
     Peb->TlsExpansionBitmap = &TlsExpansionBitMap;
 
+#if (DLL_EXPORT_VERSION < _WIN32_WINNT_WIN10)
     /* Initialize FLS Bitmap */
+    Peb->FlsBitmap = &FlsBitMap;
     RtlInitializeBitMap(&FlsBitMap,
                         Peb->FlsBitmapBits,
                         FLS_MAXIMUM_AVAILABLE);
     RtlSetBit(&FlsBitMap, 0);
     InitializeListHead(&Peb->FlsListHead);
+#endif
 
     /* Initialize TLS Bitmap */
     RtlInitializeBitMap(&TlsBitMap,
@@ -2516,6 +2549,13 @@ LdrpInitializeProcess(IN PCONTEXT Context,
         DPRINT1("Failed to create process heap\n");
         return STATUS_NO_MEMORY;
     }
+
+#if (DLL_EXPORT_VERSION >= _WIN32_WINNT_WIN10)
+    /* The first thread has FLS data from the beginning, like the others */
+    Status = RtlpAllocateThreadFlsData();
+    if (!NT_SUCCESS(Status))
+        return Status;
+#endif
 
     Status = RtlpInitializeLocaleTable();
     if (!NT_SUCCESS(Status))
