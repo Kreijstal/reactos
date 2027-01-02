@@ -343,7 +343,11 @@ typedef struct _NTFS_LOG_DIRTY
     ULONG Length;
 } NTFS_LOG_DIRTY, *PNTFS_LOG_DIRTY;
 
-#define NTFS_LOG_PENDING_EXTENTS 16
+/* The most extents of a write that is logged. A pending write has room for all
+ * of them: the pages of the rest would be known only to a flush of the whole
+ * volume stream. */
+#define NTFS_LOG_METADATA_EXTENTS    32
+#define NTFS_LOG_PENDING_EXTENTS     NTFS_LOG_METADATA_EXTENTS
 
 /* A logged write that has not been issued yet.  The caller keeps it from
  * NtfsLfsLogFileRecord until NtfsLfsFileRecordWritten, which a checkpoint
@@ -402,11 +406,10 @@ typedef struct _NTFS_LOG_METADATA_WRITE
     BOOLEAN Unlogged;
 } NTFS_LOG_METADATA_WRITE, *PNTFS_LOG_METADATA_WRITE;
 
-/* The largest non-resident metadata write logged, in at most this many
- * extents, changing at most this many bytes; any other one is written
+/* The largest non-resident metadata write logged, changing at most this many
+ * bytes, in at most NTFS_LOG_METADATA_EXTENTS extents; any other one is written
  * around NtfsLfsBeginUnloggedWrite. */
 #define NTFS_LOG_MAX_METADATA_WRITE  0x100000
-#define NTFS_LOG_METADATA_EXTENTS    32
 #define NTFS_LOG_MAX_CHANGED         0x10000
 /* A record carries at most this many changed bytes, over at most this
  * many clusters; a write is logged in at most this many records. */

@@ -3786,6 +3786,31 @@ NtfsIsMftBitmapValid(PDEVICE_EXTENSION Vcb,
 }
 
 /**
+* @name NtfsWriteMftBitmapBit
+*
+* Writes the sector of the $BITMAP of $MFT that holds the bit of a record. The bitmap of an
+* old volume is large and in many pieces: writing all of it for each file that is created or
+* deleted makes the log track every one of them.
+*/
+static
+NTSTATUS
+NtfsWriteMftBitmapBit(PDEVICE_EXTENSION Vcb,
+                      PNTFS_ATTR_CONTEXT BitmapContext,
+                      const PUCHAR BitmapData,
+                      ULONGLONG BitmapDataSize,
+                      ULONGLONG MftIndex,
+                      PFILE_RECORD_HEADER FileRecord)
+{
+    ULONG SectorSize = Vcb->NtfsInfo.BytesPerSector;
+    ULONG Start = ROUND_DOWN((ULONG)(MftIndex / 8), SectorSize);
+    ULONG Length = (ULONG)min(BitmapDataSize - Start, SectorSize);
+    ULONG LengthWritten;
+
+    ASSERT(MftIndex / 8 < BitmapDataSize);
+    return WriteAttribute(Vcb, BitmapContext, Start, BitmapData + Start, Length, &LengthWritten, FileRecord);
+}
+
+/**
 * @name AddNewMftEntry
 * @implemented
 *
@@ -3824,7 +3849,6 @@ AddNewMftEntryInternal(PFILE_RECORD_HEADER FileRecord,
     ULONGLONG AttrBytesRead;
     PUCHAR BitmapData;
     PUCHAR BitmapBuffer;
-    ULONG LengthWritten;
     PNTFS_ATTR_CONTEXT BitmapContext;
     LARGE_INTEGER BitmapBits;
     UCHAR SystemReservedBits;
@@ -3953,8 +3977,8 @@ AddNewMftEntryInternal(PFILE_RECORD_HEADER FileRecord,
     }
 
     // write the bitmap back to the MFT's $Bitmap attribute
-    Status = WriteAttribute(DeviceExt, BitmapContext, 0, BitmapData, BitmapDataSize,
-                             &LengthWritten, DeviceExt->MasterFileTable);
+    Status = NtfsWriteMftBitmapBit(DeviceExt, BitmapContext, BitmapData, BitmapDataSize, MftIndex,
+                                   DeviceExt->MasterFileTable);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR encountered when writing $Bitmap attribute!\n");
@@ -3972,8 +3996,8 @@ AddNewMftEntryInternal(PFILE_RECORD_HEADER FileRecord,
 
         DPRINT1("ERROR: Unable to write file record!\n");
         RtlClearBits(&Bitmap, (ULONG)MftIndex, 1);
-        RollbackStatus = WriteAttribute(DeviceExt, BitmapContext, 0, BitmapData, BitmapDataSize,
-                                        &LengthWritten, DeviceExt->MasterFileTable);
+        RollbackStatus = NtfsWriteMftBitmapBit(DeviceExt, BitmapContext, BitmapData, BitmapDataSize, MftIndex,
+                                               DeviceExt->MasterFileTable);
         if (!NT_SUCCESS(RollbackStatus))
             DPRINT1("Couldn't roll back MFT bitmap allocation %I64u (Status %lx)\n", MftIndex, RollbackStatus);
         ExFreePoolWithTag(BitmapBuffer, TAG_NTFS);
@@ -5414,7 +5438,6 @@ FreeMftEntryInternal(PDEVICE_EXTENSION DeviceExt,
     ULONGLONG AttrBytesRead;
     PUCHAR BitmapData;
     PUCHAR BitmapBuffer;
-    ULONG LengthWritten;
     PNTFS_ATTR_CONTEXT BitmapContext;
     LARGE_INTEGER BitmapBits;
     PFILE_RECORD_HEADER FileRecord;
@@ -5506,7 +5529,7 @@ FreeMftEntryInternal(PDEVICE_EXTENSION DeviceExt,
     RtlInitializeBitMap(&Bitmap, (PULONG)BitmapData, BitmapBits.LowPart);
     RtlClearBits(&Bitmap, (ULONG)MftIndex, 1);
 
-    Status = WriteAttribute(DeviceExt, BitmapContext, 0, BitmapData, BitmapDataSize, &LengthWritten, NULL);
+    Status = NtfsWriteMftBitmapBit(DeviceExt, BitmapContext, BitmapData, BitmapDataSize, MftIndex, NULL);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("ERROR encountered when writing $Bitmap attribute!\n");
