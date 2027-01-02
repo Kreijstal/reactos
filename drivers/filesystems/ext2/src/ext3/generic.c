@@ -1946,10 +1946,6 @@ Ext2SetFileType (
     NTSTATUS Status = STATUS_UNSUCCESSFUL;
     BOOLEAN  MainResourceAcquired = FALSE;
 
-    if (!EXT3_HAS_INCOMPAT_FEATURE(dir->i_sb, EXT3_FEATURE_INCOMPAT_FILETYPE)) {
-        return STATUS_SUCCESS;
-    }
-
     if (!IsDirectory(Dcb)) {
         return STATUS_NOT_A_DIRECTORY;
     }
@@ -1961,6 +1957,8 @@ Ext2SetFileType (
 
         Ext2ReferXcb(&Dcb->ReferenceCount);
 
+        /* ext3_set_de_type leaves the entry alone when the volume has no types in
+           its directories, but the inode always has one */
         bh = ext3_find_entry(IrpContext, Mcb->de, &de);
         if (!bh)
             _SEH2_LEAVE;

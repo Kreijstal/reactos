@@ -1314,12 +1314,18 @@ Openit:
 
             ASSERT(Mcb->Refercount > 0);
 
+            /* A link whose target is missing, or that was made only now, has
+               no MCB_TYPE_SYMLINK */
+            if (OpenReparsePoint && IsInodeSymLink(&Mcb->Inode)) {
+                /* set Ccb flag */
+                CcbFlags = CCB_OPEN_REPARSE_POINT;
+            }
+
             /* refer it's target if it's a symlink, so both refered */
             if (IsMcbSymLink(Mcb)) {
 
                 if (OpenReparsePoint) {
-                    /* set Ccb flag */
-                    CcbFlags = CCB_OPEN_REPARSE_POINT;
+                    /* the link itself is opened */
                 } else if (IsLinkInvalid(Mcb)) {
                     DbgBreak();
                     SetLongFlag(Mcb->Flags, MCB_TYPE_SPECIAL);

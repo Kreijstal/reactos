@@ -1712,6 +1712,9 @@ Ext2SetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
         if (NT_SUCCESS(Status)) {
             Ext2SetFileType(IrpContext, Vcb, ParentDcb, Mcb,
                             S_IFLNK | S_IRWXUGO);
+
+            /* this handle is one to the link now */
+            SetFlag(Ccb->Flags, CCB_OPEN_REPARSE_POINT);
         }
 
     } _SEH2_FINALLY {
@@ -1766,8 +1769,10 @@ Ext2TruncateSymlink(
     PUCHAR   data = (PUCHAR)&Mcb->Inode.i_block;
     ULONG    len = (ULONG)Mcb->Inode.i_size;
     LARGE_INTEGER NewSize;
+    ULONG    eaBlocks = Mcb->Inode.i_file_acl ? (Vcb->BlockSize >> 9) : 0;
 
-    if (len < EXT2_LINKLEN_IN_INODE && !Mcb->Inode.i_blocks) {
+    /* the block of the extended attributes is counted, but is no data */
+    if (len < EXT2_LINKLEN_IN_INODE && Mcb->Inode.i_blocks <= eaBlocks) {
 
         RtlZeroMemory(data + Size, EXT2_LINKLEN_IN_INODE - Size);
         Mcb->Inode.i_size = Size;
@@ -1786,94 +1791,140 @@ out:
 }
 
 
-/* FIXME: We can only handle one reparse point right now. */
+/* Makes an empty file of a symbolic link */
 NTSTATUS
 Ext2DeleteReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
 {
-    PIRP                        Irp = NULL;
+    PIRP                Irp = IrpContext->Irp;
+    PIO_STACK_LOCATION  IrpSp = IoGetCurrentIrpStackLocation(Irp);
 
-    PDEVICE_OBJECT      DeviceObject;
-
-    PEXT2_VCB           Vcb = NULL;
-    PEXT2_FCB           Fcb = NULL;
-    PEXT2_CCB           Ccb = NULL;
-    PEXT2_MCB           Mcb = NULL;
-
+    PEXT2_VCB           Vcb = (PEXT2_VCB) IrpContext->DeviceObject->DeviceExtension;
+    PEXT2_FCB           Fcb = IrpContext->Fcb;
+    PEXT2_CCB           Ccb = IrpContext->Ccb;
+    PEXT2_MCB           Mcb = Fcb->Mcb;
+    PEXT2_MCB           Target = NULL;
     PEXT2_FCB           ParentDcb = NULL;   /* Dcb of it's current parent */
-    PEXT2_MCB           ParentMcb = NULL;
+
+    PREPARSE_DATA_BUFFER RDB;
+    ULONG               Length;
 
     NTSTATUS            Status = STATUS_UNSUCCESSFUL;
 
-    BOOLEAN             FcbLockAcquired = FALSE;
+    BOOLEAN             VcbResourceAcquired = FALSE;
     BOOLEAN             MainResourceAcquired = FALSE;
 
+    ASSERT(Ccb != NULL);
+    ASSERT((Ccb->Identifier.Type == EXT2CCB) &&
+           (Ccb->Identifier.Size == sizeof(EXT2_CCB)));
 
     _SEH2_TRY {
 
-        Ccb = IrpContext->Ccb;
-        ASSERT(Ccb != NULL);
-        ASSERT((Ccb->Identifier.Type == EXT2CCB) &&
-               (Ccb->Identifier.Size == sizeof(EXT2_CCB)));
-        DeviceObject = IrpContext->DeviceObject;
-        Vcb = (PEXT2_VCB) DeviceObject->DeviceExtension;
-        Mcb = IrpContext->Fcb->Mcb;
-        Irp = IrpContext->Irp;
+        /* the request has to name the tag, and carries no data */
+        RDB = (PREPARSE_DATA_BUFFER) Irp->AssociatedIrp.SystemBuffer;
+        Length = IrpSp->Parameters.FileSystemControl.InputBufferLength;
+        if (RDB == NULL ||
+            (Length != REPARSE_DATA_BUFFER_HEADER_SIZE &&
+             Length != REPARSE_GUID_DATA_BUFFER_HEADER_SIZE) ||
+            RDB->ReparseDataLength != 0) {
+            Status = STATUS_IO_REPARSE_DATA_INVALID;
+            _SEH2_LEAVE;
+        }
+
+        if (!ExAcquireResourceExclusiveLite(
+                    &Vcb->MainResource,
+                    IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT) )) {
+            Status = STATUS_PENDING;
+            _SEH2_LEAVE;
+        }
+        VcbResourceAcquired = TRUE;
+
+        if (IsVcbReadOnly(Vcb)) {
+            Status = STATUS_MEDIA_WRITE_PROTECTED;
+            _SEH2_LEAVE;
+        }
 
         ExAcquireResourceExclusiveLite(&Vcb->FcbLock, TRUE);
-        FcbLockAcquired = TRUE;
-
-        ParentMcb = Mcb->Parent;
-        ParentDcb = ParentMcb->Fcb;
-        if (ParentDcb == NULL) {
-            ParentDcb = Ext2AllocateFcb(Vcb, ParentMcb);
+        if (Mcb->Parent) {
+            ParentDcb = Mcb->Parent->Fcb;
+            if (ParentDcb == NULL) {
+                ParentDcb = Ext2AllocateFcb(Vcb, Mcb->Parent);
+            }
+            if (ParentDcb) {
+                Ext2ReferXcb(&ParentDcb->ReferenceCount);
+            }
         }
-        if (ParentDcb) {
-            Ext2ReferXcb(&ParentDcb->ReferenceCount);
-        }
+        ExReleaseResourceLite(&Vcb->FcbLock);
 
-        if (!Mcb || !IsInodeSymLink(&Mcb->Inode) ||
+        ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+        MainResourceAcquired = TRUE;
+
+        if (!IsInodeSymLink(&Mcb->Inode) ||
             !IsFlagOn(Ccb->Flags, CCB_OPEN_REPARSE_POINT)) {
             Status = STATUS_NOT_A_REPARSE_POINT;
             _SEH2_LEAVE;
         }
 
-        Fcb = Ext2AllocateFcb (Vcb, Mcb);
-        if (Fcb) {
-            Ext2ReferXcb(&Fcb->ReferenceCount);
-        } else {
+        if (RDB->ReparseTag != IO_REPARSE_TAG_SYMLINK) {
+            Status = STATUS_IO_REPARSE_TAG_MISMATCH;
+            _SEH2_LEAVE;
+        }
+
+        /* each name has the type in its directory entry */
+        if (Mcb->Inode.i_nlink > 1) {
+            Status = STATUS_NOT_SUPPORTED;
+            _SEH2_LEAVE;
+        }
+
+        if (IsNameDeleted(Mcb)) {
+            Status = STATUS_FILE_DELETED;
+            _SEH2_LEAVE;
+        }
+
+        if (ParentDcb == NULL) {
             Status = STATUS_INSUFFICIENT_RESOURCES;
             _SEH2_LEAVE;
         }
 
-        if (FcbLockAcquired) {
-            ExReleaseResourceLite(&Vcb->FcbLock);
-            FcbLockAcquired = FALSE;
-        }
-
-        if (!ExAcquireResourceSharedLite(
-                    &Fcb->MainResource,
-                    IsFlagOn(IrpContext->Flags, IRP_CONTEXT_FLAG_WAIT) )) {
-            Status = STATUS_PENDING;
-            _SEH2_LEAVE;
-        }
-        MainResourceAcquired = TRUE;
-
+        /* first the path: the inode of a file must not have one instead of
+           its block numbers */
         Status = Ext2TruncateSymlink(IrpContext, Vcb, Mcb, 0);
         if (!NT_SUCCESS(Status)) {
             _SEH2_LEAVE;
         }
 
-        /* inode is to be removed */
-        SetFlag(Ccb->Flags, CCB_DELETE_ON_CLOSE);
+        Status = Ext2SetFileType(IrpContext, Vcb, ParentDcb, Mcb,
+                                 S_IFREG | S_IRUGO | S_IWUGO);
+        if (!NT_SUCCESS(Status)) {
+            _SEH2_LEAVE;
+        }
+
+        Fcb->Header.ValidDataLength.QuadPart = 0;
+        Fcb->Header.FileSize.QuadPart = 0;
+        Fcb->Header.AllocationSize.QuadPart = 0;
+
+        /* nobody may follow it any more */
+        ExAcquireResourceExclusiveLite(&Vcb->McbLock, TRUE);
+        if (IsMcbSymLink(Mcb)) {
+            Target = Mcb->Target;
+            Mcb->Target = NULL;
+        }
+        ClearLongFlag(Mcb->Flags, MCB_TYPE_SYMLINK | MCB_TYPE_SPECIAL);
+        Mcb->FileAttr = Ext2InodeAttributes(Vcb, &Mcb->Inode);
+        if (Target) {
+            Ext2DerefMcb(Target);
+        }
+        ExReleaseResourceLite(&Vcb->McbLock);
+
+        ClearFlag(Ccb->Flags, CCB_OPEN_REPARSE_POINT);
 
     } _SEH2_FINALLY {
 
-        if (FcbLockAcquired) {
-            ExReleaseResourceLite(&Vcb->FcbLock);
-        }
-
         if (MainResourceAcquired) {
             ExReleaseResourceLite(&Fcb->MainResource);
+        }
+
+        if (VcbResourceAcquired) {
+            ExReleaseResourceLite(&Vcb->MainResource);
         }
 
         if (NT_SUCCESS(Status)) {
@@ -1883,7 +1934,10 @@ Ext2DeleteReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
                 Mcb,
                 FILE_NOTIFY_CHANGE_ATTRIBUTES,
                 FILE_ACTION_MODIFIED );
+        }
 
+        if (ParentDcb) {
+            Ext2ReleaseFcb(ParentDcb);
         }
 
         if (!_SEH2_AbnormalTermination()) {
@@ -1892,14 +1946,6 @@ Ext2DeleteReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
             } else {
                 Ext2CompleteIrpContext(IrpContext, Status);
             }
-        }
-
-        if (ParentDcb) {
-            Ext2ReleaseFcb(ParentDcb);
-        }
-
-        if (Fcb) {
-            Ext2ReleaseFcb(Fcb);
         }
     } _SEH2_END;
 
