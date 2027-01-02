@@ -762,7 +762,7 @@ typedef struct _KPRCB
     PP_LOOKASIDE_LIST PPLookasideList[16];
     GENERAL_LOOKASIDE_POOL PPNPagedLookasideList[NUMBER_POOL_LOOKASIDE_LISTS];
     GENERAL_LOOKASIDE_POOL PPPagedLookasideList[NUMBER_POOL_LOOKASIDE_LISTS];
-    UINT64 PacketBarrier;
+    volatile UINT64 PacketBarrier;
     SINGLE_LIST_ENTRY DeferredReadyListHead;
     LONG MmPageFaultCount;
     LONG MmCopyOnWriteCount;
@@ -805,8 +805,8 @@ typedef struct _KPRCB
     ULONG KeContextSwitches;
     UCHAR PrcbPad2[12];
 #endif
-    UINT64 TargetSet;
-    ULONG IpiFrozen;
+    volatile UINT64 TargetSet;
+    volatile ULONG IpiFrozen;
     UCHAR PrcbPad3[116];
     REQUEST_MAILBOX RequestMailbox[64];
     UINT64 SenderSummary;
@@ -821,19 +821,19 @@ typedef struct _KPRCB
     LONG MaximumDpcQueueDepth;
     ULONG DpcRequestRate;
     ULONG MinimumDpcRate;
-    UCHAR DpcInterruptRequested;
-    UCHAR DpcThreadRequested;
-    UCHAR DpcRoutineActive;
-    UCHAR DpcThreadActive;
-    UINT64 TimerHand;
-    UINT64 TimerRequest;
+    volatile UCHAR DpcInterruptRequested;
+    volatile UCHAR DpcThreadRequested;
+    volatile UCHAR DpcRoutineActive;
+    volatile UCHAR DpcThreadActive;
+    volatile UINT64 TimerHand;
+    volatile UINT64 TimerRequest;
     LONG TickOffset;
     LONG MasterOffset;
     ULONG DpcLastCount;
     UCHAR ThreadDpcEnable;
-    UCHAR QuantumEnd;
+    volatile UCHAR QuantumEnd;
     UCHAR PrcbPad50;
-    UCHAR IdleSchedule;
+    volatile UCHAR IdleSchedule;
     LONG DpcSetEventRequest;
 #if (NTDDI_VERSION >= NTDDI_LONGHORN)
     ULONG KeExceptionDispatchCount;

@@ -1897,7 +1897,7 @@ typedef struct _KTHREAD
 #endif
     struct _KSCHEDULING_GROUP* SchedulingGroup;
     KWAIT_STATUS_REGISTER WaitRegister;
-    BOOLEAN Running;
+    volatile BOOLEAN Running;
     BOOLEAN Alerted[MaximumMode];
 
     union
@@ -2043,7 +2043,7 @@ typedef struct _KTHREAD
         struct
         {
             UCHAR WaitBlockFill5[1 * sizeof(KWAIT_BLOCK) + FIELD_OFFSET(KWAIT_BLOCK, SpareLong)]; // 32bit: -, 64bit: 68/0x44
-            UCHAR State;
+            volatile UCHAR State;
 #if (NTDDI_VERSION >= NTDDI_WIN10)
             CHAR Spare13;
 #else
@@ -2114,7 +2114,7 @@ typedef struct _KTHREAD
 #if (NTDDI_VERSION >= 0x060223F0) // since 6.2.9200.16384
     union
     {
-        ULONG NextProcessor;
+        volatile ULONG NextProcessor;
         ULONG DeferredProcessor; /* Win8+ folded the deferred CPU into NextProcessor's slot */
         struct
         {
@@ -2124,7 +2124,7 @@ typedef struct _KTHREAD
     };
     LONG QueuePriority;
 #else
-    ULONG NextProcessor;
+    volatile ULONG NextProcessor;
     ULONG DeferredProcessor;
 #endif
     PKPROCESS Process;

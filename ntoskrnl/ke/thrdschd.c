@@ -961,6 +961,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
     PKPRCB Prcb;
     ULONG Processor;
     BOOLEAN RequestInterrupt = FALSE;
+    UCHAR State;
     KPRIORITY OldPriority;
     PKTHREAD NewThread;
     ASSERT((Priority >= 0) && (Priority <= HIGH_PRIORITY));
@@ -974,8 +975,14 @@ KiSetPriorityThread(IN PKTHREAD Thread,
         /* Loop priority setting in case we need to start over */
         for (;;)
         {
-            /* Choose action based on thread's state */
-            if (Thread->State == Ready)
+            /*
+             * Choose action based on thread's state. Read it only once: until
+             * the PRCB is locked, the thread can go from one of the first three
+             * states to another, and must not slip past all of them. It would
+             * get its new priority on the ready list of the old one.
+             */
+            State = Thread->State;
+            if (State == Ready)
             {
                 /* Make sure we're not on the ready queue */
                 if (!Thread->ProcessReadyQueue)
@@ -1023,7 +1030,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
                     Thread->Priority = (SCHAR)Priority;
                 }
             }
-            else if (Thread->State == Standby)
+            else if (State == Standby)
             {
                 /* Get the PRCB for the thread and lock it */
                 Processor = Thread->NextProcessor;
@@ -1063,7 +1070,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
                     continue;
                 }
             }
-            else if (Thread->State == Running)
+            else if (State == Running)
             {
                 /* Get the PRCB for the thread and lock it */
                 Processor = Thread->NextProcessor;
@@ -1112,7 +1119,7 @@ KiSetPriorityThread(IN PKTHREAD Thread,
                     continue;
                 }
             }
-            else if (Thread->State == DeferredReady)
+            else if (State == DeferredReady)
             {
                 /* The thread is on a per-CPU deferred-ready list waiting
                  * for KiProcessDeferredReadyList to dispatch it. Update
@@ -1143,6 +1150,7 @@ KiUpdateEffectiveAffinityThread(
 {
     PKPRCB Prcb;
     BOOLEAN RequestInterrupt = FALSE;
+    UCHAR State;
 
     /* The caller holds the thread lock, then the dispatcher lock */
     KiAssertThreadLockHeld(Thread);
@@ -1166,9 +1174,13 @@ KiUpdateEffectiveAffinityThread(
         Prcb = KiProcessorBlock[Thread->NextProcessor];
         KiAcquirePrcbLock(Prcb);
 
-        if (((Thread->State == Running) && (Prcb->CurrentThread != Thread)) ||
-            ((Thread->State == Standby) && (Prcb->NextThread != Thread)) ||
-            ((Thread->State == Ready) && (Thread->NextProcessor != Prcb->Number)))
+        /* Another processor that takes the thread changes its next processor
+         * with this lock held, but its state only later (KiStealReadyThread) */
+        State = Thread->State;
+        if (((State == Running) && (Prcb->CurrentThread != Thread)) ||
+            ((State == Standby) && (Prcb->NextThread != Thread)) ||
+            (((State == Running) || (State == Standby) || (State == Ready)) &&
+             (Thread->NextProcessor != Prcb->Number)))
         {
             /* It moved, retry */
             KiReleasePrcbLock(Prcb);
@@ -1199,7 +1211,7 @@ KiUpdateEffectiveAffinityThread(
 #endif
             break;
 
-        if (Thread->State == Running)
+        if (State == Running)
         {
             /* Check if there is the next thread is selected already */
             if (Prcb->NextThread == NULL)
@@ -1221,7 +1233,7 @@ KiUpdateEffectiveAffinityThread(
                 RequestInterrupt = TRUE;
             }
         }
-        else if (Thread->State == Standby)
+        else if (State == Standby)
         {
             /* Select a new thread and set it on standby */
             Prcb->NextThread = KiSelectNextThread(Prcb);
@@ -1230,7 +1242,7 @@ KiUpdateEffectiveAffinityThread(
             /* Insert the thread back into the ready list */
             KiInsertDeferredReadyList(Thread);
         }
-        else if (Thread->State == Ready)
+        else if (State == Ready)
         {
             /* Remove it from the list */
             ASSERT(Prcb->ReadySummary & PRIORITY_MASK(Thread->Priority));
