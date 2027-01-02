@@ -403,7 +403,7 @@ Ext2LookupFile (
                     Status = STATUS_SUCCESS;
                     Parent = Mcb;
 
-                    if (IsMcbSymLink(Mcb) && IsFileDeleted(Mcb->Target) &&
+                    if (IsLinkInvalid(Mcb) &&
                         Mcb->Refercount == 1) {
 
                         ASSERT(Mcb->Target);
@@ -453,6 +453,22 @@ Ext2LookupFile (
                         Mcb->Inode.i_ino = Inode;
                         Mcb->Inode.i_sb = &Vcb->sb;
                         de = NULL;
+
+                        /* a further name of a file that is already known? */
+                        Mcb->Target = Ext2SearchInodeMcb(Vcb, Inode);
+                        if (Mcb->Target) {
+
+                            SetLongFlag(Mcb->Flags, MCB_TYPE_HARDLINK);
+                            Mcb->de->d_inode = &Mcb->Target->Inode;
+                            Mcb->Inode.i_mode = Mcb->Target->Inode.i_mode;
+
+                            Ext2ReferMcb(Mcb);
+                            Ext2InsertMcb(Vcb, Parent, Mcb);
+                            Ext2DerefMcb(Parent);
+                            Ext2LinkTailMcb(Vcb, Mcb);
+                            Parent = Mcb;
+                            continue;
+                        }
 
                         /* load inode information */
                         if (!Ext2LoadInode(Vcb, &Mcb->Inode)) {
@@ -508,6 +524,11 @@ Ext2LookupFile (
 
                         /* linking this Mcb*/
                         Ext2LinkTailMcb(Vcb, Mcb);
+
+                        /* its other names are to find it */
+                        if (S_ISREG(Mcb->Inode.i_mode) && Mcb->Inode.i_nlink > 1) {
+                            Ext2LinkInodeMcb(Vcb, Mcb);
+                        }
 
                         /* set parent to preare re-scan */
                         Parent = Mcb;
@@ -784,6 +805,7 @@ Ext2CreateFile(
     PEXT2_FCB           Fcb = NULL;
     PEXT2_MCB           Mcb = NULL;
     PEXT2_MCB           SymLink = NULL;
+    PEXT2_MCB           Name = NULL;
     PEXT2_CCB           Ccb = NULL;
 
     PEXT2_FCB           ParentFcb = NULL;
@@ -1114,7 +1136,7 @@ Dissecting:
                     _SEH2_LEAVE;
                 }
 
-                if (IsFlagOn(ParentFcb->Flags, FCB_DELETE_PENDING)) {
+                if (IsDeletePending(ParentFcb)) {
                     Status = STATUS_DELETE_PENDING;
                     _SEH2_LEAVE;
                 }
@@ -1298,7 +1320,7 @@ Openit:
                 if (OpenReparsePoint) {
                     /* set Ccb flag */
                     CcbFlags = CCB_OPEN_REPARSE_POINT;
-                } else if (IsFileDeleted(Mcb->Target)) {
+                } else if (IsLinkInvalid(Mcb)) {
                     DbgBreak();
                     SetLongFlag(Mcb->Flags, MCB_TYPE_SPECIAL);
                     ClearLongFlag(Mcb->Flags, MCB_TYPE_SYMLINK);
@@ -1311,6 +1333,11 @@ Openit:
                     ASSERT (!IsMcbSymLink(Mcb));
                 }
             }
+
+            /* the Mcb with the inode may be the one of another name */
+            Name = Mcb;
+            Mcb = Ext2InodeMcb(Name);
+            Ext2ReferMcb(Mcb);
 
             // Check readonly flag
             if (BooleanFlagOn(DesiredAccess,  FILE_GENERIC_READ) &&
@@ -1389,13 +1416,13 @@ Openit:
             ASSERT(Fcb->Mcb->Refercount > 0);
 
             /* file delted ? */
-            if (IsFlagOn(Fcb->Mcb->Flags, MCB_FILE_DELETED)) {
+            if (IsNameDeleted(Name)) {
                 Status = STATUS_FILE_DELETED;
                 _SEH2_LEAVE;
             }
 
             /* it goes as soon as the handles are closed that it still has */
-            if (IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+            if (IsFlagOn(Name->Flags, MCB_DELETE_PENDING)) {
                 Status = STATUS_DELETE_PENDING;
                 _SEH2_LEAVE;
             }
@@ -1595,13 +1622,17 @@ Openit:
                 _SEH2_LEAVE;
             }
 
+            Ccb->Name = Name;
+            Ext2ReferMcb(Name);
+            Ext2ReferXcb(&Name->OpenHandleCount);
+
             if (DeleteOnClose)
                 SetLongFlag(Ccb->Flags, CCB_DELETE_ON_CLOSE);
 
             if (SymLink)
                 Ccb->filp.f_dentry = SymLink->de;
             else
-                Ccb->filp.f_dentry = Fcb->Mcb->de;
+                Ccb->filp.f_dentry = Name->de;
 
             Ccb->filp.f_version = Fcb->Mcb->Inode.i_version;
             Ext2ReferXcb(&Fcb->OpenHandleCount);
@@ -1707,7 +1738,7 @@ Openit:
                     Ext2NotifyReportChange(
                         IrpContext,
                         Vcb,
-                        Fcb->Mcb,
+                        Name,
                         FILE_NOTIFY_CHANGE_LAST_WRITE |
                         FILE_NOTIFY_CHANGE_ATTRIBUTES |
                         FILE_NOTIFY_CHANGE_SIZE,
@@ -1750,6 +1781,7 @@ Openit:
                 DEBUG(DL_ERR, ("Ext2CreateFile: failed to create %wZ status = %xh\n",
                                &Fcb->Mcb->FullName, Status));
 
+                Ext2DerefXcb(&Ccb->Name->OpenHandleCount);
                 Ext2DerefXcb(&Fcb->OpenHandleCount);
                 Ext2DerefXcb(&Fcb->ReferenceCount);
 
@@ -1816,6 +1848,9 @@ Openit:
            it already. It fails, we need release the refer to let it freed */
         if (SymLink) {
             Ext2DerefMcb(SymLink);
+        }
+        if (Name) {
+            Ext2DerefMcb(Name);
         }
     } _SEH2_END;
 

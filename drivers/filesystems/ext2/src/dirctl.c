@@ -122,6 +122,16 @@ Ext2ProcessEntry(
     DEBUG(DL_CP, ("Ext2ProcessDirEntry: %wZ in %wZ\n", pName, &Dcb->Mcb->FullName ));
 
     Mcb = Ext2SearchMcb(Vcb, Dcb->Mcb, pName);
+    if (NULL == Mcb) {
+        /* it may be known by another name */
+        Mcb = Ext2SearchInodeMcb(Vcb, in);
+    } else if (IsMcbHardLink(Mcb)) {
+        Target = Mcb->Target;
+        Ext2ReferMcb(Target);
+        Ext2DerefMcb(Mcb);
+        Mcb = Target;
+    }
+
     if (NULL != Mcb) {
         if (S_ISLNK(Mcb->Inode.i_mode) && NULL == Mcb->Target) {
             Ext2FollowLink( IrpContext, Vcb, Dcb->Mcb, Mcb, 0);
@@ -161,13 +171,14 @@ Ext2ProcessEntry(
             Target = Mcb->Target;
             ASSERT(Target);
             ASSERT(!IsMcbSymLink(Target));
+            Target = Ext2InodeMcb(Target);
             if (IsMcbDirectory(Target)) {
                 FileSize = 0;
                 FileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
             } else {
                 FileSize = Target->Inode.i_size;
             }
-            if (IsFileDeleted(Target)) {
+            if (IsLinkInvalid(Mcb)) {
                 ClearFlag(FileAttributes, FILE_ATTRIBUTE_DIRECTORY);
                 FileSize = 0;
             }
@@ -1077,7 +1088,7 @@ Ext2NotifyChangeDirectory (
                (Ccb->Identifier.Size == sizeof(EXT2_CCB)));
 
         /* do nothing if target fie was deleted */
-        if (FlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+        if (IsDeletePending(Fcb)) {
             Status = STATUS_FILE_DELETED;
             _SEH2_LEAVE;
         }
@@ -1115,7 +1126,7 @@ Ext2NotifyChangeDirectory (
 
         WatchTree = IsFlagOn(IrpSp->Flags, SL_WATCH_TREE);
 
-        if (FlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+        if (IsDeletePending(Fcb)) {
             Status = STATUS_DELETE_PENDING;
             _SEH2_LEAVE;
         }

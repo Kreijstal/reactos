@@ -70,7 +70,7 @@ Ext2FlushFile (
     _SEH2_TRY {
 
         /* do nothing if target fie was deleted */
-        if (FlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+        if (IsDeletePending(Fcb)) {
             IoStatus.Status = STATUS_FILE_DELETED;
             _SEH2_LEAVE;
         }

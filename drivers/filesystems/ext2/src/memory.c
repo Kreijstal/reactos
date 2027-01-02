@@ -287,8 +287,7 @@ Ext2ReleaseFcb (IN PEXT2_FCB Fcb)
     Mcb = Fcb->Mcb;
     RemoveEntryList(&Fcb->Next);
 
-    if (IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING) ||
-        NULL == Mcb || IsFileDeleted(Mcb)) {
+    if (NULL == Mcb || IsFileDeleted(Mcb)) {
         InsertHeadList(&Vcb->FcbList, &Fcb->Next);
         Fcb->TsDrop.QuadPart = 0;
     } else {
@@ -364,13 +363,17 @@ Ext2FreeCcb (IN PEXT2_VCB Vcb, IN PEXT2_CCB Ccb)
     if (Ccb->SymLink) {
         DEBUG(DL_INF, ( "Ext2FreeCcb: Ccb SymLink: %wZ.\n",
                         &Ccb->SymLink->FullName));
-        if (IsFileDeleted(Ccb->SymLink->Target)) {
+        if (IsLinkInvalid(Ccb->SymLink)) {
             Ext2UnlinkMcb(Vcb, Ccb->SymLink);
             Ext2DerefMcb(Ccb->SymLink);
             Ext2LinkHeadMcb(Vcb, Ccb->SymLink);
         } else {
             Ext2DerefMcb(Ccb->SymLink);
         }
+    }
+
+    if (Ccb->Name) {
+        Ext2DerefMcb(Ccb->Name);
     }
 
     if (Ccb->DirectorySearchPattern.Buffer != NULL) {
@@ -1554,7 +1557,7 @@ Ext2FreeMcb (IN PEXT2_VCB Vcb, IN PEXT2_MCB Mcb)
 
     DEBUG(DL_INF, ( "Ext2FreeMcb: Mcb %wZ will be freed.\n", &Mcb->FullName));
 
-    if (IsMcbSymLink(Mcb) && Mcb->Target) {
+    if (IsMcbLink(Mcb) && Mcb->Target) {
         Ext2DerefMcb(Mcb->Target);
     }
 
@@ -1827,9 +1830,8 @@ Ext2CleanupAllMcbs(PEXT2_VCB Vcb)
 #endif
             while (Mcb) {
                 PEXT2_MCB Next = Mcb->Next;
-                if (IsMcbSymLink(Mcb)) {
-                    Mcb->Target = NULL;
-                }
+                /* this drops the reference to the target of a link, which is
+                   still in the list and goes in one of the next rounds */
                 Ext2FreeMcb(Vcb, Mcb);
                 Mcb = Next;
             }
@@ -2396,6 +2398,9 @@ Ext2InitializeVcb( IN PEXT2_IRP_CONTEXT IrpContext,
 
         /* initialize Mcb list head  */
         InitializeListHead(&(Vcb->McbList));
+        for (i = 0; i < EXT2_INODE_BUCKETS; i++) {
+            InitializeListHead(&(Vcb->McbInodes[i]));
+        }
 
         /* initialize directory notify list */
         InitializeListHead(&Vcb->NotifyList);
@@ -2974,6 +2979,62 @@ Ext2UnlinkMcb(PEXT2_VCB Vcb, PEXT2_MCB Mcb)
     ExReleaseResourceLite(&Vcb->McbLock);
 }
 
+/* Make the Mcb of a file with several names known by its inode */
+
+VOID
+Ext2LinkInodeMcb(PEXT2_VCB Vcb, PEXT2_MCB Mcb)
+{
+    ASSERT(!IsMcbHardLink(Mcb));
+
+    ExAcquireResourceExclusiveLite(&Vcb->McbLock, TRUE);
+
+    if (!IsFlagOn(Mcb->Flags, MCB_INODE_LINK)) {
+        InsertHeadList(&Vcb->McbInodes[Mcb->Inode.i_ino % EXT2_INODE_BUCKETS],
+                       &Mcb->InodeLink);
+        SetLongFlag(Mcb->Flags, MCB_INODE_LINK);
+    }
+
+    ExReleaseResourceLite(&Vcb->McbLock);
+}
+
+VOID
+Ext2UnlinkInodeMcb(PEXT2_VCB Vcb, PEXT2_MCB Mcb)
+{
+    ExAcquireResourceExclusiveLite(&Vcb->McbLock, TRUE);
+
+    if (IsFlagOn(Mcb->Flags, MCB_INODE_LINK)) {
+        RemoveEntryList(&Mcb->InodeLink);
+        ClearLongFlag(Mcb->Flags, MCB_INODE_LINK);
+    }
+
+    ExReleaseResourceLite(&Vcb->McbLock);
+}
+
+/* Find the Mcb of a file with several names. The caller gets a reference to it. */
+
+PEXT2_MCB
+Ext2SearchInodeMcb(PEXT2_VCB Vcb, ULONG Inode)
+{
+    PLIST_ENTRY Head = &Vcb->McbInodes[Inode % EXT2_INODE_BUCKETS];
+    PLIST_ENTRY List;
+    PEXT2_MCB   Mcb = NULL;
+
+    ExAcquireResourceSharedLite(&Vcb->McbLock, TRUE);
+
+    for (List = Head->Flink; List != Head; List = List->Flink) {
+        PEXT2_MCB Found = CONTAINING_RECORD(List, EXT2_MCB, InodeLink);
+        if (Found->Inode.i_ino == Inode) {
+            Ext2ReferMcb(Found);
+            Mcb = Found;
+            break;
+        }
+    }
+
+    ExReleaseResourceLite(&Vcb->McbLock);
+
+    return Mcb;
+}
+
 /* get the first Mcb record in Vcb->McbList */
 
 PEXT2_MCB
@@ -3013,9 +3074,10 @@ Ext2FirstUnusedMcb(PEXT2_VCB Vcb, BOOLEAN Wait, ULONG Number)
 
             if (Mcb->Fcb == NULL && !IsMcbRoot(Mcb) &&
                     Mcb->Refercount == 0 &&
-                    (Mcb->Child == NULL || IsMcbSymLink(Mcb))) {
+                    (Mcb->Child == NULL || IsMcbLink(Mcb))) {
 
                 Ext2RemoveMcb(Vcb, Mcb);
+                Ext2UnlinkInodeMcb(Vcb, Mcb);
                 ClearLongFlag(Mcb->Flags, MCB_VCB_LINK);
                 Ext2DerefXcb(&Vcb->NumOfMcb);
 

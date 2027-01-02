@@ -1261,7 +1261,7 @@ Ext2WriteFile(IN PEXT2_IRP_CONTEXT IrpContext)
 
         if (FileSizesChanged) {
             FileObject->Flags |= FO_FILE_SIZE_CHANGED | FO_FILE_MODIFIED;
-            Ext2NotifyReportChange( IrpContext,  Vcb, Fcb->Mcb,
+            Ext2NotifyReportChange( IrpContext,  Vcb, Ccb ? Ccb->Name : Fcb->Mcb,
                                     FILE_NOTIFY_CHANGE_SIZE,
                                     FILE_ACTION_MODIFIED );
         }

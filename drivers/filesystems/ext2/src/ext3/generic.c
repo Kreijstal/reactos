@@ -2047,7 +2047,7 @@ Ext2RemoveEntry (
         if (!bh)
             _SEH2_LEAVE;
 
-        inode = &Mcb->Inode;
+        inode = &Ext2InodeMcb(Mcb)->Inode;
         if (le32_to_cpu(de->inode) != inode->i_ino)
             _SEH2_LEAVE;
 

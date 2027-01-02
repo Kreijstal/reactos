@@ -168,7 +168,7 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             if (IsVcbReadOnly(Fcb->Vcb))
                 FSI->DeletePending = FALSE;
             else
-                FSI->DeletePending = IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING) ||
+                FSI->DeletePending = IsFlagOn(Ccb->Name->Flags, MCB_DELETE_PENDING) ||
                                      IsFlagOn(Ccb->Flags, CCB_DELETE_SYMLINK);
 
             if (IsLinkInvalid(Mcb)) {
@@ -234,6 +234,9 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             PFILE_NAME_INFORMATION FileNameInformation;
             ULONG   BytesToCopy = 0;
 
+            if (!Ccb->SymLink)
+                Mcb = Ccb->Name;
+
             if (Length < (ULONG)FIELD_OFFSET(FILE_NAME_INFORMATION, FileName) +
                     Mcb->FullName.Length) {
                 BytesToCopy = Length - FIELD_OFFSET(FILE_NAME_INFORMATION, FileName);
@@ -283,6 +286,7 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             PFILE_EA_INFORMATION        FileEaInformation;
             PFILE_POSITION_INFORMATION  FilePositionInformation;
             PFILE_NAME_INFORMATION      FileNameInformation;
+            ULONG                       NameLength;
 
             if (Length < sizeof(FILE_ALL_INFORMATION)) {
                 Status = STATUS_BUFFER_OVERFLOW;
@@ -315,7 +319,7 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             FileBasicInformation->ChangeTime = Mcb->ChangeTime;
 
             FileBasicInformation->FileAttributes = Mcb->FileAttr;
-            if (IsMcbSymLink(Mcb) && IsFileDeleted(Mcb->Target)) {
+            if (IsLinkInvalid(Mcb)) {
                 ClearFlag(FileBasicInformation->FileAttributes, FILE_ATTRIBUTE_DIRECTORY);
             }
             if (FileBasicInformation->FileAttributes == 0) {
@@ -327,7 +331,7 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             if (IsVcbReadOnly(Fcb->Vcb))
                 FSI->DeletePending = FALSE;
             else
-                FSI->DeletePending = IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING) ||
+                FSI->DeletePending = IsFlagOn(Ccb->Name->Flags, MCB_DELETE_PENDING) ||
                                      IsFlagOn(Ccb->Flags, CCB_DELETE_SYMLINK);
 
             if (IsLinkInvalid(Mcb)) {
@@ -354,36 +358,33 @@ Ext2QueryFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             FilePositionInformation->CurrentByteOffset =
                 FileObject->CurrentByteOffset;
 
-            FileNameInformation->FileNameLength = Mcb->ShortName.Length;
+            if (!Ccb->SymLink)
+                Mcb = Ccb->Name;
+            NameLength = Mcb->FullName.Length;
+            FileNameInformation->FileNameLength = NameLength;
 
-            if (Length < sizeof(FILE_ALL_INFORMATION) +
-                    Mcb->ShortName.Length - sizeof(WCHAR)) {
-                Irp->IoStatus.Information = sizeof(FILE_ALL_INFORMATION);
+            Status = STATUS_SUCCESS;
+            if (NameLength > Length - FIELD_OFFSET(FILE_ALL_INFORMATION,
+                                                   NameInformation.FileName)) {
+                NameLength = Length - FIELD_OFFSET(FILE_ALL_INFORMATION,
+                                                   NameInformation.FileName);
                 Status = STATUS_BUFFER_OVERFLOW;
-                RtlCopyMemory(
-                    FileNameInformation->FileName,
-                    Mcb->ShortName.Buffer,
-                    Length - FIELD_OFFSET(FILE_ALL_INFORMATION,
-                                          NameInformation.FileName)
-                );
-                _SEH2_LEAVE;
             }
 
             RtlCopyMemory(
                 FileNameInformation->FileName,
-                Mcb->ShortName.Buffer,
-                Mcb->ShortName.Length
+                Mcb->FullName.Buffer,
+                NameLength
             );
 
-            Irp->IoStatus.Information = sizeof(FILE_ALL_INFORMATION) +
-                                        Mcb->ShortName.Length - sizeof(WCHAR);
+            Irp->IoStatus.Information = FIELD_OFFSET(FILE_ALL_INFORMATION,
+                                                     NameInformation.FileName) +
+                                        NameLength;
 #if 0
             sizeof(FILE_ACCESS_INFORMATION) -
             sizeof(FILE_MODE_INFORMATION) -
             sizeof(FILE_ALIGNMENT_INFORMATION);
 #endif
-
-            Status = STATUS_SUCCESS;
         }
         break;
 
@@ -583,6 +584,10 @@ Ext2SetFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
                 _SEH2_LEAVE;
             }
         } else {
+            if (IsNameDeleted(Ccb->Name)) {
+                Status = STATUS_FILE_DELETED;
+                _SEH2_LEAVE;
+            }
             Mcb = Fcb->Mcb;
         }
 
@@ -732,7 +737,7 @@ Ext2SetFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
 
             /* set Mcb to it's target */
             if (IsMcbSymLink(Mcb)) {
-                ASSERT(Fcb->Mcb == Mcb->Target);
+                ASSERT(Fcb->Mcb == Ext2InodeMcb(Mcb->Target));
             }
             Mcb = Fcb->Mcb;
 
@@ -811,7 +816,7 @@ Ext2SetFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
 
             /* set Mcb to it's target */
             if (IsMcbSymLink(Mcb)) {
-                ASSERT(Fcb->Mcb == Mcb->Target);
+                ASSERT(Fcb->Mcb == Ext2InodeMcb(Mcb->Target));
             }
             Mcb = Fcb->Mcb;
 
@@ -820,7 +825,8 @@ Ext2SetFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
 
             if (IoStackLocation->Parameters.SetFile.AdvanceOnly) {
 
-                if (IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+                if (IsFlagOn(Ccb->Name->Flags, MCB_DELETE_PENDING) &&
+                    Fcb->Inode->i_nlink <= 1) {
                     _SEH2_LEAVE;
                 }
 
@@ -1073,7 +1079,7 @@ Ext2SetFileInformation (IN PEXT2_IRP_CONTEXT IrpContext)
             Ext2NotifyReportChange(
                 IrpContext,
                 Vcb,
-                Mcb,
+                Mcb == Fcb->Mcb ? Ccb->Name : Mcb,
                 NotifyFilter,
                 FILE_ACTION_MODIFIED );
 
@@ -1321,7 +1327,8 @@ Ext2CheckReplacedFile(
     IN BOOLEAN              IgnoreReadonly
 )
 {
-    if (Fcb && Fcb->OpenHandleCount > 0) {
+    /* the file may well be open by another name */
+    if (Mcb->OpenHandleCount > 0) {
         return STATUS_ACCESS_DENIED;
     }
 
@@ -1330,7 +1337,7 @@ Ext2CheckReplacedFile(
         return STATUS_SUCCESS;
     }
 
-    if (IsMcbDirectory(Mcb) || (IsMcbReadonly(Mcb) && !IgnoreReadonly)) {
+    if (IsMcbDirectory(Mcb) || (IsMcbReadonly(Ext2InodeMcb(Mcb)) && !IgnoreReadonly)) {
         return STATUS_ACCESS_DENIED;
     }
 
@@ -1361,13 +1368,13 @@ Ext2HasOpenChildren(
     Mcb = Directory->Child;
     while (Mcb) {
 
-        if (Mcb->Fcb && Mcb->Fcb->OpenHandleCount > 0) {
+        if (Mcb->OpenHandleCount > 0) {
             bOpen = TRUE;
             break;
         }
 
         /* the target of a link is no child */
-        if (!IsMcbSymLink(Mcb) && Mcb->Child) {
+        if (!IsMcbLink(Mcb) && Mcb->Child) {
             Mcb = Mcb->Child;
             continue;
         }
@@ -1430,7 +1437,7 @@ Ext2SetDispositionInfo(
                 SetLongFlag(Ccb->Flags, CCB_DELETE_SYMLINK);
                 IrpSp->FileObject->DeletePending = TRUE;
             } else {
-                SetLongFlag(Fcb->Flags, FCB_DELETE_PENDING);
+                SetLongFlag(Ccb->Name->Flags, MCB_DELETE_PENDING);
                 IrpSp->FileObject->DeletePending = TRUE;
             }
         }
@@ -1444,7 +1451,7 @@ Ext2SetDispositionInfo(
         if (Ccb->SymLink) {
             ClearLongFlag(Ccb->Flags, CCB_DELETE_SYMLINK);
         } else {
-            ClearLongFlag(Fcb->Flags, FCB_DELETE_PENDING);
+            ClearLongFlag(Ccb->Name->Flags, MCB_DELETE_PENDING);
         }
         IrpSp->FileObject->DeletePending = FALSE;
     }
@@ -1461,7 +1468,7 @@ Ext2SetRenameInfo(
     BOOLEAN           IgnoreReadonly
 )
 {
-    PEXT2_MCB               Mcb = Fcb->Mcb;
+    PEXT2_MCB               Mcb;
 
     PEXT2_FCB               TargetDcb = NULL;   /* Dcb of target directory */
     PEXT2_MCB               TargetMcb = NULL;
@@ -1491,9 +1498,8 @@ Ext2SetRenameInfo(
 
     PFILE_RENAME_INFORMATION    FRI;
 
-    if (Ccb->SymLink) {
-        Mcb = Ccb->SymLink;
-    }
+    /* the name that was opened, which another one may be the Mcb of the Fcb for */
+    Mcb = Ccb->SymLink ? Ccb->SymLink : Ccb->Name;
 
     if (Mcb->Inode.i_ino == EXT2_ROOT_INO) {
         Status = STATUS_INVALID_PARAMETER;
@@ -1635,7 +1641,7 @@ Ext2SetRenameInfo(
 
             /* keep the Fcb from going away */
             ExAcquireResourceExclusiveLite(&Vcb->FcbLock, TRUE);
-            ExistingFcb = ExistingMcb->Fcb;
+            ExistingFcb = Ext2InodeMcb(ExistingMcb)->Fcb;
             if (ExistingFcb) {
                 Ext2ReferXcb(&ExistingFcb->ReferenceCount);
             }
@@ -1675,11 +1681,11 @@ Ext2SetRenameInfo(
     }
 
     /* add new entry for new target name */
-    Status = Ext2AddEntry(IrpContext, Vcb, TargetDcb, &Mcb->Inode, &FileName, &NewEntry);
+    Status = Ext2AddEntry(IrpContext, Vcb, TargetDcb, &Ext2InodeMcb(Mcb)->Inode, &FileName, &NewEntry);
     if (!NT_SUCCESS(Status)) {
         DEBUG(DL_REN, ("Ext2SetRenameInfo: Failed to add entry for %wZ with status: %xh.\n",
                        &FileName, Status));
-        Ext2AddEntry(IrpContext, Vcb, ParentDcb, &Mcb->Inode, &Mcb->ShortName, &NewEntry);
+        Ext2AddEntry(IrpContext, Vcb, ParentDcb, &Ext2InodeMcb(Mcb)->Inode, &Mcb->ShortName, &NewEntry);
         goto errorout;
     }
 
@@ -1816,7 +1822,7 @@ Ext2SetLinkInfo(
     BOOLEAN           IgnoreReadonly
 )
 {
-    PEXT2_MCB               Mcb = Fcb->Mcb;
+    PEXT2_MCB               Mcb;
 
     PEXT2_FCB               TargetDcb = NULL;   /* Dcb of target directory */
     PEXT2_MCB               TargetMcb = NULL;
@@ -1845,9 +1851,8 @@ Ext2SetLinkInfo(
 
     PFILE_LINK_INFORMATION  FLI;
 
-    if (Ccb->SymLink) {
-        Mcb = Ccb->SymLink;
-    }
+    /* the name that was opened, which another one may be the Mcb of the Fcb for */
+    Mcb = Ccb->SymLink ? Ccb->SymLink : Ccb->Name;
 
     if (IsMcbDirectory(Mcb)) {
         Status = STATUS_FILE_IS_A_DIRECTORY;
@@ -1986,7 +1991,7 @@ Ext2SetLinkInfo(
 
             /* keep the Fcb from going away */
             ExAcquireResourceExclusiveLite(&Vcb->FcbLock, TRUE);
-            ExistingFcb = ExistingMcb->Fcb;
+            ExistingFcb = Ext2InodeMcb(ExistingMcb)->Fcb;
             if (ExistingFcb) {
                 Ext2ReferXcb(&ExistingFcb->ReferenceCount);
             }
@@ -2011,7 +2016,10 @@ Ext2SetLinkInfo(
     }
 
     /* add new entry for new target name */
-    Status = Ext2AddEntry(IrpContext, Vcb, TargetDcb, &Mcb->Inode, &FileName, NULL);
+    if (S_ISREG(Ext2InodeMcb(Mcb)->Inode.i_mode)) {
+        Ext2LinkInodeMcb(Vcb, Ext2InodeMcb(Mcb));
+    }
+    Status = Ext2AddEntry(IrpContext, Vcb, TargetDcb, &Ext2InodeMcb(Mcb)->Inode, &FileName, NULL);
     if (!NT_SUCCESS(Status)) {
         DEBUG(DL_REN, ("Ext2SetLinkInfo: Failed to add entry for %wZ with status: %xh.\n",
                        &FileName, Status));
@@ -2100,6 +2108,7 @@ Ext2DeleteFile(
 )
 {
     PEXT2_FCB       Dcb = NULL;
+    PEXT2_MCB       Name = Mcb;
 
     NTSTATUS        Status = STATUS_UNSUCCESSFUL;
 
@@ -2116,7 +2125,7 @@ Ext2DeleteFile(
     DEBUG(DL_INF, ( "Ext2DeleteFile: File %wZ (%xh) will be deleted!\n",
                     &Mcb->FullName, Mcb->Inode.i_ino));
 
-    if (IsFlagOn(Mcb->Flags, MCB_FILE_DELETED)) {
+    if (IsNameDeleted(Mcb)) {
         return STATUS_SUCCESS;
     }
 
@@ -2128,6 +2137,10 @@ Ext2DeleteFile(
 
     _SEH2_TRY {
 
+        Ext2ReferMcb(Name);
+
+        /* whatever isn't about the name is about the Mcb with the inode */
+        Mcb = Ext2InodeMcb(Name);
         Ext2ReferMcb(Mcb);
 
         ExAcquireResourceExclusiveLite(&Vcb->MainResource, TRUE);
@@ -2137,10 +2150,10 @@ Ext2DeleteFile(
         bFcbLockAcquired = TRUE;
 
         /* Mcb->Parent could be NULL when working with layered file systems */
-        if (Mcb->Parent) {
-            Dcb = Mcb->Parent->Fcb;
+        if (Name->Parent) {
+            Dcb = Name->Parent->Fcb;
             if (!Dcb)
-                Dcb = Ext2AllocateFcb(Vcb, Mcb->Parent);
+                Dcb = Ext2AllocateFcb(Vcb, Name->Parent);
         }
         if (Dcb)
             Ext2ReferXcb(&Dcb->ReferenceCount);
@@ -2155,13 +2168,20 @@ Ext2DeleteFile(
                 ExAcquireResourceExclusiveLite(&Dcb->MainResource, TRUE);
 
             /* remove it's entry form it's parent */
-            Status = Ext2RemoveEntry(IrpContext, Vcb, Dcb, Mcb);
+            Status = Ext2RemoveEntry(IrpContext, Vcb, Dcb, Name);
         }
 
         if (NT_SUCCESS(Status)) {
 
-            SetFlag(Mcb->Flags, MCB_FILE_DELETED);
-            Ext2RemoveMcb(Vcb, Mcb);
+            if (S_ISREG(Mcb->Inode.i_mode) && Mcb->Inode.i_nlink > 0) {
+                /* the file is still there by another name */
+                SetLongFlag(Name->Flags, MCB_NAME_DELETED);
+            } else {
+                SetLongFlag(Name->Flags, MCB_FILE_DELETED);
+                SetLongFlag(Mcb->Flags, MCB_FILE_DELETED);
+                Ext2UnlinkInodeMcb(Vcb, Mcb);
+            }
+            Ext2RemoveMcb(Vcb, Name);
 
             if (Fcb) {
                 FcbResourceAcquired =
@@ -2271,6 +2291,7 @@ Ext2DeleteFile(
         }
 
         Ext2DerefMcb(Mcb);
+        Ext2DerefMcb(Name);
     } _SEH2_END;
 
     DEBUG(DL_INF, ( "Ext2DeleteFile: %wZ Succeed... EXT2SB->S_FREE_BLOCKS = %I64xh .\n",

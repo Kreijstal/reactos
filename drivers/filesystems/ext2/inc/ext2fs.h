@@ -645,6 +645,8 @@ typedef struct _EXT2_FCBVCB {
 // Data that represents a mounted logical volume
 // It is allocated as the device extension of the volume device object
 //
+#define EXT2_INODE_BUCKETS  64
+
 typedef struct _EXT2_VCB {
 
     /* Common header */
@@ -667,6 +669,9 @@ typedef struct _EXT2_VCB {
     // Mcb list
     ULONG                       NumOfMcb;
     LIST_ENTRY                  McbList;
+
+    // Mcbs of the files with several names, by inode number (McbLock)
+    LIST_ENTRY                  McbInodes[EXT2_INODE_BUCKETS];
 
     // Entry of Mcb Tree (Root Node)
     PEXT2_MCB                   McbTree;
@@ -885,7 +890,6 @@ typedef struct _EXT2_FCB {
 #define FCB_ALLOC_IN_WRITE          0x00000100
 #define FCB_ALLOC_IN_SETINFO        0x00000200
 
-#define FCB_DELETE_PENDING          0x80000000
 
 //
 // Mcb Node
@@ -905,7 +909,8 @@ struct _EXT2_MCB {
 
     union {
         PEXT2_MCB                   Child;  // Children Mcb nodes
-        PEXT2_MCB                   Target; // Target Mcb of symlink
+        PEXT2_MCB                   Target; // Target Mcb of symlink, or the Mcb
+                                            // that has the inode of a hard link
     };
 
     // Mcb Node Info
@@ -940,6 +945,12 @@ struct _EXT2_MCB {
     // List Link to Vcb->McbList
     LIST_ENTRY                      Link;
 
+    // List Link to Vcb->McbInodes
+    LIST_ENTRY                      InodeLink;
+
+    // Number of handles opened by this name
+    ULONG                           OpenHandleCount;
+
 
 
     struct inode                    Inode;
@@ -953,13 +964,19 @@ struct _EXT2_MCB {
 #define MCB_VCB_LINK                0x00000002
 #define MCB_ENTRY_TREE              0x00000004
 #define MCB_FILE_DELETED            0x00000008
+#define MCB_INODE_LINK              0x00000010  /* in Vcb->McbInodes */
+#define MCB_NAME_DELETED            0x00000020  /* the file goes on with its other names */
+#define MCB_DELETE_PENDING          0x00000040  /* goes when the last handle of the name is closed */
 
+#define MCB_TYPE_HARDLINK           0x10000000  /* further name, Target has the inode */
 #define MCB_ZONE_INITED             0x20000000
 #define MCB_TYPE_SPECIAL            0x40000000  /* unresolved symlink + device node */
 #define MCB_TYPE_SYMLINK            0x80000000
 
 #define IsMcbUsed(Mcb)          ((Mcb)->Refercount > 0)
 #define IsMcbSymLink(Mcb)       IsFlagOn((Mcb)->Flags, MCB_TYPE_SYMLINK)
+#define IsMcbHardLink(Mcb)      IsFlagOn((Mcb)->Flags, MCB_TYPE_HARDLINK)
+#define IsMcbLink(Mcb)          (IsMcbSymLink(Mcb) || IsMcbHardLink(Mcb))
 #define IsZoneInited(Mcb)       IsFlagOn((Mcb)->Flags, MCB_ZONE_INITED)
 #define IsMcbSpecialFile(Mcb)   IsFlagOn((Mcb)->Flags, MCB_TYPE_SPECIAL)
 #define IsMcbRoot(Mcb)          ((Mcb)->Inode.i_ino == EXT2_ROOT_INO)
@@ -993,7 +1010,20 @@ typedef struct _FILE_DISPOSITION_INFORMATION_EX {
 #define IsMcbDirectory(Mcb)     IsFlagOn((Mcb)->FileAttr, FILE_ATTRIBUTE_DIRECTORY)
 #define IsFileDeleted(Mcb)      IsFlagOn((Mcb)->Flags, MCB_FILE_DELETED)
 
-#define IsLinkInvalid(Mcb)      (IsMcbSymLink(Mcb) && IsFileDeleted(Mcb->Target))
+/* whether the name is gone, maybe together with the file */
+#define IsNameDeleted(Mcb)      (((Mcb)->Flags & (MCB_FILE_DELETED | MCB_NAME_DELETED)) != 0)
+
+#define IsLinkInvalid(Mcb)      (IsMcbSymLink(Mcb) && IsNameDeleted(Mcb->Target))
+
+/*
+ * All names of a file share one Mcb with the inode, the block map and the Fcb.
+ * It is the Mcb of the name that was looked up first.
+ */
+#define Ext2InodeMcb(Mcb)       (IsMcbHardLink(Mcb) ? (Mcb)->Target : (Mcb))
+
+/* whether the file itself goes when its handles are closed */
+#define IsDeletePending(Fcb)    (IsFlagOn((Fcb)->Mcb->Flags, MCB_DELETE_PENDING) && \
+                                 (IsDirectory(Fcb) || (Fcb)->Inode->i_nlink <= 1))
 
 /*
  * routines for reference count management
@@ -1038,6 +1068,9 @@ typedef struct _EXT2_CCB {
 
     // Mcb of it's symbol link
     PEXT2_MCB           SymLink;
+
+    // Mcb of the name the file was opened by (of its target for a symbol link)
+    PEXT2_MCB           Name;
 
     // State that may need to be maintained
     UNICODE_STRING      DirectorySearchPattern;
@@ -3072,6 +3105,15 @@ Ext2LinkHeadMcb(PEXT2_VCB Vcb, PEXT2_MCB Mcb);
 
 VOID
 Ext2UnlinkMcb(PEXT2_VCB Vcb, PEXT2_MCB Mcb);
+
+VOID
+Ext2LinkInodeMcb(PEXT2_VCB Vcb, PEXT2_MCB Mcb);
+
+VOID
+Ext2UnlinkInodeMcb(PEXT2_VCB Vcb, PEXT2_MCB Mcb);
+
+PEXT2_MCB
+Ext2SearchInodeMcb(PEXT2_VCB Vcb, ULONG Inode);
 
 PEXT2_MCB
 Ext2FirstUnusedMcb(

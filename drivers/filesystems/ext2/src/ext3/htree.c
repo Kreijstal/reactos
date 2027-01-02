@@ -239,6 +239,8 @@ struct buffer_head *ext3_bread(struct ext2_icb *icb, struct inode *inode,
     /* for symlink file, read it's target instead */
     if (NULL != Mcb && IsMcbSymLink(Mcb))
         Mcb = Mcb->Target;
+    if (NULL != Mcb)
+        Mcb = Ext2InodeMcb(Mcb);
     if (NULL == Mcb) {
         *err = -EINVAL;
         return NULL;

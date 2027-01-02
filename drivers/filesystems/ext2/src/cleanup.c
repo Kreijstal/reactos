@@ -17,6 +17,28 @@ extern PEXT2_GLOBAL Ext2Global;
 
 /* DEFINITIONS *************************************************************/
 
+/* Remove a name whose last handle is closed, and the file with its last name */
+static
+NTSTATUS
+Ext2CleanupDelete(
+    IN PEXT2_IRP_CONTEXT    IrpContext,
+    IN PEXT2_VCB            Vcb,
+    IN PEXT2_FCB            Fcb,
+    IN PEXT2_MCB            Mcb
+)
+{
+    NTSTATUS Status = Ext2DeleteFile(IrpContext, Vcb, Fcb, Mcb);
+
+    if (NT_SUCCESS(Status)) {
+        Ext2NotifyReportChange( IrpContext, Vcb, Mcb,
+                                IsMcbDirectory(Mcb) ? FILE_NOTIFY_CHANGE_DIR_NAME :
+                                                      FILE_NOTIFY_CHANGE_FILE_NAME,
+                                FILE_ACTION_REMOVED );
+    }
+
+    return Status;
+}
+
 NTSTATUS
 Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
 {
@@ -127,7 +149,7 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
                 SymLinkDelete = BooleanFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE |
                                                           CCB_DELETE_SYMLINK);
             } else if (IsFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE))  {
-                SetLongFlag(Fcb->Flags, FCB_DELETE_PENDING);
+                SetLongFlag(Ccb->Name->Flags, MCB_DELETE_PENDING);
 
                 FsRtlNotifyFullChangeDirectory(
                     Vcb->NotifySync,
@@ -150,6 +172,7 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
 
         Ext2DerefXcb(&Vcb->OpenHandleCount);
         Ext2DerefXcb(&Fcb->OpenHandleCount);
+        Ext2DerefXcb(&Ccb->Name->OpenHandleCount);
 
         if (IsFlagOn(FileObject->Flags, FO_FILE_MODIFIED)) {
             Fcb->Mcb->FileAttr |= FILE_ATTRIBUTE_ARCHIVE;
@@ -177,7 +200,7 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
                 Ext2NotifyReportChange(
                     IrpContext,
                     Vcb,
-                    Fcb->Mcb,
+                    Ccb->Name,
                     FILE_NOTIFY_CHANGE_ATTRIBUTES |
                     FILE_NOTIFY_CHANGE_LAST_WRITE |
                     FILE_NOTIFY_CHANGE_LAST_ACCESS,
@@ -204,7 +227,7 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
                 if (Ccb->SymLink || IsInodeSymLink(&Mcb->Inode)) {
                     SymLinkDelete = TRUE;
                 } else {
-                    SetLongFlag(Fcb->Flags, FCB_DELETE_PENDING);
+                    SetLongFlag(Ccb->Name->Flags, MCB_DELETE_PENDING);
                 }
             }
 
@@ -267,7 +290,8 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
                     Size.QuadPart = CEILING_ALIGNED(ULONGLONG,
                                                     (ULONGLONG)Fcb->Mcb->Inode.i_size,
                                                     (ULONGLONG)BLOCK_SIZE);
-                    if (!IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+                    if (!(IsFlagOn(Ccb->Name->Flags, MCB_DELETE_PENDING) &&
+                          Fcb->Inode->i_nlink <= 1)) {
 
                         Ext2TruncateFile(IrpContext, Vcb, Fcb->Mcb, &Size);
                         Fcb->Header.AllocationSize = Size;
@@ -301,7 +325,8 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
 
                 /* purge cache if all remaining openings are non-cached */
                 if (Fcb->NonCachedOpenCount > 0 ||
-                    IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+                    (IsFlagOn(Ccb->Name->Flags, MCB_DELETE_PENDING) &&
+                     Fcb->Inode->i_nlink <= 1)) {
                     if (ExAcquireResourceExclusiveLite(&(Fcb->PagingIoResource), TRUE)) {
                         ExReleaseResourceLite(&(Fcb->PagingIoResource));
                     }
@@ -318,8 +343,8 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
         }
 
         if (SymLinkDelete ||
-            (IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING) &&
-             Fcb->OpenHandleCount == 0) ) {
+            (IsFlagOn(Ccb->Name->Flags, MCB_DELETE_PENDING) &&
+             Ccb->Name->OpenHandleCount == 0) ) {
 
             //
             // Ext2DeleteFile will acquire these lock inside
@@ -333,26 +358,19 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
             //
             //  this file is to be deleted ...
             //
-            if (SymLinkDelete && Ccb->SymLink) {
-                Mcb = Ccb->SymLink;
-                FileObject->DeletePending = FALSE;
+            if (SymLinkDelete) {
+                if (Ccb->SymLink) {
+                    FileObject->DeletePending = FALSE;
+                }
+                Ext2CleanupDelete(IrpContext, Vcb, Fcb,
+                                  Ccb->SymLink ? Ccb->SymLink : Mcb);
             }
 
-            Status = Ext2DeleteFile(IrpContext, Vcb, Fcb, Mcb);
-
-            if (NT_SUCCESS(Status)) {
-                if (IsMcbDirectory(Mcb)) {
-                    Ext2NotifyReportChange( IrpContext, Vcb, Mcb,
-                                            FILE_NOTIFY_CHANGE_DIR_NAME,
-                                            FILE_ACTION_REMOVED );
-                } else {
-                    Ext2NotifyReportChange( IrpContext, Vcb, Mcb,
-                                            FILE_NOTIFY_CHANGE_FILE_NAME,
-                                            FILE_ACTION_REMOVED );
-                }
-            } else if (!SymLinkDelete) {
+            if (IsFlagOn(Ccb->Name->Flags, MCB_DELETE_PENDING) &&
+                Ccb->Name->OpenHandleCount == 0 &&
+                !NT_SUCCESS(Ext2CleanupDelete(IrpContext, Vcb, Fcb, Ccb->Name))) {
                 /* a directory that isn't empty stays and can be opened again */
-                ClearLongFlag(Fcb->Flags, FCB_DELETE_PENDING);
+                ClearLongFlag(Ccb->Name->Flags, MCB_DELETE_PENDING);
             }
 
             //

@@ -98,7 +98,7 @@ Ext2FastIoCheckIfPossible (
                    (Fcb->Identifier.Size == sizeof(EXT2_FCB)));
 
             /* do nothing if target fie was deleted */
-            if (FlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+            if (IsDeletePending(Fcb)) {
                 _SEH2_LEAVE;
             }
 
@@ -405,6 +405,7 @@ Ext2FastIoQueryStandardInfo (
     BOOLEAN     Status = FALSE;
     PEXT2_VCB   Vcb = NULL;
     PEXT2_FCB   Fcb = NULL;
+    PEXT2_CCB   Ccb = NULL;
     BOOLEAN     FcbMainResourceAcquired = FALSE;
 
     _SEH2_TRY {
@@ -426,6 +427,9 @@ Ext2FastIoQueryStandardInfo (
 
             ASSERT((Fcb->Identifier.Type == EXT2FCB) &&
                    (Fcb->Identifier.Size == sizeof(EXT2_FCB)));
+
+            Ccb = (PEXT2_CCB) FileObject->FsContext2;
+            ASSERT(Ccb != NULL);
 
 #if EXT2_DEBUG
             DEBUG(DL_INF, (
@@ -458,7 +462,7 @@ Ext2FastIoQueryStandardInfo (
             */
 
             Buffer->NumberOfLinks = Fcb->Inode->i_nlink;
-            Buffer->DeletePending = IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING);
+            Buffer->DeletePending = IsFlagOn(Ccb->Name->Flags, MCB_DELETE_PENDING);
 
             if (IsDirectory(Fcb)) {
                 Buffer->Directory = IsDirectory(Fcb);

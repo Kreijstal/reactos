@@ -142,8 +142,7 @@ Ext2Close (IN PEXT2_IRP_CONTEXT IrpContext)
 
         /* only deref fcb, Ext2ReleaseFcb might lead deadlock */
         FcbDerefDeferred = TRUE;
-        if (IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING) ||
-            NULL == Fcb->Mcb ||
+        if (NULL == Fcb->Mcb ||
             IsFileDeleted(Fcb->Mcb)) {
             Fcb->TsDrop.QuadPart = 0;
         } else {

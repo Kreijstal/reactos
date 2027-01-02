@@ -1614,6 +1614,13 @@ Ext2SetReparsePoint (IN PEXT2_IRP_CONTEXT IrpContext)
         Irp = IrpContext->Irp;
         IrpSp = IoGetCurrentIrpStackLocation(Irp);
 
+        /* the directory entries of its other names would keep the old type */
+        if (!IsMcbDirectory(Mcb) &&
+            (Mcb->Inode.i_nlink > 1 || Mcb != Ccb->Name)) {
+            Status = STATUS_NOT_SUPPORTED;
+            _SEH2_LEAVE;
+        }
+
         ExAcquireResourceExclusiveLite(&Vcb->FcbLock, TRUE);
         FcbLockAcquired = TRUE;
 
