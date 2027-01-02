@@ -16,6 +16,7 @@ extern void func_CreateDIBitmap(void);
 extern void func_CreateDIBPatternBrush(void);
 extern void func_CreateFont(void);
 extern void func_CreateFontIndirect(void);
+extern void func_CreateHalftonePalette(void);
 extern void func_CreateIconIndirect(void);
 extern void func_CreatePen(void);
 extern void func_CreateRectRgn(void);
@@ -113,6 +114,7 @@ const struct test winetest_testlist[] =
     { "CreateDIBPatternBrush", func_CreateDIBPatternBrush },
     { "CreateFont", func_CreateFont },
     { "CreateFontIndirect", func_CreateFontIndirect },
+    { "CreateHalftonePalette",         func_CreateHalftonePalette },
     { "CreateIconIndirect", func_CreateIconIndirect },
     { "CreatePen", func_CreatePen },
     { "CreateRectRgn", func_CreateRectRgn },

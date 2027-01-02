@@ -110,8 +110,8 @@ typedef struct _RTL_FLS_DATA_VISTA
 
 typedef struct _RTLP_FLS_VALUE_ARRAY
 {
-    ULONG64 Unknown1;
-    ULONG64 Unknown2;
+    ULONG_PTR Unknown1;
+    ULONG_PTR Unknown2;
     PVOID Elements[510]; // The size doubles per index
 } RTLP_FLS_VALUE_ARRAY, *PRTLP_FLS_VALUE_ARRAY;
 
@@ -607,11 +607,17 @@ static DWORD WINAPI TestThreadProc(LPVOID lpParameter)
             ok(flsData->ListEntry.Blink != NULL, "flsData->ListEntry.Blink is NULL\n");
 
             /* Windows 10 a 2-level array table */
-            ok(flsData->ValueArrays[0] != NULL, "flsData->ValueArrays[0] is NULL\n");
             ok(flsData->ValueArrays[1] == NULL, "flsData->ValueArrays[1] is not NULL\n");
-            ok(flsData->ValueArrays[0]->Unknown1 == 0, "flsData->ValueArrays[0]->Unknown1 is not 0\n");
-            ok(flsData->ValueArrays[0]->Unknown2 == 0, "flsData->ValueArrays[0]->Unknown2 is not 0\n");
-            ok(flsData->ValueArrays[0]->Elements[0] != NULL, "flsData->ValueArrays[0]->Elements[0] is NULL\n");
+
+            /* On Windows the C runtime of the system DLLs has the first index, and sets its value for each thread */
+            if (!is_reactos())
+                ok(flsData->ValueArrays[0] != NULL, "flsData->ValueArrays[0] is NULL\n");
+            if (flsData->ValueArrays[0] != NULL)
+            {
+                ok(flsData->ValueArrays[0]->Unknown1 == 0, "flsData->ValueArrays[0]->Unknown1 is not 0\n");
+                ok(flsData->ValueArrays[0]->Unknown2 == 0, "flsData->ValueArrays[0]->Unknown2 is not 0\n");
+                ok(flsData->ValueArrays[0]->Elements[0] != NULL, "flsData->ValueArrays[0]->Elements[0] is NULL\n");
+            }
         }
     }
     else

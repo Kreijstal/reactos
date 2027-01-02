@@ -8,10 +8,12 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_GetFileVersionInfoSize(void);
 extern void func_VerQueryValue(void);
 
 const struct test winetest_testlist[] =
 {
+    { "GetFileVersionInfoSize",        func_GetFileVersionInfoSize },
     { "VerQueryValue",                 func_VerQueryValue },
 
     { 0, 0 }

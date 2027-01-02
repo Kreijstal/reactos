@@ -69,6 +69,13 @@ void ok_fls_(DWORD dwIndex, PVOID pValue, PFLS_CALLBACK_FUNCTION lpCallback)
     FlsData = (PVOID*)NtCurrentTeb()->FlsData;
 
     winetest_ok(FlsData != NULL, "Expected FlsData\n");
+    if (g_WinVersion >= _WIN32_WINNT_WIN10 && FlsCallback == NULL)
+    {
+        /* Windows 10 1903+ has its own structures, see ntdll_apitest:RtlFls */
+        gotValue = pFlsGetValue(dwIndex);
+        winetest_ok(gotValue == pValue, "Expected FlsGetValue(%lu) to be %p, was %p\n", dwIndex, pValue, gotValue);
+        return;
+    }
     winetest_ok(FlsCallback != NULL, "Expected FlsCallback\n");
 
     if (FlsData == NULL || FlsCallback == NULL)

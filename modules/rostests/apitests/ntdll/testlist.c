@@ -179,6 +179,11 @@ extern void func_TimerResolution(void);
 extern void func_SharedRelocation(void);
 extern void func_IdleProcessor(void);
 extern void func_ImageSectionFormat(void);
+extern void func_NtGetCurrentProcessorNumberEx(void);
+extern void func_RtlFls(void);
+extern void func_RtlInitializeContext(void);
+extern void func_RtlInitializeNtUserPfn(void);
+extern void func_RtlRetrieveNtUserPfn(void);
 extern void func_TlbShootdown(void);
 extern void func_UserExceptionXState(void);
 extern void func_UserModeException(void);
@@ -362,6 +367,7 @@ const struct test winetest_testlist[] =
     { "SharedRelocation",               func_SharedRelocation },
     { "IdleProcessor",                  func_IdleProcessor },
     { "ImageSectionFormat", func_ImageSectionFormat },
+    { "NtGetCurrentProcessorNumberEx", func_NtGetCurrentProcessorNumberEx },
     { "TlbShootdown",                   func_TlbShootdown },
     { "UserExceptionXState",            func_UserExceptionXState },
     { "UserModeException",              func_UserModeException },
@@ -372,6 +378,10 @@ const struct test winetest_testlist[] =
 #endif
 #ifdef _M_AMD64
     { "RtlCaptureContext",              func_RtlCaptureContext },
+    { "RtlFls",                        func_RtlFls },
+    { "RtlInitializeContext",          func_RtlInitializeContext },
+    { "RtlInitializeNtUserPfn",        func_RtlInitializeNtUserPfn },
+    { "RtlRetrieveNtUserPfn",          func_RtlRetrieveNtUserPfn },
     { "RtlVirtualUnwind",               func_RtlVirtualUnwind },
 #endif
 

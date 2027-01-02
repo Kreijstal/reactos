@@ -128,6 +128,8 @@ extern void func_Toolhelp(void);
 extern void func_TrapExitApc(void);
 extern void func_FileRecordRace(void);
 extern void func_JunctionRename(void);
+extern void func_ReadFile(void);
+extern void func_SetSearchPathMode(void);
 extern void func_TimeSlice(void);
 extern void func_TunnelCache(void);
 extern void func_UEFIFirmware(void);
@@ -143,6 +145,7 @@ extern void func_VirtualUnlock(void);
 extern void func_WideCharToMultiByte(void);
 extern void func_WriteFiles(void);
 extern void func_Wow64Services(void);
+extern void func_WriteFile(void);
 extern void func_XState(void);
 
 const struct test winetest_testlist[] =
@@ -273,6 +276,8 @@ const struct test winetest_testlist[] =
     { "TrapExitApc",                 func_TrapExitApc },
     { "FileRecordRace",              func_FileRecordRace },
     { "JunctionRename",              func_JunctionRename },
+    { "ReadFile",                      func_ReadFile },
+    { "SetSearchPathMode",             func_SetSearchPathMode },
     { "TimeSlice",                   func_TimeSlice },
     { "TunnelCache",                 func_TunnelCache },
     { "UEFIFirmware",                func_UEFIFirmware },
@@ -288,6 +293,7 @@ const struct test winetest_testlist[] =
     { "WideCharToMultiByte",         func_WideCharToMultiByte },
     { "WriteFiles",                  func_WriteFiles },
     { "Wow64Services",               func_Wow64Services },
+    { "WriteFile",                     func_WriteFile },
     { "XState",                      func_XState },
     { 0, 0 }
 };
