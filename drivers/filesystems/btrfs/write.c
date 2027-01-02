@@ -4113,6 +4113,7 @@ NTSTATUS write_file2(device_extension* Vcb, PIRP Irp, LARGE_INTEGER offset, void
     ccb* ccb;
     file_ref* fileref;
     bool paging_lock = false, acquired_fcb_lock = false, acquired_tree_lock = false, pagefile;
+    bool append = false;
     ULONG filter = 0;
 
     TRACE("(%p, %p, %I64x, %p, %lx, %u, %u)\n", Vcb, FileObject, offset.QuadPart, buf, *length, paging_io, no_cache);
@@ -4136,8 +4137,10 @@ NTSTATUS write_file2(device_extension* Vcb, PIRP Irp, LARGE_INTEGER offset, void
         return STATUS_INVALID_DEVICE_REQUEST;
     }
 
-    if (offset.LowPart == FILE_WRITE_TO_END_OF_FILE && offset.HighPart == -1)
+    if (offset.LowPart == FILE_WRITE_TO_END_OF_FILE && offset.HighPart == -1) {
         offset = fcb->Header.FileSize;
+        append = true;
+    }
 
     off64 = offset.QuadPart;
 
@@ -4197,6 +4200,12 @@ NTSTATUS write_file2(device_extension* Vcb, PIRP Irp, LARGE_INTEGER offset, void
             goto end;
         } else
             acquired_fcb_lock = true;
+    }
+
+    // other writes may have moved the end of the file until we got the lock
+    if (append) {
+        offset = fcb->Header.FileSize;
+        off64 = offset.QuadPart;
     }
 
     newlength = fcb->ads ? fcb->adsdata.Length : fcb->inode_item.st_size;
@@ -4353,8 +4362,6 @@ NTSTATUS write_file2(device_extension* Vcb, PIRP Irp, LARGE_INTEGER offset, void
         if (*length > 0)
             RtlCopyMemory(&fcb->adsdata.Buffer[off64], buf, *length);
 
-        fcb->Header.ValidDataLength.QuadPart = newlength;
-
         mark_fcb_dirty(fcb);
 
         if (fileref)
@@ -4381,7 +4388,6 @@ NTSTATUS write_file2(device_extension* Vcb, PIRP Irp, LARGE_INTEGER offset, void
         if (fcb_is_inline(fcb))
             end_data = max(end_data, sector_align(fcb->inode_item.st_size, Vcb->superblock.sector_size));
 
-        fcb->Header.ValidDataLength.QuadPart = newlength;
         TRACE("fcb %p FileSize = %I64x\n", fcb, fcb->Header.FileSize.QuadPart);
 
         if (!make_inline && !compress && off64 == start_data && off64 + *length == end_data) {

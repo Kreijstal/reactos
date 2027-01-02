@@ -2276,6 +2276,7 @@ NTSTATUS delete_fileref(_In_ file_ref* fileref, _In_opt_ PFILE_OBJECT FileObject
     BTRFS_TIME now;
     NTSTATUS Status;
     ULONG utf8len = 0;
+    bool file_deleted = false;
 
     KeQuerySystemTime(&time);
     win_time_to_unix(time, &now);
@@ -2319,6 +2320,8 @@ NTSTATUS delete_fileref(_In_ file_ref* fileref, _In_opt_ PFILE_OBJECT FileObject
                     ExReleaseResourceLite(fileref->fcb->Header.Resource);
                     return Status;
                 }
+
+                file_deleted = true;
             }
 
             if (fileref->dc) {
@@ -2372,6 +2375,7 @@ NTSTATUS delete_fileref(_In_ file_ref* fileref, _In_opt_ PFILE_OBJECT FileObject
     } else {
         fileref->fcb->deleted = true;
         mark_fcb_dirty(fileref->fcb);
+        file_deleted = true;
     }
 
     // remove dir_child from parent
@@ -2431,7 +2435,8 @@ NTSTATUS delete_fileref(_In_ file_ref* fileref, _In_opt_ PFILE_OBJECT FileObject
 
     newlength.QuadPart = 0;
 
-    if (FileObject && !CcUninitializeCacheMap(FileObject, &newlength, NULL))
+    // the data is still needed if the file has other names, or is open
+    if (FileObject && file_deleted && !CcUninitializeCacheMap(FileObject, &newlength, NULL))
         TRACE("CcUninitializeCacheMap failed\n");
 
     ExReleaseResourceLite(fileref->fcb->Header.Resource);
@@ -2490,6 +2495,7 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
         file_ref* fileref;
         bool locked = true;
         bool posix_delete = false;
+        bool flush = true;
 
         ccb = FileObject->FsContext2;
         fileref = ccb ? ccb->fileref : NULL;
@@ -2561,6 +2567,7 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                         clear_rollback(&rollback);
 
                         mark_fcb_dirty(fileref->fcb);
+                        flush = false;
                     } else if ((fileref->delete_on_close || posix_delete) &&
                                fileref != fcb->Vcb->root_fileref &&
                                fcb != fcb->Vcb->volume_fcb) {
@@ -2594,13 +2601,19 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                         ExReleaseResourceLite(&fcb->Vcb->fileref_lock);
 
                         clear_rollback(&rollback);
-                    } else if (FileObject->Flags & FO_CACHE_SUPPORTED && FileObject->SectionObjectPointer->DataSectionObject) {
+
+                        // the other names of the file are left
+                        flush = oc == 0 && !fcb->ads && !fcb->deleted && fcb->inode_item.st_nlink > 0;
+                    }
+
+                    if (flush && FileObject->Flags & FO_CACHE_SUPPORTED && FileObject->SectionObjectPointer->DataSectionObject) {
                         IO_STATUS_BLOCK iosb;
 
-                        if (locked) {
-                            ExReleaseResourceLite(fcb->Header.Resource);
-                            locked = false;
-                        }
+                        if (!locked)
+                            ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
+
+                        fcb->closing++;
+                        ExReleaseResourceLite(fcb->Header.Resource);
 
                         CcFlushCache(FileObject->SectionObjectPointer, NULL, 0, &iosb);
 
@@ -2612,7 +2625,13 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                             ExReleaseResourceLite(fcb->Header.PagingIoResource);
                         }
 
-                        CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, false);
+                        ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
+                        locked = true;
+
+                        // The purge drops what was written since the flush. It can only come from
+                        // a handle that's still open, or that's being closed and will flush it.
+                        if (--fcb->closing == 0 && fcb->share_access.OpenCount == 0)
+                            CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, false);
 
                         TRACE("flushed cache on close (FileObject = %p, fcb = %p, AllocationSize = %I64x, FileSize = %I64x, ValidDataLength = %I64x)\n",
                             FileObject, fcb, fcb->Header.AllocationSize.QuadPart, fcb->Header.FileSize.QuadPart, fcb->Header.ValidDataLength.QuadPart);

@@ -347,6 +347,12 @@ static BOOLEAN __stdcall fast_io_write(PFILE_OBJECT FileObject, PLARGE_INTEGER F
     fcb* fcb = FileObject->FsContext;
     bool ret;
 
+    // FsRtlCopyWrite doesn't know about st_size. If it makes the file longer, a flush can come
+    // before we have updated st_size, and leaves out the new data. write_file2 does it all with
+    // the lock held.
+    if (FileOffset->QuadPart < 0 || FileOffset->QuadPart + Length > fcb->Header.ValidDataLength.QuadPart)
+        return false;
+
     FsRtlEnterFileSystem();
 
     if (!ExAcquireResourceSharedLite(&fcb->Vcb->tree_lock, Wait)) {
@@ -356,8 +362,12 @@ static BOOLEAN __stdcall fast_io_write(PFILE_OBJECT FileObject, PLARGE_INTEGER F
 
     ret = FsRtlCopyWrite(FileObject, FileOffset, Length, Wait, LockKey, Buffer, IoStatus, DeviceObject);
 
-    if (ret)
+    // Not without the lock: a size that another write has changed since would be lost
+    if (ret && fcb->inode_item.st_size != (uint64_t)fcb->Header.FileSize.QuadPart) {
+        ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
         fcb->inode_item.st_size = fcb->Header.FileSize.QuadPart;
+        ExReleaseResourceLite(fcb->Header.Resource);
+    }
 
     ExReleaseResourceLite(&fcb->Vcb->tree_lock);
 
