@@ -333,8 +333,6 @@ new_buffer_head()
         atomic_inc(&g_jbh.bh_acount);
 
         memset(bh, 0, sizeof(struct buffer_head));
-        InitializeListHead(&bh->b_link);
-        KeQuerySystemTime(&bh->b_ts_creat);
         DEBUG(DL_BH, ("bh=%p allocated.\n", bh));
         INC_MEM_COUNT(PS_BUFF_HEAD, bh, sizeof(struct buffer_head));
     }
@@ -427,190 +425,6 @@ void buffer_head_remove(struct block_device *bdev, struct buffer_head *bh)
 }
 
 struct buffer_head *
-get_block_bh_mdl(
-    struct block_device *   bdev,
-    sector_t                block,
-    unsigned long           size,
-    int                     zero
-)
-{
-    PEXT2_VCB Vcb = bdev->bd_priv;
-    LARGE_INTEGER offset;
-    PVOID         bcb = NULL;
-    PVOID         ptr = NULL;
-
-    struct list_head *entry;
-
-    /* allocate buffer_head and initialize it */
-    struct buffer_head *bh = NULL, *tbh = NULL;
-
-    /* check the block is valid or not */
-    if (block >= TOTAL_BLOCKS) {
-        DbgBreak();
-        goto errorout;
-    }
-
-    /* search the bdev bh list */
-    ExAcquireSharedStarveExclusive(&bdev->bd_bh_lock, TRUE);
-    tbh = buffer_head_search(bdev, block);
-    if (tbh) {
-        bh = tbh;
-        get_bh(bh);
-        ExReleaseResourceLite(&bdev->bd_bh_lock);
-        goto errorout;
-    }
-    ExReleaseResourceLite(&bdev->bd_bh_lock);
-
-    bh = new_buffer_head();
-    if (!bh) {
-        goto errorout;
-    }
-    bh->b_bdev = bdev;
-    bh->b_blocknr = block;
-    bh->b_size = size;
-    bh->b_data = NULL;
-#ifdef __REACTOS__
-    InitializeListHead(&bh->b_link);
-#endif
-
-again:
-
-    offset.QuadPart = (s64) bh->b_blocknr;
-    offset.QuadPart <<= BLOCK_BITS;
-
-    if (zero) {
-        /* PIN_EXCLUSIVE disabled, likely to deadlock with volume operations */
-        if (!CcPreparePinWrite(Vcb->Volume,
-                            &offset,
-                            bh->b_size,
-                            FALSE,
-                            PIN_WAIT /* | PIN_EXCLUSIVE */,
-                            &bcb,
-                            &ptr)) {
-            Ext2Sleep(100);
-            goto again;
-        }
-    } else {
-        if (!CcPinRead( Vcb->Volume,
-                        &offset,
-                        bh->b_size,
-                        PIN_WAIT,
-                        &bcb,
-                        &ptr)) {
-            Ext2Sleep(100);
-            goto again;
-        }
-        set_buffer_uptodate(bh);
-    }
-
-    bh->b_mdl = Ext2CreateMdl(ptr, bh->b_size, IoModifyAccess);
-    if (bh->b_mdl) {
-        /* muse map the PTE to NonCached zone. journal recovery will
-           access the PTE under spinlock: DISPATCH_LEVEL IRQL */
-        bh->b_data = MmMapLockedPagesSpecifyCache(
-                         bh->b_mdl, KernelMode, MmNonCached,
-                         NULL,FALSE, HighPagePriority);
-        /* bh->b_data = MmMapLockedPages(bh->b_mdl, KernelMode); */
-    }
-    if (!bh->b_mdl || !bh->b_data) {
-        free_buffer_head(bh);
-        bh = NULL;
-        goto errorout;
-    }
-
-    get_bh(bh);
-
-    DEBUG(DL_BH, ("getblk: Vcb=%p bhcount=%u block=%u bh=%p mdl=%p (Flags:%xh VA:%p)\n",
-                  Vcb, atomic_read(&g_jbh.bh_count), block, bh, bh->b_mdl, bh->b_mdl->MdlFlags, bh->b_data));
-
-    ExAcquireResourceExclusiveLite(&bdev->bd_bh_lock, TRUE);
-    /* do search again here */
-    tbh = buffer_head_search(bdev, block);
-    if (tbh) {
-        free_buffer_head(bh);
-        bh = tbh;
-        get_bh(bh);
-        /* it's only in the reaper list if nobody was using it */
-        if (!IsListEmpty(&bh->b_link)) {
-            RemoveEntryList(&bh->b_link);
-            InitializeListHead(&bh->b_link);
-        }
-        ExReleaseResourceLite(&bdev->bd_bh_lock);
-        goto errorout;
-    } else {
-        buffer_head_insert(bdev, bh);
-    }
-    ExReleaseResourceLite(&bdev->bd_bh_lock);
-
-    /* we get it */
-errorout:
-
-    if (bcb)
-        CcUnpinData(bcb);
-
-    return bh;
-}
-
-int submit_bh_mdl(int rw, struct buffer_head *bh)
-{
-    struct block_device *bdev = bh->b_bdev;
-    PEXT2_VCB            Vcb  = bdev->bd_priv;
-    PBCB                 Bcb;
-    PVOID                Buffer;
-    LARGE_INTEGER        Offset;
-
-    ASSERT(Vcb->Identifier.Type == EXT2VCB);
-    ASSERT(bh->b_data);
-
-    if (rw == WRITE) {
-
-        if (IsVcbReadOnly(Vcb)) {
-            goto errorout;
-        }
-
-        SetFlag(Vcb->Volume->Flags, FO_FILE_MODIFIED);
-        Offset.QuadPart = ((LONGLONG)bh->b_blocknr) << BLOCK_BITS;
-
-        /* PIN_EXCLUSIVE disabled, likely to deadlock with volume operations */
-        if (CcPreparePinWrite(
-                    Vcb->Volume,
-                    &Offset,
-                    BLOCK_SIZE,
-                    FALSE,
-                    PIN_WAIT /* | PIN_EXCLUSIVE */,
-                    &Bcb,
-                    &Buffer )) {
-#if 0
-            if (memcmp(Buffer, bh->b_data, BLOCK_SIZE) != 0) {
-                DbgBreak();
-            }
-            memmove(Buffer, bh->b_data, BLOCK_SIZE);
-#endif
-            CcSetDirtyPinnedData(Bcb, NULL);
-            Ext2AddBlockExtent( Vcb, NULL,
-                                (ULONG)bh->b_blocknr,
-                                (ULONG)bh->b_blocknr,
-                                (bh->b_size >> BLOCK_BITS));
-            CcUnpinData(Bcb);
-        } else {
-
-            Ext2AddBlockExtent( Vcb, NULL,
-                                (ULONG)bh->b_blocknr,
-                                (ULONG)bh->b_blocknr,
-                                (bh->b_size >> BLOCK_BITS));
-        }
-
-    } else {
-    }
-
-errorout:
-
-    unlock_buffer(bh);
-    put_bh(bh);
-    return 0;
-}
-
-struct buffer_head *
 get_block_bh_pin(
     struct block_device *   bdev,
     sector_t                block,
@@ -621,111 +435,89 @@ get_block_bh_pin(
     PEXT2_VCB Vcb = bdev->bd_priv;
     LARGE_INTEGER offset;
 
-    struct list_head *entry;
+    PVOID         bcb = NULL;
+    PVOID         ptr;
 
     /* allocate buffer_head and initialize it */
-    struct buffer_head *bh = NULL, *tbh = NULL;
+    struct buffer_head *bh = NULL;
 
     /* check the block is valid or not */
     if (block >= TOTAL_BLOCKS) {
         DbgBreak();
-        goto errorout;
+        return NULL;
     }
 
     /* search the bdev bh list */
     ExAcquireSharedStarveExclusive(&bdev->bd_bh_lock, TRUE);
-    tbh = buffer_head_search(bdev, block);
-    if (tbh) {
-        bh = tbh;
+    bh = buffer_head_search(bdev, block);
+    if (bh) {
         get_bh(bh);
-        ExReleaseResourceLite(&bdev->bd_bh_lock);
-        goto errorout;
     }
     ExReleaseResourceLite(&bdev->bd_bh_lock);
-
-    bh = new_buffer_head();
-    if (!bh) {
-        goto errorout;
+    if (bh) {
+        return bh;
     }
-    bh->b_bdev = bdev;
-    bh->b_blocknr = block;
-    bh->b_size = size;
-    bh->b_data = NULL;
-#ifdef __REACTOS__
-    InitializeListHead(&bh->b_link);
-#endif
 
-again:
-
-    offset.QuadPart = (s64) bh->b_blocknr;
+    offset.QuadPart = (s64) block;
     offset.QuadPart <<= BLOCK_BITS;
 
-    if (zero) {
-        if (!CcPreparePinWrite(Vcb->Volume,
-                            &offset,
-                            bh->b_size,
-                            FALSE,
-                            PIN_WAIT,
-                            &bh->b_bcb,
-#ifdef __REACTOS__
-                            (PVOID *)&bh->b_data)) {
-#else
-                            &bh->b_data)) {
-#endif
-            Ext2Sleep(100);
-            goto again;
-        }
-    } else {
-        if (!CcPinRead( Vcb->Volume,
-                        &offset,
-                        bh->b_size,
-                        PIN_WAIT,
-                        &bh->b_bcb,
-#ifdef __REACTOS__
-                        (PVOID *)&bh->b_data)) {
-#else
-                        &bh->b_data)) {
-#endif
-            Ext2Sleep(100);
-            goto again;
-        }
-        set_buffer_uptodate(bh);
+    /* Read the block before the lock is taken. It's only pinned with the lock
+       held: Ext2FlushVcb holds it too, and waits for all pins that don't belong
+       to a bh in the tree. */
+    while (!CcMapData(Vcb->Volume, &offset, size, MAP_WAIT, &bcb, &ptr)) {
+        Ext2Sleep(100);
     }
-
-    if (bh->b_bcb)
-        CcSetBcbOwnerPointer(bh->b_bcb, (PVOID)((ERESOURCE_THREAD)bh | 0x3));
-
-    if (!bh->b_data) {
-        free_buffer_head(bh);
-        bh = NULL;
-        goto errorout;
-    }
-    get_bh(bh);
-
-    DEBUG(DL_BH, ("getblk: Vcb=%p bhcount=%u block=%u bh=%p ptr=%p.\n",
-                  Vcb, atomic_read(&g_jbh.bh_count), block, bh, bh->b_data));
 
     ExAcquireResourceExclusiveLite(&bdev->bd_bh_lock, TRUE);
-    /* do search again here */
-    tbh = buffer_head_search(bdev, block);
-    if (tbh) {
-        get_bh(tbh);
-        free_buffer_head(bh);
-        bh = tbh;
-        /* it's only in the reaper list if nobody was using it */
-        if (!IsListEmpty(&bh->b_link)) {
-            RemoveEntryList(&bh->b_link);
-            InitializeListHead(&bh->b_link);
-        }
-        ExReleaseResourceLite(&bdev->bd_bh_lock);
-        goto errorout;
-    } else {
-        buffer_head_insert(bdev, bh);
-    }
-    ExReleaseResourceLite(&bdev->bd_bh_lock);
 
-    /* we get it */
-errorout:
+    _SEH2_TRY {
+
+        /* do search again here */
+        bh = buffer_head_search(bdev, block);
+        if (bh) {
+            get_bh(bh);
+            _SEH2_LEAVE;
+        }
+
+        bh = new_buffer_head();
+        if (!bh) {
+            _SEH2_LEAVE;
+        }
+        bh->b_bdev = bdev;
+        bh->b_blocknr = block;
+        bh->b_size = size;
+        bh->b_data = NULL;
+
+        while (!(zero ? CcPreparePinWrite(Vcb->Volume, &offset, bh->b_size, FALSE,
+                                          PIN_WAIT, &bh->b_bcb, (PVOID *)&bh->b_data)
+                      : CcPinRead(Vcb->Volume, &offset, bh->b_size,
+                                  PIN_WAIT, &bh->b_bcb, (PVOID *)&bh->b_data))) {
+            Ext2Sleep(100);
+        }
+        if (!zero) {
+            set_buffer_uptodate(bh);
+        }
+
+        /* another thread may be the last user */
+        CcSetBcbOwnerPointer(bh->b_bcb, (PVOID)((ERESOURCE_THREAD)bh | 0x3));
+
+        get_bh(bh);
+        buffer_head_insert(bdev, bh);
+
+        DEBUG(DL_BH, ("getblk: Vcb=%p bhcount=%u block=%u bh=%p ptr=%p.\n",
+                      Vcb, atomic_read(&g_jbh.bh_count), block, bh, bh->b_data));
+
+    } _SEH2_FINALLY {
+
+        /* out of memory */
+        if (_SEH2_AbnormalTermination() && bh) {
+            bh->b_bcb = NULL;
+            free_buffer_head(bh);
+        }
+
+        ExReleaseResourceLite(&bdev->bd_bh_lock);
+        CcUnpinData(bcb);
+    } _SEH2_END;
 
     return bh;
 }
@@ -764,26 +556,6 @@ errorout:
     return 0;
 }
 
-#if 0
-
-struct buffer_head *
-get_block_bh(
-    struct block_device *   bdev,
-    sector_t                block,
-    unsigned long           size,
-    int                     zero
-)
-{
-    return get_block_bh_mdl(bdev, block, size, zero);
-}
-
-int submit_bh(int rw, struct buffer_head *bh)
-{
-    return submit_bh_mdl(rw, bh);
-}
-
-#else
-
 struct buffer_head *
 get_block_bh(
     struct block_device *   bdev,
@@ -799,7 +571,6 @@ int submit_bh(int rw, struct buffer_head *bh)
 {
     return submit_bh_pin(rw, bh);
 }
-#endif
 
 struct buffer_head *
 __getblk(
@@ -830,19 +601,16 @@ void __brelse(struct buffer_head *bh)
         ExReleaseResourceLite(&bdev->bd_bh_lock);
         return;
     }
-    KeQuerySystemTime(&bh->b_ts_drop);
-#ifdef __REACTOS__
-    if (!IsListEmpty(&bh->b_link))
-#endif
-    RemoveEntryList(&bh->b_link);
-    InsertTailList(&Vcb->bd.bd_bh_free, &bh->b_link);
-    KeClearEvent(&Vcb->bd.bd_bh_notify);
+    buffer_head_remove(bdev, bh);
     ExReleaseResourceLite(&bdev->bd_bh_lock);
-    KeSetEvent(&Ext2Global->bhReaper.Wait, 0, FALSE);
 
     DEBUG(DL_BH, ("brelse: cnt=%u size=%u blk=%10.10xh bh=%p ptr=%p\n",
                   atomic_read(&g_jbh.bh_count) - 1, bh->b_size,
                   bh->b_blocknr, bh, bh->b_data ));
+
+    /* A bh keeps its block pinned. Whoever wants to write an inode of the
+       block, or to flush it, waits for that to end. */
+    free_buffer_head(bh);
 }
 
 

@@ -587,15 +587,6 @@ DriverEntry (
         goto errorout;
     }
 
-    Status= Ext2StartReaper(
-                &Ext2Global->bhReaper,
-                Ext2bhReaperThread);
-    if (!NT_SUCCESS(Status)) {
-        Ext2StopReaper(&Ext2Global->FcbReaper);
-        Ext2StopReaper(&Ext2Global->McbReaper);
-        goto errorout;
-    }
-
 #ifdef _PNP_POWER_
     DiskdevObject->DeviceObjectExtension->PowerControlNeeded = FALSE;
     CdromdevObject->DeviceObjectExtension->PowerControlNeeded = FALSE;

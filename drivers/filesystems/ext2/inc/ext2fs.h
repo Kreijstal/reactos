@@ -547,7 +547,6 @@ typedef struct _EXT2_GLOBAL {
     /* Cleaning thread related: resource cleaner */
     EXT2_REAPER                 FcbReaper;
     EXT2_REAPER                 McbReaper;
-    EXT2_REAPER                 bhReaper;
 
     /* Look Aside table of IRP_CONTEXT, FCB, MCB, CCB */
     NPAGED_LOOKASIDE_LIST       Ext2IrpContextLookasideList;
@@ -800,7 +799,6 @@ typedef struct _EXT2_VCB {
 #define VCB_USER_EIDS           0x00000080  /* euid/egid specified by user */
 #define VCB_GD_LOADED           0x00000100  /* group desc loaded */
 
-#define VCB_BEING_DROPPED       0x00002000
 #define VCB_FORCE_WRITING       0x00004000
 #define VCB_DEVICE_REMOVED      0x00008000
 #define VCB_JOURNAL_RECOVER     0x00080000
@@ -2800,15 +2798,6 @@ VOID NTAPI
 VOID
 #endif
 Ext2McbReaperThread(
-    PVOID   Context
-);
-
-#ifdef __REACTOS__
-VOID NTAPI
-#else
-VOID
-#endif
-Ext2bhReaperThread(
     PVOID   Context
 );
 
