@@ -136,7 +136,8 @@ MmpAccessFault(KPROCESSOR_MODE Mode,
         switch (MemoryArea->Type)
         {
         case MEMORY_AREA_SECTION_VIEW:
-            Status = MmAccessFaultSectionView(AddressSpace,
+            Status = MmAccessFaultSectionView(Mode,
+                                              AddressSpace,
                                               MemoryArea,
                                               (PVOID)Address,
                                               TRUE);
@@ -228,7 +229,8 @@ MmNotPresentFault(KPROCESSOR_MODE Mode,
         switch (MemoryArea->Type)
         {
         case MEMORY_AREA_SECTION_VIEW:
-            Status = MmNotPresentFaultSectionView(AddressSpace,
+            Status = MmNotPresentFaultSectionView(Mode,
+                                                  AddressSpace,
                                                   MemoryArea,
                                                   (PVOID)Address,
                                                   TRUE);

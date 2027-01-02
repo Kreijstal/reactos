@@ -1921,7 +1921,8 @@ MmAlterViewAttributes(PMMSUPPORT AddressSpace,
 
 NTSTATUS
 NTAPI
-MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
+MmNotPresentFaultSectionView(KPROCESSOR_MODE Mode,
+                             PMMSUPPORT AddressSpace,
                              MEMORY_AREA* MemoryArea,
                              PVOID Address,
                              BOOLEAN Locked)
@@ -2180,17 +2181,16 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
          * The data must be paged in. A page below the VDL is read: it does not
          * matter whether the file is being extended. Only to be sure that a
          * page is past it, the thread that may be extending the file has to
-         * be waited for. This thread can have the file locked already: a page
-         * of a cached read can be gone again before it is copied. Nobody else
-         * extends the file then, and waiting for the exclusive lock would never
-         * end. Do not hold the lock across IoPageRead: filesystem paging reads
-         * may need the same resource and would otherwise deadlock.
+         * be waited for. Only a fault in user mode can wait. The kernel can
+         * have this file or another one locked already, for example for a write
+         * whose data is in this view, and the owner of our file may be waiting
+         * for that one. Do not hold the lock across IoPageRead: filesystem
+         * paging reads may need the same resource and would otherwise deadlock.
          */
         if (MemoryArea->VadNode.u.VadFlags.VadType != VadImageMap)
         {
             ValidDataLengthSnapshot = FcbHeader->ValidDataLength;
-            if (Offset.QuadPart >= ValidDataLengthSnapshot.QuadPart &&
-                (FcbHeader->Resource == NULL || !ExIsResourceAcquiredSharedLite(FcbHeader->Resource)))
+            if (Mode != KernelMode && Offset.QuadPart >= ValidDataLengthSnapshot.QuadPart)
             {
                 FsRtlAcquireFileExclusive(Segment->FileObject);
                 ValidDataLengthSnapshot = FcbHeader->ValidDataLength;
@@ -2378,7 +2378,8 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
 
 NTSTATUS
 NTAPI
-MmAccessFaultSectionView(PMMSUPPORT AddressSpace,
+MmAccessFaultSectionView(KPROCESSOR_MODE Mode,
+                         PMMSUPPORT AddressSpace,
                          MEMORY_AREA* MemoryArea,
                          PVOID Address,
                          BOOLEAN Locked)
@@ -2410,7 +2411,7 @@ MmAccessFaultSectionView(PMMSUPPORT AddressSpace,
     /* Make sure we have a page mapping for this address.  */
     if (!MmIsPagePresent(Process, Address))
     {
-        NTSTATUS Status = MmNotPresentFaultSectionView(AddressSpace, MemoryArea, Address, Locked);
+        NTSTATUS Status = MmNotPresentFaultSectionView(Mode, AddressSpace, MemoryArea, Address, Locked);
         if (!NT_SUCCESS(Status))
         {
             /* This is invalid access ! */
