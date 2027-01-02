@@ -1693,6 +1693,7 @@ NTSTATUS open_fileref(_Requires_lock_held_(_Curr_->tree_lock) _Requires_exclusiv
     file_ref *dir, *sf, *sf2;
     LIST_ENTRY parts;
     bool has_stream = false;
+    WCHAR* target = NULL;
     NTSTATUS Status;
     LIST_ENTRY* le;
 
@@ -1775,10 +1776,12 @@ NTSTATUS open_fileref(_Requires_lock_held_(_Curr_->tree_lock) _Requires_exclusiv
         name_bit* nb;
 
         nb = CONTAINING_RECORD(RemoveTailList(&parts), name_bit, list_entry);
+        target = nb->us.Buffer;
         ExFreeToPagedLookasideList(&Vcb->name_bit_lookaside, nb);
 
         if (has_stream && !IsListEmpty(&parts)) {
             nb = CONTAINING_RECORD(RemoveTailList(&parts), name_bit, list_entry);
+            target = nb->us.Buffer;
             ExFreeToPagedLookasideList(&Vcb->name_bit_lookaside, nb);
 
             has_stream = false;
@@ -1826,6 +1829,14 @@ NTSTATUS open_fileref(_Requires_lock_held_(_Curr_->tree_lock) _Requires_exclusiv
                     nb = CONTAINING_RECORD(le->Blink, name_bit, list_entry);
 
                 *fn_offset = (ULONG)(nb->us.Buffer - fnus->Buffer);
+            }
+
+            // the target directory of a rename is where the junction leads to, not the junction
+            if (target && sf2->fcb->atts & FILE_ATTRIBUTE_REPARSE_POINT) {
+                Status = STATUS_REPARSE;
+
+                if (parsed)
+                    *parsed = (USHORT)(target - fnus->Buffer - 1) * sizeof(WCHAR);
             }
 
             break;

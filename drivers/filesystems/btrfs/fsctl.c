@@ -2086,101 +2086,160 @@ end:
     return Status;
 }
 
-static NTSTATUS query_ranges(PFILE_OBJECT FileObject, FILE_ALLOCATED_RANGE_BUFFER* inbuf, ULONG inbuflen, void* outbuf, ULONG outbuflen, ULONG_PTR* retlen) {
-    NTSTATUS Status;
-    fcb* fcb;
+// The buffers of METHOD_NEITHER are addresses that the caller made up
+static NTSTATUS read_neither_input(PIRP Irp, void* data, ULONG length) {
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (IrpSp->Parameters.FileSystemControl.InputBufferLength < length)
+        return STATUS_INVALID_PARAMETER;
+
+    _SEH2_TRY {
+        if (Irp->RequestorMode != KernelMode)
+            ProbeForRead(IrpSp->Parameters.FileSystemControl.Type3InputBuffer, length, 1);
+
+        RtlCopyMemory(data, IrpSp->Parameters.FileSystemControl.Type3InputBuffer, length);
+    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        Status = _SEH2_GetExceptionCode();
+    } _SEH2_END;
+
+    return Status;
+}
+
+static NTSTATUS write_neither_output(PIRP Irp, const void* data, ULONG length) {
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    _SEH2_TRY {
+        if (Irp->RequestorMode != KernelMode)
+            ProbeForWrite(Irp->UserBuffer, length, 1);
+
+        RtlCopyMemory(Irp->UserBuffer, data, length);
+        Irp->IoStatus.Information = length;
+    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        Status = _SEH2_GetExceptionCode();
+    } _SEH2_END;
+
+    return Status;
+}
+
+// The number of extents that are in clusters, for the size of an output buffer
+static ULONG count_extents(fcb* fcb) {
     LIST_ENTRY* le;
-    FILE_ALLOCATED_RANGE_BUFFER* ranges = outbuf;
-    ULONG i = 0;
-    uint64_t last_start, last_end;
+    ULONG count = 0;
+
+    for (le = fcb->extents.Flink; le != &fcb->extents; le = le->Flink) {
+        if (!CONTAINING_RECORD(le, extent, list_entry)->ignore)
+            count++;
+    }
+
+    return count;
+}
+
+typedef struct {
+    FILE_ALLOCATED_RANGE_BUFFER* ranges;
+    ULONG count;
+    ULONG max;
+    uint64_t start;
+    uint64_t end;
+} range_output;
+
+// Adds the part of [start, end) that was asked for. Returns false if there is no room
+static bool add_range(range_output* ro, uint64_t start, uint64_t end) {
+    start = max(start, ro->start);
+    end = min(end, ro->end);
+
+    if (start >= end)
+        return true;
+
+    if (ro->count != 0) {
+        FILE_ALLOCATED_RANGE_BUFFER* last = &ro->ranges[ro->count - 1];
+
+        if ((uint64_t)(last->FileOffset.QuadPart + last->Length.QuadPart) == start) {
+            last->Length.QuadPart += end - start;
+            return true;
+        }
+    }
+
+    if (ro->count == ro->max)
+        return false;
+
+    ro->ranges[ro->count].FileOffset.QuadPart = start;
+    ro->ranges[ro->count].Length.QuadPart = end - start;
+    ro->count++;
+
+    return true;
+}
+
+static NTSTATUS query_ranges(PIRP Irp) {
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG outbuflen = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+    FILE_ALLOCATED_RANGE_BUFFER query;
+    range_output ro;
+    NTSTATUS Status;
+    fcb* fcb = IrpSp->FileObject->FsContext;
+    LIST_ENTRY* le;
+    bool fits = true;
 
     TRACE("FSCTL_QUERY_ALLOCATED_RANGES\n");
 
-    if (!FileObject) {
-        ERR("FileObject was NULL\n");
-        return STATUS_INVALID_PARAMETER;
-    }
+    Status = read_neither_input(Irp, &query, sizeof(query));
+    if (!NT_SUCCESS(Status))
+        return Status;
 
-    if (!inbuf || inbuflen < sizeof(FILE_ALLOCATED_RANGE_BUFFER) || !outbuf)
+    if (query.FileOffset.QuadPart < 0 || query.Length.QuadPart < 0 ||
+        query.FileOffset.QuadPart > MAXLONGLONG - query.Length.QuadPart)
         return STATUS_INVALID_PARAMETER;
 
-    fcb = FileObject->FsContext;
-
-    if (!fcb) {
-        ERR("FCB was NULL\n");
-        return STATUS_INVALID_PARAMETER;
-    }
+    if (outbuflen < sizeof(FILE_ALLOCATED_RANGE_BUFFER))
+        return STATUS_BUFFER_TOO_SMALL;
 
     ExAcquireResourceSharedLite(fcb->Header.Resource, true);
 
+    ro.count = 0;
+    ro.max = min(outbuflen / (ULONG)sizeof(FILE_ALLOCATED_RANGE_BUFFER), count_extents(fcb) + 1);
+    ro.start = query.FileOffset.QuadPart;
+    ro.end = min((uint64_t)(query.FileOffset.QuadPart + query.Length.QuadPart),
+                 fcb->ads ? fcb->adsdata.Length : fcb->inode_item.st_size);
+
+    ro.ranges = ExAllocatePoolWithTag(PagedPool, ro.max * sizeof(FILE_ALLOCATED_RANGE_BUFFER), ALLOC_TAG);
+    if (!ro.ranges) {
+        ERR("out of memory\n");
+        ExReleaseResourceLite(fcb->Header.Resource);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
     // If file is not marked as sparse, claim the whole thing as an allocated range
 
-    if (!(fcb->atts & FILE_ATTRIBUTE_SPARSE_FILE)) {
-        if (fcb->inode_item.st_size == 0)
-            Status = STATUS_SUCCESS;
-        else if (outbuflen < sizeof(FILE_ALLOCATED_RANGE_BUFFER))
-            Status = STATUS_BUFFER_TOO_SMALL;
-        else {
-            ranges[i].FileOffset.QuadPart = 0;
-            ranges[i].Length.QuadPart = fcb->inode_item.st_size;
-            i++;
-            Status = STATUS_SUCCESS;
-        }
+    if (fcb->ads || !(fcb->atts & FILE_ATTRIBUTE_SPARSE_FILE))
+        fits = add_range(&ro, 0, MAXLONGLONG);
+    else {
+        for (le = fcb->extents.Flink; fits && le != &fcb->extents; le = le->Flink) {
+            extent* ext = CONTAINING_RECORD(le, extent, list_entry);
+            uint64_t len = ext->extent_data.decoded_size;
 
-        goto end;
+            if (ext->ignore)
+                continue;
 
-    }
+            if (ext->extent_data.type == EXTENT_TYPE_REGULAR || ext->extent_data.type == EXTENT_TYPE_PREALLOC) {
+                EXTENT_DATA2* ed2 = (EXTENT_DATA2*)ext->extent_data.data;
 
-    le = fcb->extents.Flink;
+                if (ed2->size == 0) // hole
+                    continue;
 
-    last_start = 0;
-    last_end = 0;
-
-    while (le != &fcb->extents) {
-        extent* ext = CONTAINING_RECORD(le, extent, list_entry);
-
-        if (!ext->ignore) {
-            EXTENT_DATA2* ed2 = (ext->extent_data.type == EXTENT_TYPE_REGULAR || ext->extent_data.type == EXTENT_TYPE_PREALLOC) ? (EXTENT_DATA2*)ext->extent_data.data : NULL;
-            uint64_t len = ed2 ? ed2->num_bytes : ext->extent_data.decoded_size;
-
-            if (ext->offset > last_end) { // first extent after a hole
-                if (last_end > last_start) {
-                    if ((i + 1) * sizeof(FILE_ALLOCATED_RANGE_BUFFER) <= outbuflen) {
-                        ranges[i].FileOffset.QuadPart = last_start;
-                        ranges[i].Length.QuadPart = min(fcb->inode_item.st_size, last_end) - last_start;
-                        i++;
-                    } else {
-                        Status = STATUS_BUFFER_TOO_SMALL;
-                        goto end;
-                    }
-                }
-
-                last_start = ext->offset;
+                len = ed2->num_bytes;
             }
 
-            last_end = ext->offset + len;
-        }
-
-        le = le->Flink;
-    }
-
-    if (last_end > last_start) {
-        if ((i + 1) * sizeof(FILE_ALLOCATED_RANGE_BUFFER) <= outbuflen) {
-            ranges[i].FileOffset.QuadPart = last_start;
-            ranges[i].Length.QuadPart = min(fcb->inode_item.st_size, last_end) - last_start;
-            i++;
-        } else {
-            Status = STATUS_BUFFER_TOO_SMALL;
-            goto end;
+            fits = add_range(&ro, ext->offset, ext->offset + len);
         }
     }
-
-    Status = STATUS_SUCCESS;
-
-end:
-    *retlen = i * sizeof(FILE_ALLOCATED_RANGE_BUFFER);
 
     ExReleaseResourceLite(fcb->Header.Resource);
+
+    Status = write_neither_output(Irp, ro.ranges, ro.count * sizeof(FILE_ALLOCATED_RANGE_BUFFER));
+    if (NT_SUCCESS(Status) && !fits)
+        Status = STATUS_BUFFER_OVERFLOW;
+
+    ExFreePool(ro.ranges);
 
     return Status;
 }
@@ -3265,6 +3324,7 @@ static NTSTATUS duplicate_extents(device_extension* Vcb, PFILE_OBJECT FileObject
     ccb *ccb = FileObject ? FileObject->FsContext2 : NULL, *sourceccb;
     NTSTATUS Status;
     PFILE_OBJECT sourcefo;
+    HANDLE h;
     uint64_t sourcelen, nbytes = 0;
     LIST_ENTRY rollback, *le, newexts;
     LARGE_INTEGER time;
@@ -3294,7 +3354,13 @@ static NTSTATUS duplicate_extents(device_extension* Vcb, PFILE_OBJECT FileObject
     if (!fcb->ads && fcb->type != BTRFS_TYPE_FILE && fcb->type != BTRFS_TYPE_SYMLINK)
         return STATUS_INVALID_PARAMETER;
 
-    Status = ObReferenceObjectByHandle(ded->FileHandle, 0, *IoFileObjectType, Irp->RequestorMode, (void**)&sourcefo, NULL);
+    h = ded->FileHandle;
+#if defined(_WIN64)
+    if (IoIs32bitProcess(Irp)) // the upper half is padding
+        h = LongToHandle(HandleToLong(h));
+#endif
+
+    Status = ObReferenceObjectByHandle(h, 0, *IoFileObjectType, Irp->RequestorMode, (void**)&sourcefo, NULL);
     if (!NT_SUCCESS(Status)) {
         ERR("ObReferenceObjectByHandle returned %08lx\n", Status);
         return Status;
@@ -4167,7 +4233,7 @@ end:
     return Status;
 }
 
-static NTSTATUS fsctl_get_xattrs(device_extension* Vcb, PFILE_OBJECT FileObject, void* data, ULONG datalen, KPROCESSOR_MODE processor_mode) {
+static NTSTATUS fsctl_get_xattrs(device_extension* Vcb, PFILE_OBJECT FileObject, void* data, ULONG datalen, ULONG_PTR* retlen, KPROCESSOR_MODE processor_mode) {
     LIST_ENTRY* le;
     btrfs_set_xattr* bsxa;
     ULONG reqlen = (ULONG)offsetof(btrfs_set_xattr, data[0]);
@@ -4226,6 +4292,8 @@ static NTSTATUS fsctl_get_xattrs(device_extension* Vcb, PFILE_OBJECT FileObject,
 
     bsxa->namelen = 0;
     bsxa->valuelen = 0;
+
+    *retlen = reqlen;
 
     ExReleaseResourceLite(fcb->Header.Resource);
 
@@ -4571,9 +4639,10 @@ static NTSTATUS get_subvol_path(device_extension* Vcb, uint64_t id, WCHAR* out, 
 
     Status = fileref_get_filename(fr, &us, NULL, NULL);
 
-    if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
+    if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW) {
         out[us.Length / sizeof(WCHAR)] = 0;
-    else
+        Irp->IoStatus.Information = us.Length + sizeof(WCHAR);
+    } else
         ERR("fileref_get_filename returned %08lx\n", Status);
 
     free_fileref(fr);
@@ -5005,142 +5074,129 @@ static NTSTATUS fsctl_oplock(device_extension* Vcb, PIRP* Pirp) {
     return Status;
 }
 
-static NTSTATUS get_retrieval_pointers(device_extension* Vcb, PFILE_OBJECT FileObject, STARTING_VCN_INPUT_BUFFER* in,
-                                       ULONG inlen, RETRIEVAL_POINTERS_BUFFER* out, ULONG outlen, ULONG_PTR* retlen) {
+typedef struct {
+    RETRIEVAL_POINTERS_BUFFER* out;
+    ULONG max;
+    uint64_t start_vcn;
+    uint64_t vcn;       // the run that is not in the buffer yet
+    uint64_t next_vcn;
+    int64_t lcn;
+} pointer_output;
+
+// Returns false if there is no room for the run
+static bool flush_run(pointer_output* po) {
+    if (po->next_vcn <= po->vcn || po->next_vcn <= po->start_vcn)
+        return true;
+
+    if (po->out->ExtentCount == po->max)
+        return false;
+
+    if (po->out->ExtentCount == 0)
+        po->out->StartingVcn.QuadPart = po->vcn;
+
+    po->out->Extents[po->out->ExtentCount].NextVcn.QuadPart = po->next_vcn;
+    po->out->Extents[po->out->ExtentCount].Lcn.QuadPart = po->lcn;
+    po->out->ExtentCount++;
+
+    return true;
+}
+
+// Adds the sectors up to next_vcn, which are at lcn, or a hole if lcn is -1
+static bool add_run(pointer_output* po, uint64_t next_vcn, int64_t lcn) {
+    if (next_vcn <= po->next_vcn)
+        return true;
+
+    if (po->next_vcn > po->vcn &&
+        (lcn == -1 ? po->lcn == -1 : (po->lcn != -1 && po->lcn + (int64_t)(po->next_vcn - po->vcn) == lcn))) {
+        po->next_vcn = next_vcn;
+        return true;
+    }
+
+    if (!flush_run(po))
+        return false;
+
+    po->vcn = po->next_vcn;
+    po->next_vcn = next_vcn;
+    po->lcn = lcn;
+
+    return true;
+}
+
+static NTSTATUS get_retrieval_pointers(device_extension* Vcb, PIRP Irp) {
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG outlen = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+    STARTING_VCN_INPUT_BUFFER in;
+    pointer_output po;
     NTSTATUS Status;
-    fcb* fcb;
+    fcb* fcb = IrpSp->FileObject->FsContext;
+    LIST_ENTRY* le;
+    uint64_t num_sectors;
+    bool fits = true, has_clusters = false;
 
-    TRACE("get_retrieval_pointers(%p, %p, %p, %lx, %p, %lx, %p)\n", Vcb, FileObject, in, inlen,
-                                                                    out, outlen, retlen);
+    TRACE("get_retrieval_pointers(%p, %p)\n", Vcb, Irp);
 
-    if (!FileObject)
+    Status = read_neither_input(Irp, &in, sizeof(in));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (in.StartingVcn.QuadPart < 0)
         return STATUS_INVALID_PARAMETER;
 
-    fcb = FileObject->FsContext;
-
-    if (!fcb)
-        return STATUS_INVALID_PARAMETER;
-
-    if (inlen < sizeof(STARTING_VCN_INPUT_BUFFER) || in->StartingVcn.QuadPart < 0)
-        return STATUS_INVALID_PARAMETER;
-
-    if (!out)
-        return STATUS_INVALID_PARAMETER;
-
-    if (outlen < offsetof(RETRIEVAL_POINTERS_BUFFER, Extents[0]))
+    if (outlen < sizeof(RETRIEVAL_POINTERS_BUFFER))
         return STATUS_BUFFER_TOO_SMALL;
 
     ExAcquireResourceSharedLite(fcb->Header.Resource, true);
 
-    _SEH2_TRY {
-        LIST_ENTRY* le = fcb->extents.Flink;
-        extent* first_ext = NULL;
-        unsigned int num_extents = 0, first_extent_num = 0, i;
-        uint64_t num_sectors, last_off = 0;
+    RtlZeroMemory(&po, sizeof(po));
+    po.start_vcn = in.StartingVcn.QuadPart;
+    po.max = min((outlen - (ULONG)offsetof(RETRIEVAL_POINTERS_BUFFER, Extents)) / (ULONG)sizeof(po.out->Extents[0]),
+                 (2 * count_extents(fcb)) + 1);
 
-        num_sectors = (fcb->inode_item.st_size + Vcb->superblock.sector_size - 1) >> Vcb->sector_shift;
-
-        while (le != &fcb->extents) {
-            extent* ext = CONTAINING_RECORD(le, extent, list_entry);
-
-            if (ext->ignore || ext->extent_data.type == EXTENT_TYPE_INLINE) {
-                le = le->Flink;
-                continue;
-            }
-
-            if (ext->offset > last_off)
-                num_extents++;
-
-            if ((ext->offset >> Vcb->sector_shift) <= (uint64_t)in->StartingVcn.QuadPart &&
-                (ext->offset + ext->extent_data.decoded_size) >> Vcb->sector_shift > (uint64_t)in->StartingVcn.QuadPart) {
-                first_ext = ext;
-                first_extent_num = num_extents;
-            }
-
-            num_extents++;
-
-            last_off = ext->offset + ext->extent_data.decoded_size;
-
-            le = le->Flink;
-        }
-
-        if (num_sectors > last_off >> Vcb->sector_shift)
-            num_extents++;
-
-        if (!first_ext) {
-            Status = STATUS_END_OF_FILE;
-            _SEH2_LEAVE;
-        }
-
-        out->ExtentCount = num_extents - first_extent_num;
-        out->StartingVcn.QuadPart = first_ext->offset >> Vcb->sector_shift;
-        outlen -= offsetof(RETRIEVAL_POINTERS_BUFFER, Extents[0]);
-        *retlen = offsetof(RETRIEVAL_POINTERS_BUFFER, Extents[0]);
-
-        le = &first_ext->list_entry;
-        i = 0;
-        last_off = 0;
-
-        while (le != &fcb->extents) {
-            extent* ext = CONTAINING_RECORD(le, extent, list_entry);
-
-            if (ext->ignore || ext->extent_data.type == EXTENT_TYPE_INLINE) {
-                le = le->Flink;
-                continue;
-            }
-
-            if (ext->offset > last_off) {
-                if (outlen < sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER)) {
-                    Status = STATUS_BUFFER_OVERFLOW;
-                    _SEH2_LEAVE;
-                }
-
-                out->Extents[i].NextVcn.QuadPart = ext->offset >> Vcb->sector_shift;
-                out->Extents[i].Lcn.QuadPart = -1;
-
-                outlen -= sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER);
-                *retlen += sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER);
-                i++;
-            }
-
-            if (outlen < sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER)) {
-                Status = STATUS_BUFFER_OVERFLOW;
-                _SEH2_LEAVE;
-            }
-
-            out->Extents[i].NextVcn.QuadPart = (ext->offset + ext->extent_data.decoded_size) >> Vcb->sector_shift;
-
-            if (ext->extent_data.compression == BTRFS_COMPRESSION_NONE) {
-                EXTENT_DATA2* ed2 = (EXTENT_DATA2*)ext->extent_data.data;
-
-                out->Extents[i].Lcn.QuadPart = (ed2->address + ed2->offset) >> Vcb->sector_shift;
-            } else
-                out->Extents[i].Lcn.QuadPart = -1;
-
-            outlen -= sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER);
-            *retlen += sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER);
-            i++;
-
-            le = le->Flink;
-        }
-
-        if (num_sectors << Vcb->sector_shift > last_off) {
-            if (outlen < sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER)) {
-                Status = STATUS_BUFFER_OVERFLOW;
-                _SEH2_LEAVE;
-            }
-
-            out->Extents[i].NextVcn.QuadPart = num_sectors;
-            out->Extents[i].Lcn.QuadPart = -1;
-
-            outlen -= sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER);
-            *retlen += sizeof(LARGE_INTEGER) + sizeof(LARGE_INTEGER);
-        }
-
-        Status = STATUS_SUCCESS;
-    } _SEH2_FINALLY {
+    po.out = ExAllocatePoolWithTag(PagedPool, offsetof(RETRIEVAL_POINTERS_BUFFER, Extents) + (po.max * sizeof(po.out->Extents[0])), ALLOC_TAG);
+    if (!po.out) {
+        ERR("out of memory\n");
         ExReleaseResourceLite(fcb->Header.Resource);
-    } _SEH2_END;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlZeroMemory(po.out, offsetof(RETRIEVAL_POINTERS_BUFFER, Extents));
+
+    num_sectors = fcb->ads ? 0 : ((fcb->inode_item.st_size + Vcb->superblock.sector_size - 1) >> Vcb->sector_shift);
+
+    for (le = fcb->extents.Flink; fits && le != &fcb->extents; le = le->Flink) {
+        extent* ext = CONTAINING_RECORD(le, extent, list_entry);
+        EXTENT_DATA2* ed2 = (EXTENT_DATA2*)ext->extent_data.data;
+        int64_t lcn = -1;
+
+        if (ext->ignore || ext->extent_data.type == EXTENT_TYPE_INLINE)
+            continue;
+
+        has_clusters = true;
+
+        if (ed2->size != 0 && ext->extent_data.compression == BTRFS_COMPRESSION_NONE)
+            lcn = (ed2->address + ed2->offset) >> Vcb->sector_shift;
+
+        fits = add_run(&po, ext->offset >> Vcb->sector_shift, -1) &&
+               add_run(&po, (ext->offset + ed2->num_bytes) >> Vcb->sector_shift, lcn);
+    }
+
+    if (has_clusters || fcb->atts & FILE_ATTRIBUTE_SPARSE_FILE)
+        fits = fits && add_run(&po, num_sectors, -1);
+
+    fits = fits && flush_run(&po);
+
+    ExReleaseResourceLite(fcb->Header.Resource);
+
+    if (po.out->ExtentCount == 0)
+        Status = STATUS_END_OF_FILE;
+    else {
+        Status = write_neither_output(Irp, po.out, (ULONG)offsetof(RETRIEVAL_POINTERS_BUFFER, Extents) +
+                                                   (po.out->ExtentCount * (ULONG)sizeof(po.out->Extents[0])));
+        if (NT_SUCCESS(Status) && !fits)
+            Status = STATUS_BUFFER_OVERFLOW;
+    }
+
+    ExFreePool(po.out);
 
     return Status;
 }
@@ -5342,10 +5398,55 @@ static NTSTATUS get_csum_info(device_extension* Vcb, PFILE_OBJECT FileObject, bt
     return Status;
 }
 
+// Requests about a file, which the volume itself can't answer
+static bool is_file_request(uint32_t type) {
+    switch (type) {
+        case FSCTL_GET_COMPRESSION:
+        case FSCTL_SET_COMPRESSION:
+        case FSCTL_GET_RETRIEVAL_POINTERS:
+        case FSCTL_GET_OBJECT_ID:
+        case FSCTL_CREATE_OR_GET_OBJECT_ID:
+        case FSCTL_SET_REPARSE_POINT:
+        case FSCTL_GET_REPARSE_POINT:
+        case FSCTL_DELETE_REPARSE_POINT:
+        case FSCTL_SET_SPARSE:
+        case FSCTL_SET_ZERO_DATA:
+        case FSCTL_QUERY_ALLOCATED_RANGES:
+        case FSCTL_GET_INTEGRITY_INFORMATION:
+        case FSCTL_SET_INTEGRITY_INFORMATION:
+        case FSCTL_DUPLICATE_EXTENTS_TO_FILE:
+        case FSCTL_BTRFS_GET_FILE_IDS:
+        case FSCTL_BTRFS_CREATE_SUBVOL:
+        case FSCTL_BTRFS_CREATE_SNAPSHOT:
+        case FSCTL_BTRFS_GET_INODE_INFO:
+        case FSCTL_BTRFS_SET_INODE_INFO:
+        case FSCTL_BTRFS_MKNOD:
+        case FSCTL_BTRFS_RECEIVED_SUBVOL:
+        case FSCTL_BTRFS_GET_XATTRS:
+        case FSCTL_BTRFS_SET_XATTR:
+        case FSCTL_BTRFS_RESERVE_SUBVOL:
+        case FSCTL_BTRFS_SEND_SUBVOL:
+        case FSCTL_BTRFS_GET_CSUM_INFO:
+            return true;
+
+        default:
+            return false;
+    }
+}
+
 NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
     PIRP Irp = *Pirp;
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
     NTSTATUS Status;
+
+    // The control device is no volume
+    if (((device_extension*)DeviceObject->DeviceExtension)->type != VCB_TYPE_FS && type != FSCTL_INVALIDATE_VOLUMES)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    if (is_file_request(type) &&
+        (!IrpSp->FileObject || !IrpSp->FileObject->FsContext ||
+         IrpSp->FileObject->FsContext == ((device_extension*)DeviceObject->DeviceExtension)->volume_fcb))
+        return STATUS_INVALID_PARAMETER;
 
     if (IrpSp->FileObject && IrpSp->FileObject->FsContext) {
         device_extension* Vcb = DeviceObject->DeviceExtension;
@@ -5442,11 +5543,7 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_GET_RETRIEVAL_POINTERS:
-            Status = get_retrieval_pointers(DeviceObject->DeviceExtension, IrpSp->FileObject,
-                                            IrpSp->Parameters.FileSystemControl.Type3InputBuffer,
-                                            IrpSp->Parameters.FileSystemControl.InputBufferLength,
-                                            Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
-                                            &Irp->IoStatus.Information);
+            Status = get_retrieval_pointers(DeviceObject->DeviceExtension, Irp);
             break;
 
         case FSCTL_MOVE_FILE:
@@ -5473,7 +5570,7 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_GET_OBJECT_ID:
-            Status = get_object_id(IrpSp->FileObject, Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
+            Status = get_object_id(IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
                                    &Irp->IoStatus.Information);
             break;
 
@@ -5516,7 +5613,7 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_CREATE_OR_GET_OBJECT_ID:
-            Status = get_object_id(IrpSp->FileObject, Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
+            Status = get_object_id(IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
                                    &Irp->IoStatus.Information);
             break;
 
@@ -5531,9 +5628,7 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_QUERY_ALLOCATED_RANGES:
-            Status = query_ranges(IrpSp->FileObject, IrpSp->Parameters.FileSystemControl.Type3InputBuffer,
-                                  IrpSp->Parameters.FileSystemControl.InputBufferLength, Irp->UserBuffer,
-                                  IrpSp->Parameters.FileSystemControl.OutputBufferLength, &Irp->IoStatus.Information);
+            Status = query_ranges(Irp);
             break;
 
         case FSCTL_ENABLE_UPGRADE:
@@ -5906,7 +6001,8 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_BTRFS_GET_XATTRS:
-            Status = fsctl_get_xattrs(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength, Irp->RequestorMode);
+            Status = fsctl_get_xattrs(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
+                                      &Irp->IoStatus.Information, Irp->RequestorMode);
             break;
 
         case FSCTL_BTRFS_SET_XATTR:
@@ -5920,7 +6016,7 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
 
         case FSCTL_BTRFS_FIND_SUBVOL:
             Status = find_subvol(DeviceObject->DeviceExtension, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.InputBufferLength,
-                                 Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength, Irp);
+                                 Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength, Irp);
             break;
 
         case FSCTL_BTRFS_SEND_SUBVOL:
