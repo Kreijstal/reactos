@@ -14,13 +14,63 @@
 
 /* FUNCTIONS *****************************************************************/
 
-VOID NTAPI
-MsfsInsertIrp(PIO_CSQ Csq, PIRP Irp)
+VOID
+MsfsDereferenceFcb(PMSFS_FCB Fcb)
 {
+    if (InterlockedDecrement(&Fcb->ReferenceCount) == 0)
+    {
+        ASSERT(IsListEmpty(&Fcb->MessageListHead));
+        ASSERT(IsListEmpty(&Fcb->PendingIrpQueue));
+        ExFreePoolWithTag(Fcb->Name.Buffer, 'NFsM');
+        ExFreePoolWithTag(Fcb, 'fFsM');
+    }
+}
+
+VOID
+MsfsDereferenceContext(PMSFS_DPC_CTX Context)
+{
+    if (InterlockedDecrement(&Context->ReferenceCount) == 0)
+    {
+        MsfsDereferenceFcb(Context->Fcb);
+        ExFreePoolWithTag(Context, 'NFsM');
+    }
+}
+
+/* For the one who took a read out of the queue, except for the timer itself */
+VOID
+MsfsStopTimer(PIRP Irp)
+{
+    PMSFS_DPC_CTX Context = Irp->Tail.Overlay.DriverContext[0];
+
+    /* If the DPC runs already, it finds no IRP anymore and drops the reference itself */
+    if (KeCancelTimer(&Context->Timer))
+        MsfsDereferenceContext(Context);
+
+    MsfsDereferenceContext(Context);
+}
+
+/* Fails if the read doesn't have to wait. It's checked with the lock held that writers use too */
+NTSTATUS NTAPI
+MsfsInsertIrp(PIO_CSQ Csq, PIRP Irp, PVOID InsertContext)
+{
+    PMSFS_DPC_CTX Context = InsertContext;
     PMSFS_FCB Fcb;
 
     Fcb = CONTAINING_RECORD(Csq, MSFS_FCB, CancelSafeQueue);
+
+    if (Fcb->Closed || !IsListEmpty(&Fcb->MessageListHead))
+        return STATUS_RETRY;
+
     InsertTailList(&Fcb->PendingIrpQueue, &Irp->Tail.Overlay.ListEntry);
+
+    /* No timer for a read that waits forever */
+    if (Context->TimeOut.QuadPart != -1)
+    {
+        InterlockedIncrement(&Context->ReferenceCount);
+        KeSetTimer(&Context->Timer, Context->TimeOut, &Context->Dpc);
+    }
+
+    return STATUS_SUCCESS;
 }
 
 VOID NTAPI
@@ -101,6 +151,8 @@ MsfsCompleteCanceledIrp(PIO_CSQ Csq, PIRP Irp)
 
     UNREFERENCED_PARAMETER(Csq);
 
+    MsfsStopTimer(Irp);
+
     Irp->IoStatus.Status = STATUS_CANCELLED;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -115,22 +167,23 @@ MsfsTimeout(PKDPC Dpc,
     PMSFS_DPC_CTX Context;
     PIRP Irp;
 
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
     Context = (PMSFS_DPC_CTX)DeferredContext;
 
-    /* Try to get the IRP */
-    Irp = IoCsqRemoveIrp(Context->Csq, &Context->CsqContext);
+    /* Try to get the IRP. If it's gone, somebody else completes it */
+    Irp = IoCsqRemoveIrp(&Context->Fcb->CancelSafeQueue, &Context->CsqContext);
     if (Irp != NULL)
     {
-        /* It timed out, complete it (it's ours) and free context */
         Irp->IoStatus.Status = STATUS_IO_TIMEOUT;
+        Irp->IoStatus.Information = 0;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        ExFreePoolWithTag(Context, 'NFsM');
+        MsfsDereferenceContext(Context);
     }
-    else
-    {
-        /* We were racing with writing and failed, signal we're done */
-        KeSetEvent(&Context->Event, IO_NO_INCREMENT, FALSE);
-    }
+
+    MsfsDereferenceContext(Context);
 }
 
 /* EOF */

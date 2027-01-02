@@ -31,9 +31,10 @@ MsfsQueryMailslotInformation(PMSFS_FCB Fcb,
         return STATUS_BUFFER_OVERFLOW;
 
     Buffer->MaximumMessageSize = Fcb->MaxMessageSize;
-    Buffer->ReadTimeout = Fcb->TimeOut;
+    Buffer->MailslotQuota = 0;
 
-    KeAcquireSpinLock(&Fcb->MessageListLock, &oldIrql);
+    KeAcquireSpinLock(&Fcb->QueueLock, &oldIrql);
+    Buffer->ReadTimeout = Fcb->TimeOut;
     Buffer->MessagesAvailable = Fcb->MessageCount;
     if (Fcb->MessageCount == 0)
     {
@@ -46,7 +47,7 @@ MsfsQueryMailslotInformation(PMSFS_FCB Fcb,
                                                   MessageListEntry);
         Buffer->NextMessageSize = Message->Size;
     }
-    KeReleaseSpinLock(&Fcb->MessageListLock, oldIrql);
+    KeReleaseSpinLock(&Fcb->QueueLock, oldIrql);
 
     *BufferLength -= sizeof(FILE_MAILSLOT_QUERY_INFORMATION);
 
@@ -85,12 +86,31 @@ MsfsQueryNameInformation(PMSFS_FCB Fcb,
 static NTSTATUS
 MsfsSetMailslotInformation(PMSFS_FCB Fcb,
                            PFILE_MAILSLOT_SET_INFORMATION Buffer,
+                           KPROCESSOR_MODE RequestorMode,
                            PULONG BufferLength)
 {
+    LARGE_INTEGER TimeOut;
+    KIRQL OldIrql;
+
     if (*BufferLength < sizeof(FILE_MAILSLOT_SET_INFORMATION))
         return STATUS_BUFFER_OVERFLOW;
 
-    Fcb->TimeOut = *Buffer->ReadTimeout;
+    /* The timeout itself is still in the memory of the caller */
+    _SEH2_TRY
+    {
+        if (RequestorMode != KernelMode)
+            ProbeForRead(Buffer->ReadTimeout, sizeof(LARGE_INTEGER), sizeof(ULONG));
+        TimeOut = *Buffer->ReadTimeout;
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
+
+    KeAcquireSpinLock(&Fcb->QueueLock, &OldIrql);
+    Fcb->TimeOut = TimeOut;
+    KeReleaseSpinLock(&Fcb->QueueLock, OldIrql);
 
     return STATUS_SUCCESS;
 }
@@ -104,7 +124,6 @@ MsfsQueryInformation(PDEVICE_OBJECT DeviceObject,
     FILE_INFORMATION_CLASS FileInformationClass;
     PFILE_OBJECT FileObject;
     PMSFS_FCB Fcb;
-    PMSFS_CCB Ccb;
     PVOID SystemBuffer;
     ULONG BufferLength;
     NTSTATUS Status;
@@ -116,7 +135,6 @@ MsfsQueryInformation(PDEVICE_OBJECT DeviceObject,
     FileInformationClass = IoStack->Parameters.QueryFile.FileInformationClass;
     FileObject = IoStack->FileObject;
     Fcb = (PMSFS_FCB)FileObject->FsContext;
-    Ccb = (PMSFS_CCB)FileObject->FsContext2;
 
     if (Fcb) DPRINT("Mailslot name: %wZ\n", &Fcb->Name);
 
@@ -139,10 +157,10 @@ MsfsQueryInformation(PDEVICE_OBJECT DeviceObject,
         goto Complete;
     }
 
-    /* querying information is not permitted on client side */
-    if (!Fcb || Fcb->ServerCcb != Ccb)
+    /* Since Windows 8 clients can ask too */
+    if (!Fcb)
     {
-        Status = STATUS_ACCESS_DENIED;
+        Status = STATUS_INVALID_PARAMETER;
         goto Complete;
     }
 
@@ -192,10 +210,8 @@ MsfsSetInformation(PDEVICE_OBJECT DeviceObject,
     Fcb = (PMSFS_FCB)FileObject->FsContext;
     Ccb = (PMSFS_CCB)FileObject->FsContext2;
 
-    DPRINT("Mailslot name: %wZ\n", &Fcb->Name);
-
     /* setting information is not permitted on client side */
-    if (Fcb->ServerCcb != Ccb)
+    if (Fcb == NULL || Fcb->ServerCcb != Ccb)
     {
         Status = STATUS_ACCESS_DENIED;
 
@@ -218,6 +234,7 @@ MsfsSetInformation(PDEVICE_OBJECT DeviceObject,
     case FileMailslotSetInformation:
         Status = MsfsSetMailslotInformation(Fcb,
                                             SystemBuffer,
+                                            Irp->RequestorMode,
                                             &BufferLength);
         break;
 

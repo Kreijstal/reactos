@@ -30,7 +30,6 @@ MsfsCreate(PDEVICE_OBJECT DeviceObject,
     PMSFS_CCB Ccb;
     PMSFS_FCB current = NULL;
     PLIST_ENTRY current_entry;
-    KIRQL oldIrql;
 
     DPRINT("MsfsCreate(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
 
@@ -93,11 +92,7 @@ MsfsCreate(PDEVICE_OBJECT DeviceObject,
 
     Fcb = current;
 
-    KeAcquireSpinLock(&Fcb->CcbListLock, &oldIrql);
-    InsertTailList(&Fcb->CcbListHead, &Ccb->CcbListEntry);
-    KeReleaseSpinLock(&Fcb->CcbListLock, oldIrql);
-
-    Fcb->ReferenceCount++;
+    InterlockedIncrement(&Fcb->ReferenceCount);
 
     Ccb->Fcb = Fcb;
 
@@ -126,7 +121,6 @@ MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject,
     PMSFS_DEVICE_EXTENSION DeviceExtension;
     PMSFS_FCB Fcb;
     PMSFS_CCB Ccb;
-    KIRQL oldIrql;
     PLIST_ENTRY current_entry;
     PMSFS_FCB current = NULL;
     PMAILSLOT_CREATE_PARAMETERS Buffer;
@@ -184,26 +178,30 @@ MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject,
         return STATUS_NO_MEMORY;
     }
 
-    Fcb->ReferenceCount = 0;
-    InitializeListHead(&Fcb->CcbListHead);
-    KeInitializeSpinLock(&Fcb->CcbListLock);
+    Fcb->ReferenceCount = 1;
+    Fcb->ServerCcb = Ccb;
+    Ccb->Fcb = Fcb;
 
     Fcb->MaxMessageSize = Buffer->MaximumMessageSize;
     Fcb->MessageCount = 0;
-    Fcb->TimeOut = Buffer->ReadTimeout;
+    Fcb->Closed = FALSE;
+
+    /* Without a timeout, reads wait forever */
+    if (Buffer->TimeoutSpecified)
+        Fcb->TimeOut = Buffer->ReadTimeout;
+    else
+        Fcb->TimeOut.QuadPart = -1;
 
     InitializeListHead(&Fcb->MessageListHead);
-    KeInitializeSpinLock(&Fcb->MessageListLock);
-
     KeInitializeSpinLock(&Fcb->QueueLock);
     InitializeListHead(&Fcb->PendingIrpQueue);
-    IoCsqInitialize(&Fcb->CancelSafeQueue,
-                    MsfsInsertIrp,
-                    MsfsRemoveIrp,
-                    MsfsPeekNextIrp,
-                    MsfsAcquireLock,
-                    MsfsReleaseLock,
-                    MsfsCompleteCanceledIrp);
+    IoCsqInitializeEx(&Fcb->CancelSafeQueue,
+                      MsfsInsertIrp,
+                      MsfsRemoveIrp,
+                      MsfsPeekNextIrp,
+                      MsfsAcquireLock,
+                      MsfsReleaseLock,
+                      MsfsCompleteCanceledIrp);
 
     KeLockMutex(&DeviceExtension->FcbListLock);
     current_entry = DeviceExtension->FcbListHead.Flink;
@@ -240,14 +238,6 @@ MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject,
                        &Fcb->FcbListEntry);
     }
 
-    KeAcquireSpinLock(&Fcb->CcbListLock, &oldIrql);
-    InsertTailList(&Fcb->CcbListHead, &Ccb->CcbListEntry);
-    KeReleaseSpinLock(&Fcb->CcbListLock, oldIrql);
-
-    Fcb->ReferenceCount++;
-    Fcb->ServerCcb = Ccb;
-    Ccb->Fcb = Fcb;
-
     KeUnlockMutex(&DeviceExtension->FcbListLock);
 
     FileObject->FsContext = Fcb;
@@ -263,88 +253,93 @@ MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject,
 }
 
 
+/* The last handle is closed, but requests can still be running */
+NTSTATUS DEFAULTAPI
+MsfsCleanup(PDEVICE_OBJECT DeviceObject,
+            PIRP Irp)
+{
+    PIO_STACK_LOCATION IoStack;
+    PFILE_OBJECT FileObject;
+    PMSFS_DEVICE_EXTENSION DeviceExtension;
+    PMSFS_FCB Fcb;
+    LIST_ENTRY Messages;
+    PIRP ReadIrp;
+    KIRQL oldIrql;
+
+    DPRINT("MsfsCleanup(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
+
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+    DeviceExtension = DeviceObject->DeviceExtension;
+    FileObject = IoStack->FileObject;
+    Fcb = FileObject->FsContext;
+
+    /* Without its server side the mailslot is gone, and the name is free again */
+    if (Fcb != NULL && Fcb->ServerCcb == FileObject->FsContext2)
+    {
+        KeLockMutex(&DeviceExtension->FcbListLock);
+        RemoveEntryList(&Fcb->FcbListEntry);
+        KeUnlockMutex(&DeviceExtension->FcbListLock);
+
+        InitializeListHead(&Messages);
+
+        KeAcquireSpinLock(&Fcb->QueueLock, &oldIrql);
+        Fcb->Closed = TRUE;
+        Fcb->MessageCount = 0;
+        while (!IsListEmpty(&Fcb->MessageListHead))
+            InsertTailList(&Messages, RemoveHeadList(&Fcb->MessageListHead));
+        KeReleaseSpinLock(&Fcb->QueueLock, oldIrql);
+
+        while (!IsListEmpty(&Messages))
+        {
+            ExFreePoolWithTag(CONTAINING_RECORD(RemoveHeadList(&Messages), MSFS_MESSAGE, MessageListEntry),
+                              'rFsM');
+        }
+
+        while ((ReadIrp = IoCsqRemoveNextIrp(&Fcb->CancelSafeQueue, NULL)) != NULL)
+        {
+            MsfsStopTimer(ReadIrp);
+
+            ReadIrp->IoStatus.Status = STATUS_FILE_FORCED_CLOSED;
+            ReadIrp->IoStatus.Information = 0;
+            IoCompleteRequest(ReadIrp, IO_NO_INCREMENT);
+        }
+    }
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+    return STATUS_SUCCESS;
+}
+
+
 NTSTATUS DEFAULTAPI
 MsfsClose(PDEVICE_OBJECT DeviceObject,
           PIRP Irp)
 {
     PIO_STACK_LOCATION IoStack;
     PFILE_OBJECT FileObject;
-    PMSFS_DEVICE_EXTENSION DeviceExtension;
     PMSFS_FCB Fcb;
     PMSFS_CCB Ccb;
-    PMSFS_MESSAGE Message;
-    KIRQL oldIrql;
 
     DPRINT("MsfsClose(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
-    DeviceExtension = DeviceObject->DeviceExtension;
     FileObject = IoStack->FileObject;
-
-    /* Root handles do not own an FCB or CCB. */
-    if (FileObject->FsContext == NULL)
-    {
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return STATUS_SUCCESS;
-    }
-
-    KeLockMutex(&DeviceExtension->FcbListLock);
-
-    if (DeviceExtension->FcbListHead.Flink == &DeviceExtension->FcbListHead)
-    {
-        KeUnlockMutex(&DeviceExtension->FcbListLock);
-
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        Irp->IoStatus.Information = 0;
-
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_SUCCESS;
-    }
-
     Fcb = FileObject->FsContext;
     Ccb = FileObject->FsContext2;
 
-    DPRINT("Mailslot name: %wZ\n", &Fcb->Name);
-
-    Fcb->ReferenceCount--;
-    if (Fcb->ServerCcb == Ccb)
+    /* Root handles do not own an FCB or CCB. */
+    if (Fcb != NULL)
     {
-        /* delete all messages from message-list */
-        KeAcquireSpinLock(&Fcb->MessageListLock, &oldIrql);
+        if (Fcb->ServerCcb == Ccb)
+            Fcb->ServerCcb = NULL;
 
-        while (Fcb->MessageListHead.Flink != &Fcb->MessageListHead)
-        {
-            Message = CONTAINING_RECORD(Fcb->MessageListHead.Flink,
-                                        MSFS_MESSAGE,
-                                        MessageListEntry);
-            RemoveEntryList(Fcb->MessageListHead.Flink);
-            ExFreePoolWithTag(Message, 'rFsM');
-        }
-
-        Fcb->MessageCount = 0;
-
-        KeReleaseSpinLock(&Fcb->MessageListLock, oldIrql);
-        Fcb->ServerCcb = NULL;
+        FileObject->FsContext = NULL;
+        FileObject->FsContext2 = NULL;
+        ExFreePoolWithTag(Ccb, 'cFsM');
+        MsfsDereferenceFcb(Fcb);
     }
-
-    KeAcquireSpinLock(&Fcb->CcbListLock, &oldIrql);
-    RemoveEntryList(&Ccb->CcbListEntry);
-    KeReleaseSpinLock(&Fcb->CcbListLock, oldIrql);
-    ExFreePoolWithTag(Ccb, 'cFsM');
-    FileObject->FsContext2 = NULL;
-
-    if (Fcb->ReferenceCount == 0)
-    {
-        DPRINT("ReferenceCount == 0: Deleting mailslot data\n");
-        RemoveEntryList(&Fcb->FcbListEntry);
-        ExFreePoolWithTag(Fcb->Name.Buffer, 'NFsM');
-        ExFreePoolWithTag(Fcb, 'fFsM');
-    }
-
-    KeUnlockMutex(&DeviceExtension->FcbListLock);
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;

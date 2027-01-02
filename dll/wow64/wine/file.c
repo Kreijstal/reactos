@@ -727,7 +727,6 @@ NTSTATUS WINAPI wow64_NtSetInformationFile(UINT *args)
     case FilePositionInformation:   /* FILE_POSITION_INFORMATION */
     case FileEndOfFileInformation:   /* FILE_END_OF_FILE_INFORMATION */
     case FilePipeInformation:   /* FILE_PIPE_INFORMATION */
-    case FileMailslotSetInformation:   /* FILE_MAILSLOT_SET_INFORMATION */
     case FileIoCompletionNotificationInformation:   /* FILE_IO_COMPLETION_NOTIFICATION_INFORMATION */
     case FileIoPriorityHintInformation:   /* FILE_IO_PRIORITY_HINT_INFO */
     case FileValidDataLengthInformation:   /* FILE_VALID_DATA_LENGTH_INFORMATION */
@@ -736,6 +735,19 @@ NTSTATUS WINAPI wow64_NtSetInformationFile(UINT *args)
     case FileAllocationInformation: /* FILE_ALLOCATION_INFORMATION */
         status = NtSetInformationFile(handle, AllocIosbStorage(io32, &IosbStorage), ptr, len, class);
         break;
+
+#ifdef __REACTOS__
+    case FileMailslotSetInformation:   /* FILE_MAILSLOT_SET_INFORMATION: a pointer to the timeout */
+        if (len >= sizeof(ULONG))
+        {
+            FILE_MAILSLOT_SET_INFORMATION info;
+
+            info.ReadTimeout = ULongToPtr( *(ULONG *)ptr );
+            status = NtSetInformationFile( handle, AllocIosbStorage(io32, &IosbStorage), &info, sizeof(info), class );
+        }
+        else status = io32->Status = STATUS_INFO_LENGTH_MISMATCH;
+        break;
+#endif
 
     case FileRenameInformation:   /* FILE_RENAME_INFORMATION */
     case FileRenameInformationEx:   /* FILE_RENAME_INFORMATION */

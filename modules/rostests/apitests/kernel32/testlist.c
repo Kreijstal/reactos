@@ -78,6 +78,7 @@ extern void func_LoadLibraryExW(void);
 extern void func_LocaleNameToLCID(void);
 extern void func_lstrcpynW(void);
 extern void func_lstrlen(void);
+extern void func_MailslotClose(void);
 extern void func_MailslotRead(void);
 extern void func_MappedMemoryType(void);
 extern void func_MoveFileClusters(void);
@@ -215,6 +216,7 @@ const struct test winetest_testlist[] =
     { "LocaleNameToLCID",            func_LocaleNameToLCID },
     { "lstrcpynW",                   func_lstrcpynW },
     { "lstrlen",                     func_lstrlen },
+    { "MailslotClose",               func_MailslotClose },
     { "MailslotRead",                func_MailslotRead },
     { "MappedMemoryType", func_MappedMemoryType },
     { "MoveFileClusters",            func_MoveFileClusters },

@@ -20,22 +20,17 @@ MsfsFileSystemControl(PDEVICE_OBJECT DeviceObject,
                       PIRP Irp)
 {
     PIO_STACK_LOCATION IoStack;
-    PFILE_OBJECT FileObject;
-    PMSFS_FCB Fcb;
     NTSTATUS Status;
 
-    DPRINT1("MsfsFileSystemControl(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
+    DPRINT("MsfsFileSystemControl(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
-    FileObject = IoStack->FileObject;
-    Fcb = FileObject->FsContext;
-
-    DPRINT1("Mailslot name: %wZ\n", &Fcb->Name);
 
     switch (IoStack->Parameters.FileSystemControl.FsControlCode)
     {
     default:
-        Status = STATUS_NOT_IMPLEMENTED;
+        DPRINT1("Unknown request 0x%lx\n", IoStack->Parameters.FileSystemControl.FsControlCode);
+        Status = STATUS_INVALID_DEVICE_REQUEST;
     }
 
     Irp->IoStatus.Status = Status;

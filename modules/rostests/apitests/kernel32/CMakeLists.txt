@@ -76,6 +76,7 @@ list(APPEND SOURCE
     lstrcpynW.c
     lstrlen.c
     Mailslot.c
+    MailslotClose.c
     MappedMemoryType.c
     MoveFileClusters.c
     MultiByteToWideChar.c

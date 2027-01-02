@@ -16,6 +16,121 @@
 
 /* FUNCTIONS *****************************************************************/
 
+static NTSTATUS
+MsfsComplete(PIRP Irp,
+             NTSTATUS Status,
+             ULONG Information)
+{
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = Information;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+    return Status;
+}
+
+/* Completes a read if there is a message, or if there will never be one */
+static BOOLEAN
+MsfsTryRead(PMSFS_FCB Fcb,
+            PIRP Irp,
+            PNTSTATUS Status)
+{
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG Length = IoStack->Parameters.Read.Length;
+    PMSFS_MESSAGE Message = NULL;
+    PVOID Buffer = NULL;
+    ULONG LengthRead = 0;
+    KIRQL OldIrql;
+
+    if (Length != 0)
+    {
+        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+        if (Buffer == NULL)
+        {
+            *Status = MsfsComplete(Irp, STATUS_INSUFFICIENT_RESOURCES, 0);
+            return TRUE;
+        }
+    }
+
+    KeAcquireSpinLock(&Fcb->QueueLock, &OldIrql);
+    if (Fcb->Closed)
+    {
+        *Status = STATUS_FILE_FORCED_CLOSED;
+    }
+    else if (IsListEmpty(&Fcb->MessageListHead))
+    {
+        KeReleaseSpinLock(&Fcb->QueueLock, OldIrql);
+        return FALSE;
+    }
+    else
+    {
+        /* A message is read whole: a smaller buffer fails and leaves it queued */
+        Message = CONTAINING_RECORD(Fcb->MessageListHead.Flink, MSFS_MESSAGE, MessageListEntry);
+        if (Message->Size > Length)
+        {
+            Message = NULL;
+            *Status = STATUS_BUFFER_TOO_SMALL;
+        }
+        else
+        {
+            RemoveEntryList(&Message->MessageListEntry);
+            Fcb->MessageCount--;
+            *Status = STATUS_SUCCESS;
+        }
+    }
+    KeReleaseSpinLock(&Fcb->QueueLock, OldIrql);
+
+    if (Message != NULL)
+    {
+        LengthRead = Message->Size;
+        RtlCopyMemory(Buffer, Message->Buffer, LengthRead);
+        ExFreePoolWithTag(Message, 'rFsM');
+    }
+
+    MsfsComplete(Irp, *Status, LengthRead);
+    return TRUE;
+}
+
+/* Lets a read wait for a message. The IRP is pending then, even if it's completed at once */
+static NTSTATUS
+MsfsQueueRead(PMSFS_FCB Fcb,
+              PIRP Irp,
+              LARGE_INTEGER TimeOut)
+{
+    PMSFS_DPC_CTX Context;
+    NTSTATUS Status;
+
+    IoMarkIrpPending(Irp);
+
+    Context = ExAllocatePoolWithTag(NonPagedPool, sizeof(MSFS_DPC_CTX), 'NFsM');
+    if (Context == NULL)
+    {
+        MsfsComplete(Irp, STATUS_INSUFFICIENT_RESOURCES, 0);
+        return STATUS_PENDING;
+    }
+
+    /* From here on the IRP can be completed at any time, so all this comes first */
+    InterlockedIncrement(&Fcb->ReferenceCount);
+    Context->Fcb = Fcb;
+    Context->TimeOut = TimeOut;
+    Context->ReferenceCount = 1;
+    KeInitializeTimer(&Context->Timer);
+    KeInitializeDpc(&Context->Dpc, MsfsTimeout, Context);
+    Irp->Tail.Overlay.DriverContext[0] = Context;
+
+    while (!NT_SUCCESS(IoCsqInsertIrpEx(&Fcb->CancelSafeQueue, Irp, &Context->CsqContext, Context)))
+    {
+        /* A message arrived in the meantime */
+        if (MsfsTryRead(Fcb, Irp, &Status))
+        {
+            MsfsDereferenceContext(Context);
+            break;
+        }
+    }
+
+    return STATUS_PENDING;
+}
+
+
 NTSTATUS DEFAULTAPI
 MsfsRead(PDEVICE_OBJECT DeviceObject,
          PIRP Irp)
@@ -24,120 +139,32 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
     PFILE_OBJECT FileObject;
     PMSFS_FCB Fcb;
     PMSFS_CCB Ccb;
-    PMSFS_MESSAGE Message;
-    KIRQL oldIrql;
-    ULONG Length;
-    ULONG LengthRead = 0;
-    PVOID Buffer;
-    LARGE_INTEGER Timeout;
-    PKTIMER Timer;
-    PMSFS_DPC_CTX Context;
-    PKDPC Dpc;
-    PLIST_ENTRY Entry;
+    LARGE_INTEGER TimeOut;
+    NTSTATUS Status;
+    KIRQL OldIrql;
 
     DPRINT("MsfsRead(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
 
-    IoStack = IoGetCurrentIrpStackLocation (Irp);
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
     FileObject = IoStack->FileObject;
     Fcb = (PMSFS_FCB)FileObject->FsContext;
     Ccb = (PMSFS_CCB)FileObject->FsContext2;
 
-    DPRINT("MailslotName: %wZ\n", &Fcb->Name);
+    /* reading is not permitted on client side, and the root has nothing to read */
+    if (Fcb == NULL || Fcb->ServerCcb != Ccb)
+        return MsfsComplete(Irp, STATUS_INVALID_PARAMETER, 0);
 
-    /* reading is not permitted on client side */
-    if (Fcb->ServerCcb != Ccb)
-    {
-        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
-        Irp->IoStatus.Information = 0;
+    if (MsfsTryRead(Fcb, Irp, &Status))
+        return Status;
 
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    KeAcquireSpinLock(&Fcb->QueueLock, &OldIrql);
+    TimeOut = Fcb->TimeOut;
+    KeReleaseSpinLock(&Fcb->QueueLock, OldIrql);
 
-        return STATUS_INVALID_PARAMETER;
-    }
+    if (TimeOut.QuadPart == 0)
+        return MsfsComplete(Irp, STATUS_IO_TIMEOUT, 0);
 
-    Length = IoStack->Parameters.Read.Length;
-    if (Irp->MdlAddress)
-        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
-    else
-        Buffer = Irp->UserBuffer;
-
-
-    KeAcquireSpinLock(&Fcb->MessageListLock, &oldIrql);
-    if (Fcb->MessageCount > 0)
-    {
-        /* A message is read whole: a smaller buffer fails and leaves it queued */
-        Message = CONTAINING_RECORD(Fcb->MessageListHead.Flink, MSFS_MESSAGE, MessageListEntry);
-        if (Message->Size > Length)
-        {
-            KeReleaseSpinLock(&Fcb->MessageListLock, oldIrql);
-
-            Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
-            Irp->IoStatus.Information = 0;
-            IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-            return STATUS_BUFFER_TOO_SMALL;
-        }
-
-        Entry = RemoveHeadList(&Fcb->MessageListHead);
-        Fcb->MessageCount--;
-        KeReleaseSpinLock(&Fcb->MessageListLock, oldIrql);
-
-        /* copy current message into buffer */
-        Message = CONTAINING_RECORD(Entry, MSFS_MESSAGE, MessageListEntry);
-        memcpy(Buffer, &Message->Buffer, Message->Size);
-        LengthRead = Message->Size;
-
-        ExFreePoolWithTag(Message, 'rFsM');
-
-        Irp->IoStatus.Status = STATUS_SUCCESS;
-        Irp->IoStatus.Information = LengthRead;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_SUCCESS;
-    }
-    else
-    {
-        KeReleaseSpinLock(&Fcb->MessageListLock, oldIrql);
-    }
-
-    Timeout = Fcb->TimeOut;
-    if (Timeout.HighPart == 0 && Timeout.LowPart == 0)
-    {
-        Irp->IoStatus.Status = STATUS_IO_TIMEOUT;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_IO_TIMEOUT;
-    }
-
-    Context = ExAllocatePoolWithTag(NonPagedPool, sizeof(MSFS_DPC_CTX), 'NFsM');
-    if (Context == NULL)
-    {
-        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    KeInitializeEvent(&Context->Event, SynchronizationEvent, FALSE);
-    IoCsqInsertIrp(&Fcb->CancelSafeQueue, Irp, &Context->CsqContext);
-    Timer = &Context->Timer;
-    Dpc = &Context->Dpc;
-    Context->Csq = &Fcb->CancelSafeQueue;
-    Irp->Tail.Overlay.DriverContext[0] = Context;
-
-    /* No timer for INFINITY_WAIT */
-    if (Timeout.QuadPart != -1)
-    {
-        KeInitializeTimer(Timer);
-        KeInitializeDpc(Dpc, MsfsTimeout, (PVOID)Context);
-        KeSetTimer(Timer, Timeout, Dpc);
-    }
-
-    IoMarkIrpPending(Irp);
-
-    return STATUS_PENDING;
+    return MsfsQueueRead(Fcb, Irp, TimeOut);
 }
 
 
@@ -150,84 +177,79 @@ MsfsWrite(PDEVICE_OBJECT DeviceObject,
     PMSFS_FCB Fcb;
     PMSFS_CCB Ccb;
     PMSFS_MESSAGE Message;
-    KIRQL oldIrql;
+    LARGE_INTEGER TimeOut;
+    BOOLEAN Empty;
+    NTSTATUS Status;
+    KIRQL OldIrql;
     ULONG Length;
-    PVOID Buffer;
-    PIRP CsqIrp;
-    PMSFS_DPC_CTX Context;
+    PVOID Buffer = NULL;
+    PIRP ReadIrp;
 
     DPRINT("MsfsWrite(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
 
-    IoStack = IoGetCurrentIrpStackLocation (Irp);
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
     FileObject = IoStack->FileObject;
     Fcb = (PMSFS_FCB)FileObject->FsContext;
     Ccb = (PMSFS_CCB)FileObject->FsContext2;
 
-    DPRINT("MailslotName: %wZ\n", &Fcb->Name);
-
     /* writing is not permitted on server side */
-    if (Fcb->ServerCcb == Ccb)
-    {
-        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
-        Irp->IoStatus.Information = 0;
-
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_INVALID_PARAMETER;
-    }
+    if (Fcb == NULL || Fcb->ServerCcb == Ccb)
+        return MsfsComplete(Irp, STATUS_INVALID_PARAMETER, 0);
 
     Length = IoStack->Parameters.Write.Length;
-    if (Irp->MdlAddress)
-        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
-    else
-        Buffer = Irp->UserBuffer;
+    if (Fcb->MaxMessageSize != 0 && Length > Fcb->MaxMessageSize)
+        return MsfsComplete(Irp, STATUS_INVALID_PARAMETER, 0);
 
-    DPRINT("Length: %lu Message: %s\n", Length, (PUCHAR)Buffer);
+    if (Length != 0)
+    {
+        Buffer = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+        if (Buffer == NULL)
+            return MsfsComplete(Irp, STATUS_INSUFFICIENT_RESOURCES, 0);
+    }
 
     /* Allocate new message */
-    Message = ExAllocatePoolWithTag(NonPagedPool,
-                                    sizeof(MSFS_MESSAGE) + Length,
-                                    'rFsM');
+    Message = ExAllocatePoolWithQuotaTag(NonPagedPool | POOL_QUOTA_FAIL_INSTEAD_OF_RAISE,
+                                         FIELD_OFFSET(MSFS_MESSAGE, Buffer) + (SIZE_T)Length,
+                                         'rFsM');
     if (Message == NULL)
-    {
-        Irp->IoStatus.Status = STATUS_NO_MEMORY;
-        Irp->IoStatus.Information = 0;
-
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_NO_MEMORY;
-    }
+        return MsfsComplete(Irp, STATUS_NO_MEMORY, 0);
 
     Message->Size = Length;
-    memcpy(&Message->Buffer, Buffer, Length);
+    RtlCopyMemory(Message->Buffer, Buffer, Length);
 
-    KeAcquireSpinLock(&Fcb->MessageListLock, &oldIrql);
+    KeAcquireSpinLock(&Fcb->QueueLock, &OldIrql);
+    if (Fcb->Closed)
+    {
+        KeReleaseSpinLock(&Fcb->QueueLock, OldIrql);
+        ExFreePoolWithTag(Message, 'rFsM');
+        return MsfsComplete(Irp, STATUS_FILE_FORCED_CLOSED, 0);
+    }
     InsertTailList(&Fcb->MessageListHead, &Message->MessageListEntry);
     Fcb->MessageCount++;
-    KeReleaseSpinLock(&Fcb->MessageListLock, oldIrql);
+    TimeOut = Fcb->TimeOut;
+    KeReleaseSpinLock(&Fcb->QueueLock, OldIrql);
 
-    CsqIrp = IoCsqRemoveNextIrp(&Fcb->CancelSafeQueue, NULL);
-    if (CsqIrp != NULL)
+    /* Give it to a read that waits. One with a small buffer fails, then it's the next one's turn */
+    for (;;)
     {
-        /* Get the context */
-        Context = CsqIrp->Tail.Overlay.DriverContext[0];
-        /* DPC was queued, wait for it to fail (IRP is ours) */
-        if (Fcb->TimeOut.QuadPart != -1 && !KeCancelTimer(&Context->Timer))
-        {
-            KeWaitForSingleObject(&Context->Event, Executive, KernelMode, FALSE, NULL);
-        }
+        KeAcquireSpinLock(&Fcb->QueueLock, &OldIrql);
+        Empty = IsListEmpty(&Fcb->MessageListHead);
+        KeReleaseSpinLock(&Fcb->QueueLock, OldIrql);
+        if (Empty)
+            break;
 
-        /* Free context & attempt read */
-        ExFreePoolWithTag(Context, 'NFsM');
-        MsfsRead(DeviceObject, CsqIrp);
+        ReadIrp = IoCsqRemoveNextIrp(&Fcb->CancelSafeQueue, NULL);
+        if (ReadIrp == NULL)
+            break;
+
+        MsfsStopTimer(ReadIrp);
+
+        /* Another read can have been faster */
+        if (!MsfsTryRead(Fcb, ReadIrp, &Status))
+            MsfsQueueRead(Fcb, ReadIrp, TimeOut);
     }
 
-    Irp->IoStatus.Status = STATUS_SUCCESS;
-    Irp->IoStatus.Information = Length;
-
-    IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-    return STATUS_SUCCESS;
+    return MsfsComplete(Irp, STATUS_SUCCESS, Length);
 }
 
 /* EOF */
