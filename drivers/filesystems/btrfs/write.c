@@ -4152,24 +4152,6 @@ NTSTATUS write_file2(device_extension* Vcb, PIRP Irp, LARGE_INTEGER offset, void
     if (!wait && no_cache)
         return STATUS_PENDING;
 
-    if (no_cache && !paging_io && FileObject->SectionObjectPointer->DataSectionObject) {
-        IO_STATUS_BLOCK iosb;
-
-        ExAcquireResourceExclusiveLite(fcb->Header.PagingIoResource, true);
-
-        CcFlushCache(FileObject->SectionObjectPointer, &offset, *length, &iosb);
-
-        if (!NT_SUCCESS(iosb.Status)) {
-            ExReleaseResourceLite(fcb->Header.PagingIoResource);
-            ERR("CcFlushCache returned %08lx\n", iosb.Status);
-            return iosb.Status;
-        }
-
-        paging_lock = true;
-
-        CcPurgeCacheSection(FileObject->SectionObjectPointer, &offset, *length, false);
-    }
-
     if (paging_io) {
         if (!ExAcquireResourceSharedLite(fcb->Header.PagingIoResource, wait)) {
             Status = STATUS_PENDING;
@@ -4206,6 +4188,21 @@ NTSTATUS write_file2(device_extension* Vcb, PIRP Irp, LARGE_INTEGER offset, void
     if (append) {
         offset = fcb->Header.FileSize;
         off64 = offset.QuadPart;
+    }
+
+    // with the lock held, so that no cached write can come between the flush and the purge
+    if (no_cache && !paging_io && FileObject->SectionObjectPointer->DataSectionObject) {
+        IO_STATUS_BLOCK iosb;
+
+        CcFlushCache(FileObject->SectionObjectPointer, &offset, *length, &iosb);
+
+        if (!NT_SUCCESS(iosb.Status)) {
+            ERR("CcFlushCache returned %08lx\n", iosb.Status);
+            Status = iosb.Status;
+            goto end;
+        }
+
+        CcPurgeCacheSection(FileObject->SectionObjectPointer, &offset, *length, false);
     }
 
     newlength = fcb->ads ? fcb->adsdata.Length : fcb->inode_item.st_size;

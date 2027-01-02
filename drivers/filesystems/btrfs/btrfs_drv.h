@@ -294,7 +294,6 @@ typedef struct _fcb {
     PKTHREAD lazy_writer_thread;
     ULONG atts;
     SHARE_ACCESS share_access;
-    LONG closing; // handles being closed that still flush the cache, protected by Header.Resource
     bool csum_loaded;
     LIST_ENTRY extents;
     ANSI_STRING reparse_xattr;

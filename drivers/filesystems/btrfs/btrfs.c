@@ -1525,6 +1525,10 @@ void send_notification_fileref(_In_ file_ref* fileref, _In_ ULONG filter_match, 
     USHORT name_offset;
     fcb* fcb = fileref->fcb;
 
+    // The file can have been deleted since the notification was queued
+    if (fileref->parent && !fileref->dc)
+        return;
+
     fn.Length = fn.MaximumLength = 0;
     Status = fileref_get_filename(fileref, &fn, NULL, &reqlen);
     if (Status != STATUS_BUFFER_OVERFLOW) {
@@ -2612,25 +2616,15 @@ static NTSTATUS __stdcall drv_cleanup(_In_ PDEVICE_OBJECT DeviceObject, _In_ PIR
                         if (!locked)
                             ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
 
-                        fcb->closing++;
-                        ExReleaseResourceLite(fcb->Header.Resource);
+                        locked = true;
 
                         CcFlushCache(FileObject->SectionObjectPointer, NULL, 0, &iosb);
 
                         if (!NT_SUCCESS(iosb.Status))
                             ERR("CcFlushCache returned %08lx\n", iosb.Status);
 
-                        if (!ExIsResourceAcquiredSharedLite(fcb->Header.PagingIoResource)) {
-                            ExAcquireResourceExclusiveLite(fcb->Header.PagingIoResource, true);
-                            ExReleaseResourceLite(fcb->Header.PagingIoResource);
-                        }
-
-                        ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
-                        locked = true;
-
-                        // The purge drops what was written since the flush. It can only come from
-                        // a handle that's still open, or that's being closed and will flush it.
-                        if (--fcb->closing == 0 && fcb->share_access.OpenCount == 0)
+                        // Nothing can have been written since, we have kept the lock
+                        if (NT_SUCCESS(iosb.Status) && fcb->share_access.OpenCount == 0)
                             CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, false);
 
                         TRACE("flushed cache on close (FileObject = %p, fcb = %p, AllocationSize = %I64x, FileSize = %I64x, ValidDataLength = %I64x)\n",

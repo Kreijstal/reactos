@@ -323,8 +323,14 @@ static NTSTATUS __stdcall fast_io_release_for_mod_write(PFILE_OBJECT FileObject,
 
 _Function_class_(FAST_IO_ACQUIRE_FOR_CCFLUSH)
 static NTSTATUS __stdcall fast_io_acquire_for_ccflush(PFILE_OBJECT FileObject, PDEVICE_OBJECT DeviceObject) {
-    UNUSED(FileObject);
+    fcb* fcb = FileObject->FsContext;
+
     UNUSED(DeviceObject);
+
+    // The writes of this flush need these locks. Taken by each write, when its pages are
+    // already locked, they'd deadlock with a flush by a thread that has them.
+    ExAcquireResourceSharedLite(&fcb->Vcb->tree_lock, true);
+    ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
 
     IoSetTopLevelIrp((PIRP)FSRTL_CACHE_TOP_LEVEL_IRP);
 
@@ -333,8 +339,12 @@ static NTSTATUS __stdcall fast_io_acquire_for_ccflush(PFILE_OBJECT FileObject, P
 
 _Function_class_(FAST_IO_RELEASE_FOR_CCFLUSH)
 static NTSTATUS __stdcall fast_io_release_for_ccflush(PFILE_OBJECT FileObject, PDEVICE_OBJECT DeviceObject) {
-    UNUSED(FileObject);
+    fcb* fcb = FileObject->FsContext;
+
     UNUSED(DeviceObject);
+
+    ExReleaseResourceLite(fcb->Header.Resource);
+    ExReleaseResourceLite(&fcb->Vcb->tree_lock);
 
     if (IoGetTopLevelIrp() == (PIRP)FSRTL_CACHE_TOP_LEVEL_IRP)
         IoSetTopLevelIrp(NULL);
