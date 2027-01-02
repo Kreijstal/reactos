@@ -554,7 +554,10 @@ Ext2ReadFile(IN PEXT2_IRP_CONTEXT IrpContext)
             ByteOffset = FileObject->CurrentByteOffset;
         }
 
-        if (Nocache && (ByteOffset.LowPart & (SECTOR_SIZE - 1) ||
+        /* After the last part of a file its position is rarely aligned: the next
+           read has to find the end of the file below */
+        if (Nocache && ByteOffset.QuadPart < Fcb->Header.FileSize.QuadPart &&
+            (ByteOffset.LowPart & (SECTOR_SIZE - 1) ||
                         Length & (SECTOR_SIZE - 1))) {
             Status = STATUS_INVALID_PARAMETER;
             DbgBreak();
