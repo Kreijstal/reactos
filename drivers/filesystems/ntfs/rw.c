@@ -720,6 +720,23 @@ NtfsFastIoRead(
     return Done;
 }
 
+/* Whether a read starts at or past the end of the file. FALSE too if that
+ * can't be told without waiting. */
+static
+BOOLEAN
+NtfsIsReadPastEnd(PNTFS_FCB Fcb,
+                  PLARGE_INTEGER Offset)
+{
+    BOOLEAN PastEnd;
+
+    if (!ExAcquireResourceSharedLite(&Fcb->MainResource, FALSE))
+        return FALSE;
+
+    PastEnd = (Offset->QuadPart >= Fcb->RFCB.FileSize.QuadPart);
+    ExReleaseResourceLite(&Fcb->MainResource);
+    return PastEnd;
+}
+
 NTSTATUS
 NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
 {
@@ -807,6 +824,16 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
                 IrpContext->Flags |= IRPCONTEXT_RETURN_PENDING;
                 Irp->IoStatus.Information = NT_SUCCESS(IoStatus.Status) ? IoStatus.Information : 0;
                 return IoStatus.Status;
+            }
+
+            /* The end of the file needs no cache either. Programs query the
+             * file position before they wait on the handle, which signals it:
+             * the result has to be there by then. */
+            if (NtfsIsReadPastEnd(Fcb, &ReadOffset))
+            {
+                IrpContext->Flags |= IRPCONTEXT_RETURN_PENDING;
+                Irp->IoStatus.Information = 0;
+                return STATUS_END_OF_FILE;
             }
 
             Status = NtfsLockUserBuffer(Irp, ReadLength, IoWriteAccess);

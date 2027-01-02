@@ -97,6 +97,7 @@ extern void func_ProtectThreads(void);
 extern void func_QueryPerformanceCounter(void);
 extern void func_QueueUserAPC(void);
 extern void func_RamDisk(void);
+extern void func_ReadPastEnd(void);
 extern void func_ReplaceFile(void);
 extern void func_ReplaceLink(void);
 extern void func_RetrievalPointers(void);
@@ -237,6 +238,7 @@ const struct test winetest_testlist[] =
     { "QueryPerformanceCounter",     func_QueryPerformanceCounter },
     { "QueueUserAPC",                func_QueueUserAPC },
     { "RamDisk",                     func_RamDisk },
+    { "ReadPastEnd",           func_ReadPastEnd },
     { "ReplaceFile",           func_ReplaceFile },
     { "ReplaceLink",           func_ReplaceLink },
     { "RetrievalPointers",           func_RetrievalPointers },
