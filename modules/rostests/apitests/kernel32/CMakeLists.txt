@@ -17,6 +17,7 @@ list(APPEND SOURCE
     CreateProcessWow64.c
     CreateRemoteThreadEx.c
     AppContainerPath.c
+    AppendRace.c
     CdRomMedia.c
     CommitTwice.c
     DebugActiveProcessStop.c
@@ -36,6 +37,7 @@ list(APPEND SOURCE
     ExecuteCopyView.c
     Ext2Control.c
     FiberActCtx.c
+    FileInUse.c
     EndedProcessMemory.c
     FindActCtxSectionStringW.c
     DeleteWhileEnum.c
@@ -60,6 +62,7 @@ list(APPEND SOURCE
     HeapLowMemory.c
     GetSystemWow64Directory.c
     GetVolumeInformation.c
+    HardLinkData.c
     HighestAddress.c
     HeapValidate.c
     ILOnlyImage.c
@@ -139,6 +142,7 @@ list(APPEND SOURCE
     WideCharToMultiByte.c
     Wow64Services.c
     WriteFile.c
+    WriteFiles.c
     XState.c
 )
 

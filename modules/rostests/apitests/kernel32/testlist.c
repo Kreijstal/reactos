@@ -3,6 +3,7 @@
 #include <apitest.h>
 
 extern void func_ActCtxWithXmlNamespaces(void);
+extern void func_AppendRace(void);
 extern void func_AppContainerPath(void);
 extern void func_CdRomMedia(void);
 extern void func_CommitTwice(void);
@@ -37,6 +38,7 @@ extern void func_ExceptionFpuState(void);
 extern void func_ExecuteCopyView(void);
 extern void func_Ext2Control(void);
 extern void func_FiberActCtx(void);
+extern void func_FileInUse(void);
 extern void func_EndedProcessMemory(void);
 extern void func_FindActCtxSectionStringW(void);
 extern void func_DeleteWhileEnum(void);
@@ -62,6 +64,7 @@ extern void func_HandleFlags(void);
 extern void func_HeapLowMemory(void);
 extern void func_GetSystemWow64Directory(void);
 extern void func_GetVolumeInformation(void);
+extern void func_HardLinkData(void);
 extern void func_HeapValidate(void);
 extern void func_HighestAddress(void);
 extern void func_TlsFree(void);
@@ -138,12 +141,14 @@ extern void func_VirtualFreeHoles(void);
 extern void func_ViewProtection(void);
 extern void func_VirtualUnlock(void);
 extern void func_WideCharToMultiByte(void);
+extern void func_WriteFiles(void);
 extern void func_Wow64Services(void);
 extern void func_XState(void);
 
 const struct test winetest_testlist[] =
 {
     { "ActCtxWithXmlNamespaces",     func_ActCtxWithXmlNamespaces },
+    { "AppendRace",                  func_AppendRace },
     { "AppContainerPath",            func_AppContainerPath },
     { "CdRomMedia",                  func_CdRomMedia },
     { "CommitTwice",                 func_CommitTwice },
@@ -178,6 +183,7 @@ const struct test winetest_testlist[] =
     { "ExecuteCopyView", func_ExecuteCopyView },
     { "Ext2Control",                 func_Ext2Control },
     { "FiberActCtx",                 func_FiberActCtx },
+    { "FileInUse",                   func_FileInUse },
     { "EndedProcessMemory",          func_EndedProcessMemory },
     { "FindActCtxSectionStringW",    func_FindActCtxSectionStringW },
     { "DeleteWhileEnum",             func_DeleteWhileEnum },
@@ -203,6 +209,7 @@ const struct test winetest_testlist[] =
     { "HeapLowMemory",               func_HeapLowMemory },
     { "GetSystemWow64Directory",     func_GetSystemWow64Directory },
     { "GetVolumeInformation",        func_GetVolumeInformation },
+    { "HardLinkData",                func_HardLinkData },
     { "HeapValidate",                func_HeapValidate },
     { "HighestAddress",              func_HighestAddress },
     { "TlsFree",                     func_TlsFree },
@@ -279,6 +286,7 @@ const struct test winetest_testlist[] =
     { "ViewProtection",               func_ViewProtection },
     { "VirtualUnlock",               func_VirtualUnlock },
     { "WideCharToMultiByte",         func_WideCharToMultiByte },
+    { "WriteFiles",                  func_WriteFiles },
     { "Wow64Services",               func_Wow64Services },
     { "XState",                      func_XState },
     { 0, 0 }
