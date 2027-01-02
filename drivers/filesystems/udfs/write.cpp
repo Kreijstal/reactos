@@ -661,6 +661,15 @@ UDFCommonWrite(
                     UDFAcquireResourceExclusive(&(NtReqFcb->PagingIoResource), TRUE );
                     PtrResourceAcquired2 = &(NtReqFcb->PagingIoResource);
                 }
+
+                // Another write or a change of the size can have come first
+                // while we had no lock: look at the sizes again
+                if (WriteToEOF) {
+                    ByteOffset = NtReqFcb->CommonFCBHeader.FileSize;
+                }
+                OldVDL = NtReqFcb->CommonFCBHeader.ValidDataLength.QuadPart;
+                ZeroBlock = (ByteOffset.QuadPart > OldVDL);
+                ExtendFS = (ByteOffset.QuadPart + TruncatedLength > NtReqFcb->CommonFCBHeader.FileSize.QuadPart);
                 AdPrint(("      PagingIoRes Ok, Resizing...\n"));
 
                 if(ExtendFS) {
