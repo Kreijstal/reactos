@@ -369,16 +369,18 @@ FsRtlCopyWrite(IN PFILE_OBJECT FileObject,
          */
         if ((FileObject->PrivateCacheMap != NULL) &&
             (FcbHeader->IsFastIoPossible != FastIoIsNotPossible) &&
+            (FcbHeader->AllocationSize.HighPart == 0) &&
             (FcbHeader->AllocationSize.LowPart >= NewSize.LowPart) &&
             (Offset.LowPart < FcbHeader->ValidDataLength.LowPart + 0x2000) &&
             !b_4GB)
         {
-            /* If we are extending past the file size, we need to
-             * release the lock and acquire it exclusively, because
-             * we are going to need to update the FcbHeader.
+            /* The file can have become shorter before we got the lock. If we
+             * are extending past the valid data now, we need to release the
+             * lock and acquire it exclusively, because we are going to need
+             * to update the FcbHeader.
              */
             if (ResourceAcquiredShared &&
-                (NewSize.LowPart > FcbHeader->ValidDataLength.LowPart + 0x2000))
+                (NewSize.LowPart > FcbHeader->ValidDataLength.LowPart))
             {
                 /* Then we need to acquire the resource exclusive */
                 ExReleaseResourceLite(FcbHeader->Resource);
@@ -397,6 +399,7 @@ FsRtlCopyWrite(IN PFILE_OBJECT FileObject,
                     (FcbHeader->IsFastIoPossible != FastIoIsNotPossible) &&
                     (FcbHeader->AllocationSize.LowPart >= NewSize.LowPart) &&
                     (FcbHeader->AllocationSize.HighPart == 0) &&
+                    (Offset.LowPart < FcbHeader->ValidDataLength.LowPart + 0x2000) &&
                     !b_4GB)
                 {
                     /* Do nothing? */
@@ -613,7 +616,8 @@ FsRtlCopyWrite(IN PFILE_OBJECT FileObject,
                 /* Recheck the above points since we released and reacquire the lock */
                 if ((FileObject->PrivateCacheMap != NULL) &&
                     (FcbHeader->IsFastIoPossible != FastIoIsNotPossible) &&
-                    (FcbHeader->AllocationSize.QuadPart > NewSize.QuadPart))
+                    (FcbHeader->ValidDataLength.QuadPart + 0x2000 > Offset.QuadPart) &&
+                    (FcbHeader->AllocationSize.QuadPart >= NewSize.QuadPart))
                 {
                     /* Do nothing */
                 }
