@@ -123,6 +123,7 @@ KMT_TESTFUNC Test_KeInterruptAffinity;
 KMT_TESTFUNC Test_KeNmi;
 KMT_TESTFUNC Test_KeIpi;
 KMT_TESTFUNC Test_KeMutex;
+KMT_TESTFUNC Test_KePriorityRace;
 KMT_TESTFUNC Test_KeProcessor;
 KMT_TESTFUNC Test_KeProcessorGroup;
 KMT_TESTFUNC Test_KeProcessorSwitch;
@@ -369,6 +370,7 @@ const KMT_TEST TestList[] =
     { "KeIpi",                              Test_KeIpi },
     { "KeIrql",                             Test_KeIrql },
     { "KeMutex",                            Test_KeMutex },
+    { "KePriorityRace",                     Test_KePriorityRace },
     { "-KeProcessor",                       Test_KeProcessor },
     { "KeProcessorGroup",                   Test_KeProcessorGroup },
     { "KeProcessorSwitch",                  Test_KeProcessorSwitch },

@@ -182,6 +182,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeNmi.c
     ntos_ke/KeIrql.c
     ntos_ke/KeMutex.c
+    ntos_ke/KePriorityRace.c
     ntos_ke/KeProcessor.c
     ntos_ke/KeProcessorGroup.c
     ntos_ke/KeProcessorSwitch.c
