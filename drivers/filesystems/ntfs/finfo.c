@@ -3707,6 +3707,7 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
      * rely on under DirResource. Take it first, the same order create does. */
     NeedDirResource = (FileInformationClass == FileRenameInformation ||
                        FileInformationClass == FileRenameInformationEx ||
+                       (ULONG)FileInformationClass == FileLinkInformationEx ||
                        FileInformationClass == FileLinkInformation);
     if (NeedDirResource &&
         !ExAcquireResourceExclusiveLite(&DeviceExt->DirResource,
@@ -3845,9 +3846,18 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
             break;
 
         case FileLinkInformation:
+        case FileLinkInformationEx:
             if (BufferLength < FIELD_OFFSET(FILE_LINK_INFORMATION, FileName))
             {
                 Status = STATUS_INFO_LENGTH_MISMATCH;
+                break;
+            }
+
+            /* The flags are those of a rename; replacing an open file is not supported */
+            if ((ULONG)FileInformationClass == FileLinkInformationEx &&
+                (((PFILE_RENAME_INFORMATION)SystemBuffer)->Flags & ~FILE_RENAME_REPLACE_IF_EXISTS))
+            {
+                Status = STATUS_INVALID_PARAMETER;
                 break;
             }
 

@@ -83,6 +83,7 @@ UCHAR IopSetOperationLength[FileMaximumInformation] =
      * delete-disposition class.  The Win7/Win8/8.1 set classes are not
      * handled and stay zero. */
     [FileDispositionInformationEx] = sizeof(FILE_DISPOSITION_INFORMATION_EX),
+    [FileLinkInformationEx] = sizeof(FILE_LINK_INFORMATION),
 #endif
 };
 

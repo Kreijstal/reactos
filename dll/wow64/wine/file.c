@@ -767,7 +767,11 @@ NTSTATUS WINAPI wow64_NtSetInformationFile(UINT *args)
             GetFileRedirect(&attr);
             size = offsetof(FILE_RENAME_INFORMATION, FileName[name.Length/sizeof(WCHAR)]);
             info = Wow64AllocateTemp(size);
+#ifdef __REACTOS__
+            info->Flags = info32->Flags; /* All of them for the Ex classes; the memory isn't cleared */
+#else
             info->ReplaceIfExists = info32->Flags;
+#endif
             info->RootDirectory   = attr.RootDirectory;
             info->FileNameLength  = name.Length;
             memcpy(info->FileName, name.Buffer, info->FileNameLength);

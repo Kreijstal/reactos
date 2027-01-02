@@ -3978,11 +3978,7 @@ NTSTATUS __stdcall drv_set_information(IN PDEVICE_OBJECT DeviceObject, IN PIRP I
     }
 
     if (fcb != Vcb->dummy_fcb && is_subvol_readonly(fcb->subvol, Irp) && IrpSp->Parameters.SetFile.FileInformationClass != FilePositionInformation &&
-#ifndef __REACTOS__
         (fcb->inode != SUBVOL_ROOT_INODE || (IrpSp->Parameters.SetFile.FileInformationClass != FileBasicInformation && IrpSp->Parameters.SetFile.FileInformationClass != FileRenameInformation && IrpSp->Parameters.SetFile.FileInformationClass != FileRenameInformationEx))) {
-#else
-        (fcb->inode != SUBVOL_ROOT_INODE || (IrpSp->Parameters.SetFile.FileInformationClass != FileBasicInformation && IrpSp->Parameters.SetFile.FileInformationClass != FileRenameInformation))) {
-#endif
         Status = STATUS_ACCESS_DENIED;
         goto end;
     }
@@ -4100,7 +4096,6 @@ NTSTATUS __stdcall drv_set_information(IN PDEVICE_OBJECT DeviceObject, IN PIRP I
             break;
         }
 
-#ifndef __REACTOS__
 #ifndef _MSC_VER
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wswitch"
@@ -4110,11 +4105,14 @@ NTSTATUS __stdcall drv_set_information(IN PDEVICE_OBJECT DeviceObject, IN PIRP I
             Status = set_rename_information(Vcb, Irp, IrpSp->FileObject, IrpSp->Parameters.SetFile.FileObject, true);
             break;
 
+#if (NTDDI_VERSION >= NTDDI_WIN10)
         case FileLinkInformationEx:
             TRACE("FileLinkInformationEx\n");
             Status = set_link_information(Vcb, Irp, IrpSp->FileObject, IrpSp->Parameters.SetFile.FileObject, true);
             break;
+#endif
 
+#ifndef __REACTOS__
         case FileCaseSensitiveInformation:
             TRACE("FileCaseSensitiveInformation\n");
 
@@ -4131,9 +4129,10 @@ NTSTATUS __stdcall drv_set_information(IN PDEVICE_OBJECT DeviceObject, IN PIRP I
             WARN("unimplemented FileInformationClass FileStorageReserveIdInformation\n");
             break;
 
+#endif // __REACTOS__
+
 #ifndef _MSC_VER
 #pragma GCC diagnostic pop
-#endif
 #endif
 
         default:

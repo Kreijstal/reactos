@@ -8,6 +8,7 @@
 #if (NTDDI_VERSION < NTDDI_WIN8)
 #define FileDispositionInformationEx ((FILE_INFORMATION_CLASS)64)
 #define FileRenameInformationEx ((FILE_INFORMATION_CLASS)65)
+#define FileLinkInformationEx ((FILE_INFORMATION_CLASS)72)
 #endif
 
 #if (NTDDI_VERSION < NTDDI_WIN10)

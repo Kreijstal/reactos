@@ -94,6 +94,7 @@ list(APPEND SOURCE
     QueryPerformanceCounter.c
     QueueUserAPC.c
     RamDisk.c
+    ReplaceFile.c
     RetrievalPointers.c
     ReadFile.c
     RenameShortName.c

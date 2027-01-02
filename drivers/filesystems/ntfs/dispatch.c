@@ -78,6 +78,7 @@ NtfsReadOnlyMutation(PNTFS_IRP_CONTEXT Context)
                 case FileEndOfFileInformation:
                 case FileValidDataLengthInformation:
                 case FileLinkInformation:
+                case FileLinkInformationEx:
                 case FileDispositionInformation:
                 case FileDispositionInformationEx:
                 case FileRenameInformation:

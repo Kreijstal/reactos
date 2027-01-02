@@ -960,8 +960,13 @@ IopOpenLinkOrRenameTarget(OUT PHANDLE Handle,
      * Target exists and we're allowed to overwrite it
      */
     Stack = IoGetNextIrpStackLocation(Irp);
-    if (Stack->Parameters.SetFile.FileInformationClass == FileLinkInformation &&
-        !RenameInfo->ReplaceIfExists &&
+    if (((Stack->Parameters.SetFile.FileInformationClass == FileLinkInformation &&
+          !RenameInfo->ReplaceIfExists)
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+         || (Stack->Parameters.SetFile.FileInformationClass == FileLinkInformationEx &&
+             !(RenameInfo->Flags & FILE_RENAME_REPLACE_IF_EXISTS))
+#endif
+        ) &&
         IoStatusBlock.Information == FILE_EXISTS)
     {
         ObCloseHandle(TargetHandle, KernelMode);
@@ -4148,6 +4153,9 @@ NtSetInformationFile(IN HANDLE FileHandle,
     else if (FileInformationClass == FileRenameInformation ||
              FileInformationClass == FileRenameInformationEx ||
              FileInformationClass == FileLinkInformation ||
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+             FileInformationClass == FileLinkInformationEx ||
+#endif
              FileInformationClass == FileMoveClusterInformation)
     {
         /* Get associated information */
@@ -4169,10 +4177,15 @@ NtSetInformationFile(IN HANDLE FileHandle,
             }
             else
             {
+                BOOLEAN Extended = (FileInformationClass == FileRenameInformationEx);
+
+#if (NTDDI_VERSION >= NTDDI_WIN10)
+                if (FileInformationClass == FileLinkInformationEx)
+                    Extended = TRUE;
+#endif
                 StackPtr->Parameters.SetFile.ReplaceIfExists =
-                    FileInformationClass == FileRenameInformationEx ?
-                    BooleanFlagOn(RenameInfo->Flags, FILE_RENAME_REPLACE_IF_EXISTS) :
-                    RenameInfo->ReplaceIfExists;
+                    Extended ? BooleanFlagOn(RenameInfo->Flags, FILE_RENAME_REPLACE_IF_EXISTS) :
+                               RenameInfo->ReplaceIfExists;
             }
 
             /* If we got fully path OR relative target, attempt a parent directory open */

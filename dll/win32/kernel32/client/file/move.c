@@ -1274,6 +1274,17 @@ ReplaceFileW(
     Rename->FileNameLength = OriginalName.Length;
     RtlCopyMemory(Rename->FileName, OriginalName.Buffer, OriginalName.Length);
     Status = NtSetInformationFile(Replacement, &IoStatus, Rename, RenameLength, FileRenameInformationEx);
+    if (Status == STATUS_INVALID_PARAMETER || Status == STATUS_INVALID_INFO_CLASS ||
+        Status == STATUS_INVALID_DEVICE_REQUEST || Status == STATUS_NOT_IMPLEMENTED ||
+        Status == STATUS_NOT_SUPPORTED)
+    {
+        /* FAT and others only know the old request, which doesn't replace a file that is open */
+        NtClose(Original);
+        Original = NULL;
+        Rename->Flags = 0;
+        Rename->ReplaceIfExists = TRUE;
+        Status = NtSetInformationFile(Replacement, &IoStatus, Rename, RenameLength, FileRenameInformation);
+    }
     if (!NT_SUCCESS(Status))
         goto NtError;
     Ret = TRUE;
