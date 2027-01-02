@@ -33,6 +33,8 @@ MACRO(DEFINE_NTUSER_PFN_THUNK, Index)
     ALIGN 16
     RtlpNtUserPfnDispatch&Index:
         jmp dword ptr _RtlpNtUserPfns[Index * 4]
+        /* The padding Windows has: lea esp, [esp]; lea ecx, [ecx] */
+        .byte HEX(8D), HEX(A4), HEX(24), 0, 0, 0, 0, HEX(8D), HEX(49), 0
 ENDM
 
 #elif defined(_M_AMD64)
@@ -41,6 +43,8 @@ MACRO(DEFINE_NTUSER_PFN_THUNK, Index)
     ALIGN 16
     RtlpNtUserPfnDispatch&Index:
         jmp qword ptr RtlpNtUserPfns[rip + Index * 8]
+        /* The padding Windows has: nop word ptr [rax + rax] */
+        .byte HEX(66), HEX(66), HEX(0F), HEX(1F), HEX(84), 0, 0, 0, 0, 0
 ENDM
 
 #elif defined(_M_ARM)
