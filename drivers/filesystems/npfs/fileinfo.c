@@ -36,6 +36,12 @@ NpSetPipeInfo(IN PNP_FCB Fcb,
     PNP_DATA_QUEUE ReadQueue, WriteQueue;
     PAGED_CODE();
 
+    if (Buffer->ReadMode > FILE_PIPE_MESSAGE_MODE ||
+        Buffer->CompletionMode > FILE_PIPE_COMPLETE_OPERATION)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
     if (Buffer->ReadMode == FILE_PIPE_MESSAGE_MODE && Fcb->NamedPipeType == FILE_PIPE_BYTE_STREAM_TYPE)
     {
         return STATUS_INVALID_PARAMETER;
