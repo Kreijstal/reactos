@@ -47,6 +47,20 @@ target_compile_definitions(cclazywriterace_drv PRIVATE KMT_STANDALONE_DRIVER)
 add_rostests_file(TARGET cclazywriterace_drv)
 
 #
+# CcFastWriteRace
+#
+list(APPEND CCFASTWRITERACE_DRV_SOURCE
+    ../kmtest_drv/kmtest_standalone.c
+    CcFastWriteRace_drv.c)
+
+add_library(ccfastwriterace_drv MODULE ${CCFASTWRITERACE_DRV_SOURCE})
+set_module_type(ccfastwriterace_drv kernelmodedriver)
+target_link_libraries(ccfastwriterace_drv kmtest_printf ${PSEH_LIB})
+add_importlibs(ccfastwriterace_drv ntoskrnl hal)
+target_compile_definitions(ccfastwriterace_drv PRIVATE KMT_STANDALONE_DRIVER)
+add_rostests_file(TARGET ccfastwriterace_drv)
+
+#
 # CcFlushPinned
 #
 list(APPEND CCFLUSHPINNED_DRV_SOURCE

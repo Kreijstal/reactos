@@ -8,6 +8,7 @@
 
 KMT_TESTFUNC Test_CcCopyRead;
 KMT_TESTFUNC Test_CcCopyWrite;
+KMT_TESTFUNC Test_CcFastWriteRace;
 KMT_TESTFUNC Test_CcFlushPinned;
 KMT_TESTFUNC Test_CcLazyWriteRace;
 KMT_TESTFUNC Test_CcLazyWriteRefuse;
@@ -123,6 +124,7 @@ const KMT_TEST TestList[] =
 {
     { "-CcCopyRead",                   Test_CcCopyRead },   // TODO: Crashes on TestWHS
     { "-CcCopyWrite",                  Test_CcCopyWrite },  // TODO: Crashes on TestWHS
+    { "CcFastWriteRace",               Test_CcFastWriteRace },
     { "CcFlushPinned",                 Test_CcFlushPinned },
     { "-CcLazyWriteRace",              Test_CcLazyWriteRace }, // Reproduces ASSERT(Vacb->Dirty) lazy-writer/CcFlushCache race; bugchecks on a buggy kernel
     { "CcLazyWriteRefuse",             Test_CcLazyWriteRefuse },
