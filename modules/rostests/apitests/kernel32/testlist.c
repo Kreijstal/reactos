@@ -145,6 +145,7 @@ extern void func_ViewProtection(void);
 extern void func_VirtualUnlock(void);
 extern void func_WideCharToMultiByte(void);
 extern void func_WriteFiles(void);
+extern void func_WriteFromView(void);
 extern void func_Wow64Services(void);
 extern void func_WriteFile(void);
 extern void func_XState(void);
@@ -294,6 +295,7 @@ const struct test winetest_testlist[] =
     { "VirtualUnlock",               func_VirtualUnlock },
     { "WideCharToMultiByte",         func_WideCharToMultiByte },
     { "WriteFiles",                  func_WriteFiles },
+    { "WriteFromView",               func_WriteFromView },
     { "Wow64Services",               func_Wow64Services },
     { "WriteFile",                     func_WriteFile },
     { "XState",                      func_XState },

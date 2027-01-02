@@ -144,6 +144,7 @@ list(APPEND SOURCE
     Wow64Services.c
     WriteFile.c
     WriteFiles.c
+    WriteFromView.c
     XState.c
 )
 
