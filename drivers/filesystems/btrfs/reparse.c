@@ -479,6 +479,58 @@ end:
     return Status;
 }
 
+// Checks that a file has a reparse point, and the one that a request to delete it names
+static NTSTATUS match_reparse_point(fcb* fcb, ccb* ccb, REPARSE_DATA_BUFFER* rdb, DWORD buflen) {
+    NTSTATUS Status;
+    uint8_t existing[REPARSE_GUID_DATA_BUFFER_HEADER_SIZE];
+    ULONG length = 0, tag;
+
+    if (fcb->type == BTRFS_TYPE_SYMLINK) {
+        tag = IO_REPARSE_TAG_SYMLINK;
+
+        if (ccb->lxss && rdb->ReparseTag == IO_REPARSE_TAG_LX_SYMLINK)
+            tag = IO_REPARSE_TAG_LX_SYMLINK;
+    } else {
+        if (!(fcb->atts & FILE_ATTRIBUTE_REPARSE_POINT))
+            return STATUS_NOT_A_REPARSE_POINT;
+
+        if (fcb->type == BTRFS_TYPE_DIRECTORY) {
+            if (fcb->reparse_xattr.Buffer) {
+                length = min(fcb->reparse_xattr.Length, sizeof(existing));
+                RtlCopyMemory(existing, fcb->reparse_xattr.Buffer, length);
+            }
+        } else if (fcb->type == BTRFS_TYPE_FILE) {
+            Status = read_file(fcb, existing, 0, sizeof(existing), &length, NULL);
+            if (!NT_SUCCESS(Status) && Status != STATUS_END_OF_FILE) {
+                ERR("read_file returned %08lx\n", Status);
+                return Status;
+            }
+        } else
+            return STATUS_NOT_A_REPARSE_POINT;
+
+        if (length < sizeof(ULONG))
+            return STATUS_NOT_A_REPARSE_POINT;
+
+        RtlCopyMemory(&tag, existing, sizeof(ULONG));
+    }
+
+    if (rdb->ReparseTag != tag)
+        return STATUS_IO_REPARSE_TAG_MISMATCH;
+
+    // the owner of any other tag is known by the GUID
+    if (!IsReparseTagMicrosoft(tag)) {
+        if (buflen != REPARSE_GUID_DATA_BUFFER_HEADER_SIZE)
+            return STATUS_IO_REPARSE_DATA_INVALID;
+
+        if (length < sizeof(existing) ||
+            RtlCompareMemory(existing + offsetof(REPARSE_GUID_DATA_BUFFER, ReparseGuid),
+                             &((REPARSE_GUID_DATA_BUFFER*)rdb)->ReparseGuid, sizeof(GUID)) != sizeof(GUID))
+            return STATUS_REPARSE_ATTRIBUTE_CONFLICT;
+    }
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS delete_reparse_point(PIRP Irp) {
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
     PFILE_OBJECT FileObject = IrpSp->FileObject;
@@ -513,7 +565,7 @@ NTSTATUS delete_reparse_point(PIRP Irp) {
         return STATUS_INVALID_PARAMETER;
     }
 
-    if (Irp->RequestorMode == UserMode && !(ccb->access & FILE_WRITE_ATTRIBUTES)) {
+    if (Irp->RequestorMode == UserMode && !(ccb->access & (FILE_WRITE_ATTRIBUTES | FILE_WRITE_DATA))) {
         WARN("insufficient privileges\n");
         return STATUS_ACCESS_DENIED;
     }
@@ -528,15 +580,15 @@ NTSTATUS delete_reparse_point(PIRP Irp) {
     ExAcquireResourceSharedLite(&fcb->Vcb->tree_lock, true);
     ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);
 
-    if (buflen < offsetof(REPARSE_DATA_BUFFER, GenericReparseBuffer.DataBuffer)) {
-        ERR("buffer was too short\n");
-        Status = STATUS_INVALID_PARAMETER;
+    if (!rdb || (buflen != REPARSE_DATA_BUFFER_HEADER_SIZE && buflen != REPARSE_GUID_DATA_BUFFER_HEADER_SIZE)) {
+        WARN("buffer had the wrong size\n");
+        Status = STATUS_IO_REPARSE_DATA_INVALID;
         goto end;
     }
 
     if (rdb->ReparseDataLength > 0) {
         WARN("rdb->ReparseDataLength was not zero\n");
-        Status = STATUS_INVALID_PARAMETER;
+        Status = STATUS_IO_REPARSE_DATA_INVALID;
         goto end;
     }
 
@@ -546,13 +598,20 @@ NTSTATUS delete_reparse_point(PIRP Irp) {
         goto end;
     }
 
+    Status = match_reparse_point(fcb, ccb, rdb, buflen);
+    if (!NT_SUCCESS(Status)) {
+        WARN("match_reparse_point returned %08lx\n", Status);
+        goto end;
+    }
+
     if (fcb->type == BTRFS_TYPE_SYMLINK) {
         LARGE_INTEGER time;
         BTRFS_TIME now;
 
-        if (rdb->ReparseTag != IO_REPARSE_TAG_SYMLINK) {
-            WARN("reparse tag was not IO_REPARSE_TAG_SYMLINK\n");
-            Status = STATUS_INVALID_PARAMETER;
+        // the data is the path of the target
+        Status = truncate_file(fcb, 0, Irp, &rollback);
+        if (!NT_SUCCESS(Status)) {
+            ERR("truncate_file returned %08lx\n", Status);
             goto end;
         }
 
@@ -588,8 +647,6 @@ NTSTATUS delete_reparse_point(PIRP Irp) {
         LARGE_INTEGER time;
         BTRFS_TIME now;
 
-        // FIXME - do we need to check that the reparse tags match?
-
         Status = truncate_file(fcb, 0, Irp, &rollback);
         if (!NT_SUCCESS(Status)) {
             ERR("truncate_file returned %08lx\n", Status);
@@ -619,8 +676,6 @@ NTSTATUS delete_reparse_point(PIRP Irp) {
     } else if (fcb->type == BTRFS_TYPE_DIRECTORY) {
         LARGE_INTEGER time;
         BTRFS_TIME now;
-
-        // FIXME - do we need to check that the reparse tags match?
 
         fcb->atts &= ~FILE_ATTRIBUTE_REPARSE_POINT;
         fcb->atts_changed = true;
