@@ -907,7 +907,8 @@ NtfsRead(PNTFS_IRP_CONTEXT IrpContext)
     }
     if (NT_SUCCESS(Status))
     {
-        if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+        /* The file pointer belongs to the program: a page fault on a view must not move it */
+        if ((FileObject->Flags & FO_SYNCHRONOUS_IO) && !(Irp->Flags & IRP_PAGING_IO))
         {
             FileObject->CurrentByteOffset.QuadPart =
                 ReadOffset.QuadPart + ReturnedReadLength;
@@ -1849,7 +1850,7 @@ WriteDone:
     // was the write successful?
     if (NT_SUCCESS(Status))
     {
-        if (FileObject->Flags & FO_SYNCHRONOUS_IO)
+        if ((FileObject->Flags & FO_SYNCHRONOUS_IO) && !(IrpContext->Irp->Flags & IRP_PAGING_IO))
         {
             // advance the file pointer
             FileObject->CurrentByteOffset.QuadPart = ByteOffset.QuadPart + ReturnedWriteLength;
