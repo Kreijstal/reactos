@@ -52,3 +52,27 @@ int Ext2CheckFileAccess(PEXT2_VCB Vcb, PEXT2_MCB Mcb, int attempt)
 {
     return Ext2CheckInodeAccess(Vcb, &Mcb->Inode, attempt);
 }
+
+/* Attributes of a file as far as its inode tells them */
+ULONG Ext2InodeAttributes(PEXT2_VCB Vcb, struct inode *in)
+{
+    ULONG Attributes = 0;
+
+    if (S_ISLNK(in->i_mode)) {
+        return FILE_ATTRIBUTE_REPARSE_POINT;
+    }
+
+    if (S_ISDIR(in->i_mode)) {
+        Attributes = FILE_ATTRIBUTE_DIRECTORY;
+    } else if (S_ISREG(in->i_mode)) {
+        /* nobody has recorded a backup of it */
+        Attributes = FILE_ATTRIBUTE_ARCHIVE;
+    }
+
+    if (!Ext2IsOwnerWritable(in->i_mode) ||
+        !Ext2CheckInodeAccess(Vcb, in, Ext2FileCanWrite)) {
+        Attributes |= FILE_ATTRIBUTE_READONLY;
+    }
+
+    return Attributes;
+}

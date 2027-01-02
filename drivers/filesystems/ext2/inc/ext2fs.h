@@ -963,6 +963,32 @@ struct _EXT2_MCB {
 #define IsZoneInited(Mcb)       IsFlagOn((Mcb)->Flags, MCB_ZONE_INITED)
 #define IsMcbSpecialFile(Mcb)   IsFlagOn((Mcb)->Flags, MCB_TYPE_SPECIAL)
 #define IsMcbRoot(Mcb)          ((Mcb)->Inode.i_ino == EXT2_ROOT_INO)
+/* Classes and flags that the headers of older Windows versions lack */
+#define EXT2_FileDispositionInformationEx   64
+#define EXT2_FileRenameInformationEx        65
+#define EXT2_FileLinkInformationEx          72
+#if (NTDDI_VERSION < NTDDI_WIN10)
+typedef struct _FILE_DISPOSITION_INFORMATION_EX {
+    ULONG Flags;
+} FILE_DISPOSITION_INFORMATION_EX, *PFILE_DISPOSITION_INFORMATION_EX;
+
+#define FILE_DISPOSITION_DO_NOT_DELETE              0x00000000
+#define FILE_DISPOSITION_DELETE                     0x00000001
+#define FILE_DISPOSITION_POSIX_SEMANTICS            0x00000002
+#define FILE_DISPOSITION_FORCE_IMAGE_SECTION_CHECK  0x00000004
+#define FILE_DISPOSITION_ON_CLOSE                   0x00000008
+#define FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE  0x00000010
+#endif
+#define EXT2_RENAME_IGNORE_READONLY         0x00000040
+/* replace, hints about the storage reserve and the pinned state, ignore read-only */
+#define EXT2_RENAME_KNOWN_FLAGS             0x0000007D
+
+/* the attributes a program can set; of these only FILE_ATTRIBUTE_READONLY is stored on disk */
+#define EXT2_SETTABLE_ATTRIBUTES    (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | \
+                                     FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE | \
+                                     FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_OFFLINE | \
+                                     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)
+
 #define IsMcbReadonly(Mcb)      IsFlagOn((Mcb)->FileAttr, FILE_ATTRIBUTE_READONLY)
 #define IsMcbDirectory(Mcb)     IsFlagOn((Mcb)->FileAttr, FILE_ATTRIBUTE_DIRECTORY)
 #define IsFileDeleted(Mcb)      IsFlagOn((Mcb)->Flags, MCB_FILE_DELETED)
@@ -1033,6 +1059,7 @@ typedef struct _EXT2_CCB {
 #define CCB_LAST_WRITE_UPDATED      0x00000004
 #define CCB_OPEN_REPARSE_POINT      0x00000008
 #define CCB_DELETE_ON_CLOSE         0x00000010
+#define CCB_DELETE_SYMLINK          0x00000020  /* delete the link the file was opened through */
 
 #define CCB_ALLOW_EXTENDED_DASD_IO  0x80000000
 
@@ -1201,6 +1228,7 @@ typedef struct _EXT2_FILLDIR_CONTEXT {
 
 int Ext2CheckInodeAccess(PEXT2_VCB Vcb, struct inode *in, int attempt);
 int Ext2CheckFileAccess (PEXT2_VCB Vcb, PEXT2_MCB Mcb, int attempt);
+ULONG Ext2InodeAttributes(PEXT2_VCB Vcb, struct inode *in);
 
 //
 // Block.c
@@ -1421,7 +1449,8 @@ Ext2SupersedeOrOverWriteFile(
     IN PEXT2_VCB         Vcb,
     IN PEXT2_FCB         Fcb,
     IN PLARGE_INTEGER    AllocationSize,
-    IN ULONG             Disposition
+    IN ULONG             Disposition,
+    IN ULONG             FileAttributes
 );
 
 //
@@ -2398,7 +2427,8 @@ Ext2IsFileRemovable(
     IN PEXT2_IRP_CONTEXT    IrpContext,
     IN PEXT2_VCB            Vcb,
     IN PEXT2_FCB            Fcb,
-    IN PEXT2_CCB            Ccb
+    IN PEXT2_CCB            Ccb,
+    IN BOOLEAN              IgnoreReadonly
 );
 
 NTSTATUS
@@ -2407,7 +2437,7 @@ Ext2SetDispositionInfo(
     PEXT2_VCB Vcb,
     PEXT2_FCB Fcb,
     PEXT2_CCB Ccb,
-    BOOLEAN bDelete
+    ULONG Flags
 );
 
 NTSTATUS
@@ -2415,7 +2445,8 @@ Ext2SetRenameInfo(
     PEXT2_IRP_CONTEXT IrpContext,
     PEXT2_VCB Vcb,
     PEXT2_FCB Fcb,
-    PEXT2_CCB Ccb
+    PEXT2_CCB Ccb,
+    BOOLEAN IgnoreReadonly
 );
 
 NTSTATUS
@@ -2423,7 +2454,8 @@ Ext2SetLinkInfo(
     PEXT2_IRP_CONTEXT IrpContext,
     PEXT2_VCB Vcb,
     PEXT2_FCB Fcb,
-    PEXT2_CCB Ccb
+    PEXT2_CCB Ccb,
+    BOOLEAN IgnoreReadonly
 );
 
 ULONG

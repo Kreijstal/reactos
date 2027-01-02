@@ -463,20 +463,12 @@ Ext2LookupFile (
                         }
 
                         /* set inode attribute */
-                        if (!Ext2CheckFileAccess(Vcb, Mcb, Ext2FileCanWrite)) {
-                            SetFlag(Mcb->FileAttr, FILE_ATTRIBUTE_READONLY);
-                        }
+                        SetFlag(Mcb->FileAttr, Ext2InodeAttributes(Vcb, &Mcb->Inode));
 
-                        if (S_ISDIR(Mcb->Inode.i_mode)) {
-                            SetFlag(Mcb->FileAttr, FILE_ATTRIBUTE_DIRECTORY);
-                        } else {
-                            if (S_ISREG(Mcb->Inode.i_mode)) {
-                                SetFlag(Mcb->FileAttr, FILE_ATTRIBUTE_NORMAL);
-                            } else if (S_ISLNK(Mcb->Inode.i_mode)) {
-                                SetFlag(Mcb->FileAttr, FILE_ATTRIBUTE_REPARSE_POINT);
-                            } else {
-                                SetLongFlag(Mcb->Flags, MCB_TYPE_SPECIAL);
-                            }
+                        if (!S_ISDIR(Mcb->Inode.i_mode) &&
+                            !S_ISREG(Mcb->Inode.i_mode) &&
+                            !S_ISLNK(Mcb->Inode.i_mode)) {
+                            SetLongFlag(Mcb->Flags, MCB_TYPE_SPECIAL);
                         }
 
                         /* process special files under root directory */
@@ -1122,6 +1114,18 @@ Dissecting:
                     _SEH2_LEAVE;
                 }
 
+                if (IsFlagOn(ParentFcb->Flags, FCB_DELETE_PENDING)) {
+                    Status = STATUS_DELETE_PENDING;
+                    _SEH2_LEAVE;
+                }
+
+                if (DeleteOnClose &&
+                    IsFlagOn(IrpSp->Parameters.Create.FileAttributes,
+                             FILE_ATTRIBUTE_READONLY)) {
+                    Status = STATUS_CANNOT_DELETE;
+                    _SEH2_LEAVE;
+                }
+
                 /* allocate inode and construct entry for this file */
                 Status = Ext2CreateInode(
                              IrpContext,
@@ -1151,6 +1155,10 @@ Dissecting:
                              0);
                 if (!NT_SUCCESS(Status)) {
                     DbgBreak();
+                } else {
+                    SetFlag(Mcb->FileAttr,
+                            IrpSp->Parameters.Create.FileAttributes &
+                            EXT2_SETTABLE_ATTRIBUTES);
                 }
 
             } else if (OpenTargetDirectory) {
@@ -1308,17 +1316,32 @@ Openit:
             if (BooleanFlagOn(DesiredAccess,  FILE_GENERIC_READ) &&
                 !Ext2CheckFileAccess(Vcb, Mcb, Ext2FileCanRead)) {
                 Status = STATUS_ACCESS_DENIED;
+                Ext2DerefMcb(Mcb);
                 _SEH2_LEAVE;
             }
             if (!Ext2CheckFileAccess(Vcb, Mcb, Ext2FileCanWrite)) {
                 if (BooleanFlagOn(DesiredAccess,  FILE_WRITE_DATA | FILE_APPEND_DATA |
                                   FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD)) {
                     Status = STATUS_ACCESS_DENIED;
+                    Ext2DerefMcb(Mcb);
                     _SEH2_LEAVE;
                 } else if (IsFlagOn(Options, FILE_DELETE_ON_CLOSE )) {
                     Status = STATUS_CANNOT_DELETE;
+                    Ext2DerefMcb(Mcb);
                     _SEH2_LEAVE;
                 }
+            }
+
+            /* A read-only file can't be written. Who creates one gets the access
+               asked for, and a read-only directory still takes new files. */
+            if (!bCreated && !OpenTargetDirectory &&
+                IsMcbReadonly(Mcb) && !IsMcbDirectory(Mcb) &&
+                (BooleanFlagOn(DesiredAccess, FILE_WRITE_DATA | FILE_APPEND_DATA) ||
+                 CreateDisposition == FILE_OVERWRITE ||
+                 CreateDisposition == FILE_OVERWRITE_IF)) {
+                Status = STATUS_ACCESS_DENIED;
+                Ext2DerefMcb(Mcb);
+                _SEH2_LEAVE;
             }
 
             Fcb = Mcb->Fcb;
@@ -1371,8 +1394,15 @@ Openit:
                 _SEH2_LEAVE;
             }
 
+            /* it goes as soon as the handles are closed that it still has */
+            if (IsFlagOn(Fcb->Flags, FCB_DELETE_PENDING)) {
+                Status = STATUS_DELETE_PENDING;
+                _SEH2_LEAVE;
+            }
+
             if (DeleteOnClose && NULL == SymLink) {
-                Status = Ext2IsFileRemovable(IrpContext, Vcb, Fcb, Ccb);
+                /* whether a directory is empty matters when the handle is closed */
+                Status = Ext2IsFileRemovable(IrpContext, Vcb, Fcb, NULL, FALSE);
                 if (!NT_SUCCESS(Status)) {
                     _SEH2_LEAVE;
                 }
@@ -1666,7 +1696,8 @@ Openit:
                                  Vcb,
                                  Fcb,
                                  &Irp->Overlay.AllocationSize,
-                                 CreateDisposition );
+                                 CreateDisposition,
+                                 IrpSp->Parameters.Create.FileAttributes );
 
                     if (!NT_SUCCESS(Status)) {
                         DbgBreak();
@@ -1745,7 +1776,8 @@ Openit:
 
             if (Fcb != NULL) {
 
-                if (IsFlagOn(Fcb->Flags, FCB_ALLOC_IN_CREATE)) {
+                /* The blocks of a file that somebody else has open are not ours */
+                if (bCreated && IsFlagOn(Fcb->Flags, FCB_ALLOC_IN_CREATE)) {
                     LARGE_INTEGER Size;
                     ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
                     _SEH2_TRY {
@@ -2047,6 +2079,14 @@ Ext2CreateInode(
     } else {
         DbgBreak();
     }
+
+    /* that the parent is read-only says nothing about a new file in it */
+    if (IsFlagOn(FileAttr, FILE_ATTRIBUTE_READONLY)) {
+        Ext2SetOwnerReadOnly(Inode.i_mode);
+    } else {
+        Ext2SetOwnerWritable(Inode.i_mode);
+    }
+
     if (Vcb->InodeSize >= EXT4_GOOD_OLD_INODE_SIZE + EXT4_DEFAULT_EXTRA_ISIZE) {
         Inode.i_extra_isize = le16_to_cpu(es->s_want_extra_isize);
         if (Inode.i_extra_isize == 0 || (Inode.i_extra_isize & EXT4_XATTR_ROUND) ||
@@ -2100,7 +2140,8 @@ Ext2SupersedeOrOverWriteFile(
     IN PEXT2_VCB         Vcb,
     IN PEXT2_FCB         Fcb,
     IN PLARGE_INTEGER    AllocationSize,
-    IN ULONG             Disposition
+    IN ULONG             Disposition,
+    IN ULONG             FileAttributes
 )
 {
     LARGE_INTEGER   CurrentTime;
@@ -2142,8 +2183,17 @@ Ext2SupersedeOrOverWriteFile(
     DEBUG(DL_EXT, ("Ext2SuperSede ...: %wZ\n", &Fcb->Mcb->FullName));
     Fcb->Inode->i_size = 0;
 
+    /* a superseded file gets new attributes, an overwritten one gets more */
+    FileAttributes = (FileAttributes & EXT2_SETTABLE_ATTRIBUTES) | FILE_ATTRIBUTE_ARCHIVE;
     if (Disposition == FILE_SUPERSEDE) {
         Fcb->Inode->i_ctime = Ext2LinuxTime(CurrentTime);
+        ClearFlag(Fcb->Mcb->FileAttr, EXT2_SETTABLE_ATTRIBUTES);
+    }
+    SetFlag(Fcb->Mcb->FileAttr, FileAttributes);
+    if (IsMcbReadonly(Fcb->Mcb)) {
+        Ext2SetOwnerReadOnly(Fcb->Inode->i_mode);
+    } else {
+        Ext2SetOwnerWritable(Fcb->Inode->i_mode);
     }
     Fcb->Inode->i_atime =
         Fcb->Inode->i_mtime = Ext2LinuxTime(CurrentTime);

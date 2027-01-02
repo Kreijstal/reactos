@@ -191,17 +191,9 @@ Ext2ProcessEntry(
             FileSize  = Inode.i_size;
         }
 
-        if (S_ISDIR(Inode.i_mode)) {
-            FileAttributes = FILE_ATTRIBUTE_DIRECTORY;
-        } else if (S_ISLNK(Inode.i_mode)) {
-            FileAttributes = FILE_ATTRIBUTE_REPARSE_POINT;
+        FileAttributes = Ext2InodeAttributes(Vcb, &Inode);
+        if (S_ISLNK(Inode.i_mode)) {
             IsEntrySymlink = TRUE;
-        } else {
-            FileAttributes = FILE_ATTRIBUTE_NORMAL;
-        }
-
-        if (!Ext2CheckInodeAccess(Vcb, &Inode, Ext2FileCanWrite)) {
-            SetFlag(FileAttributes, FILE_ATTRIBUTE_READONLY);
         }
     }
 

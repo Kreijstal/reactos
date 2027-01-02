@@ -788,6 +788,7 @@ Ext2WriteFile(IN PEXT2_IRP_CONTEXT IrpContext)
     BOOLEAN             MainResourceAcquired = FALSE;
     BOOLEAN             PagingIoResourceAcquired = FALSE;
 
+    BOOLEAN             Append = FALSE;
     BOOLEAN             bDeferred = FALSE;
 #ifndef __REACTOS__
     BOOLEAN             UpdateFileValidSize = FALSE;
@@ -854,6 +855,7 @@ Ext2WriteFile(IN PEXT2_IRP_CONTEXT IrpContext)
             ByteOffset = FileObject->CurrentByteOffset;
         } else if (IsWritingToEof(ByteOffset)) {
             ByteOffset.QuadPart = Fcb->Header.FileSize.QuadPart;
+            Append = TRUE;
         }
 
         if (Nocache && !PagingIo &&
@@ -973,6 +975,15 @@ Ext2WriteFile(IN PEXT2_IRP_CONTEXT IrpContext)
                 _SEH2_LEAVE;
             }
             MainResourceAcquired = TRUE;
+
+            /* other writes may have moved the end of the file until we got the lock */
+            if (Append) {
+                ByteOffset.QuadPart = Fcb->Header.FileSize.QuadPart;
+                if (Nocache && (ByteOffset.LowPart & (SECTOR_SIZE - 1))) {
+                    Status = STATUS_INVALID_PARAMETER;
+                    _SEH2_LEAVE;
+                }
+            }
 
             //
             //  Do flushing for such cases

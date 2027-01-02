@@ -530,8 +530,11 @@ again:
         free_buffer_head(bh);
         bh = tbh;
         get_bh(bh);
-        RemoveEntryList(&bh->b_link);
-        InitializeListHead(&bh->b_link);
+        /* it's only in the reaper list if nobody was using it */
+        if (!IsListEmpty(&bh->b_link)) {
+            RemoveEntryList(&bh->b_link);
+            InitializeListHead(&bh->b_link);
+        }
         ExReleaseResourceLite(&bdev->bd_bh_lock);
         goto errorout;
     } else {
@@ -709,8 +712,11 @@ again:
         get_bh(tbh);
         free_buffer_head(bh);
         bh = tbh;
-        RemoveEntryList(&bh->b_link);
-        InitializeListHead(&bh->b_link);
+        /* it's only in the reaper list if nobody was using it */
+        if (!IsListEmpty(&bh->b_link)) {
+            RemoveEntryList(&bh->b_link);
+            InitializeListHead(&bh->b_link);
+        }
         ExReleaseResourceLite(&bdev->bd_bh_lock);
         goto errorout;
     } else {

@@ -122,7 +122,11 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
         }
 
         if (IsDirectory(Fcb)) {
-            if (IsFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE))  {
+            if (Ccb->SymLink) {
+                /* the link goes, not the directory it points to */
+                SymLinkDelete = BooleanFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE |
+                                                          CCB_DELETE_SYMLINK);
+            } else if (IsFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE))  {
                 SetLongFlag(Fcb->Flags, FCB_DELETE_PENDING);
 
                 FsRtlNotifyFullChangeDirectory(
@@ -190,6 +194,10 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
 
             if (!IsFlagOn(FileObject->Flags, FO_CACHE_SUPPORTED)) {
                 Fcb->NonCachedOpenCount--;
+            }
+
+            if (Ccb->SymLink && IsFlagOn(Ccb->Flags, CCB_DELETE_SYMLINK)) {
+                SymLinkDelete = TRUE;
             }
 
             if (IsFlagOn(Ccb->Flags, CCB_DELETE_ON_CLOSE))  {
@@ -325,7 +333,7 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
             //
             //  this file is to be deleted ...
             //
-            if (Ccb->SymLink) {
+            if (SymLinkDelete && Ccb->SymLink) {
                 Mcb = Ccb->SymLink;
                 FileObject->DeletePending = FALSE;
             }
@@ -342,6 +350,9 @@ Ext2Cleanup (IN PEXT2_IRP_CONTEXT IrpContext)
                                             FILE_NOTIFY_CHANGE_FILE_NAME,
                                             FILE_ACTION_REMOVED );
                 }
+            } else if (!SymLinkDelete) {
+                /* a directory that isn't empty stays and can be opened again */
+                ClearLongFlag(Fcb->Flags, FCB_DELETE_PENDING);
             }
 
             //
