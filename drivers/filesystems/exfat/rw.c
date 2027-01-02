@@ -356,6 +356,7 @@ ExFatWrite(
     NTSTATUS Status;
     BOOLEAN PagingIo = !!(Irp->Flags & IRP_PAGING_IO);
     BOOLEAN NoCache;
+    BOOLEAN Append;
     LARGE_INTEGER EndOffset;
     LARGE_INTEGER OldValidDataLength;
     IO_STATUS_BLOCK FlushStatus;
@@ -382,7 +383,8 @@ ExFatWrite(
     if (Vcb->ReadOnly)
         return STATUS_MEDIA_WRITE_PROTECTED;
 
-    if (Offset.LowPart == FILE_WRITE_TO_END_OF_FILE && Offset.HighPart == -1)
+    Append = (Offset.LowPart == FILE_WRITE_TO_END_OF_FILE && Offset.HighPart == -1);
+    if (Append)
         Offset = Fcb->Header.FileSize;
     else if (Offset.LowPart == FILE_USE_FILE_POINTER_POSITION && Offset.HighPart == -1)
         Offset = FileObject->CurrentByteOffset;
@@ -432,6 +434,12 @@ ExFatWrite(
         if (!NoCache)
         {
             ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+            /* Other writes may have moved the end of the file until now */
+            if (Append)
+            {
+                Offset = Fcb->Header.FileSize;
+                EndOffset.QuadPart = Offset.QuadPart + Length;
+            }
             Status = STATUS_SUCCESS;
             OldValidDataLength = Fcb->Header.ValidDataLength;
 
@@ -555,6 +563,11 @@ ExFatWrite(
                 ExAcquireResourceSharedLite(&Fcb->PagingIoResource, TRUE);
             else
                 ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+            if (Append)
+            {
+                Offset = Fcb->Header.FileSize;
+                EndOffset.QuadPart = Offset.QuadPart + Length;
+            }
             if (!PagingIo && Fcb->SectionObjectPointers.DataSectionObject)
             {
                 CcFlushCache(&Fcb->SectionObjectPointers,
