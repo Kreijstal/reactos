@@ -336,10 +336,11 @@ typedef struct _INTERNAL_BCB
     ERESOURCE Lock;
     PUBLIC_BCB PFCB;
     PROS_VACB Vacb;
-    ULONG PinCount;
+    ULONG PinCount; /* Pinners, and who waits to become one */
     ERESOURCE_THREAD ResourceThreadId;
     CSHORT RefCount; /* (At offset 0x34 on WinNT4) */
     BOOLEAN Dirty; /* CcSetDirtyPinnedData was called; pushed to Mm/VACB at unpin */
+    BOOLEAN Pinned; /* Made by a pin, not by CcMapData. Never changes, unlike PinCount */
     LIST_ENTRY BcbEntry;
 } INTERNAL_BCB, *PINTERNAL_BCB;
 

@@ -56,7 +56,9 @@ CcpFindBcb(
             (Bcb->PFCB.MappedFileOffset.QuadPart + Bcb->PFCB.MappedLength) >=
             (FileOffset->QuadPart + Length))
         {
-            if ((Pinned && Bcb->PinCount > 0) || (!Pinned && Bcb->PinCount == 0))
+            /* A mapped BCB is never pinned, nor the other way round: when it
+             * is unpinned, nothing else tells whether there is a lock to release */
+            if (Bcb->Pinned == Pinned)
             {
                 Found = TRUE;
                 break;
@@ -325,6 +327,7 @@ CcpGetAppropriateBcb(
     iBcb->PFCB.MappedFileOffset = *FileOffset;
     iBcb->Vacb = Vacb;
     iBcb->PinCount = 0;
+    iBcb->Pinned = ToPin;
     iBcb->RefCount = 1;
     ExInitializeResourceLite(&iBcb->Lock);
 
@@ -354,7 +357,10 @@ CcpGetAppropriateBcb(
         /* We will return that BCB */
         ++DupBcb->RefCount;
         if (ToPin)
+        {
             DupBcb->Vacb->PinHolds++;
+            InterlockedIncrement((PLONG)&DupBcb->PinCount);
+        }
         Result = TRUE;
         KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
 
@@ -372,23 +378,21 @@ CcpGetAppropriateBcb(
             if (Result)
             {
                 DupBcb->ResourceThreadId = ExGetCurrentResourceThread();
-                InterlockedIncrement((PLONG)&DupBcb->PinCount);
             }
             else
             {
+                InterlockedDecrement((PLONG)&DupBcb->PinCount);
                 CcpReleasePinHold(SharedCacheMap, DupBcb->Vacb);
                 CcpDereferenceBcb(SharedCacheMap, DupBcb);
                 DupBcb = NULL;
             }
         }
 
+        /* Delete the loser. Without a BCB, the caller releases the VACB */
         if (DupBcb != NULL)
-        {
-            /* Delete the loser */
             CcRosReleaseVacb(SharedCacheMap, Vacb, FALSE, FALSE);
-            ExDeleteResourceLite(&iBcb->Lock);
-            ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
-        }
+        ExDeleteResourceLite(&iBcb->Lock);
+        ExFreeToNPagedLookasideList(&iBcbLookasideList, iBcb);
 
         /* Return the winner - no need to update buffer address, it's
          * relative to the VACB, which is unchanged.
@@ -474,6 +478,7 @@ CcpPinData(
 
         ++NewBcb->RefCount;
         NewBcb->Vacb->PinHolds++;
+        InterlockedIncrement((PLONG)&NewBcb->PinCount);
         KeReleaseSpinLock(&SharedCacheMap->BcbSpinLock, OldIrql);
 
         if (BooleanFlagOn(Flags, PIN_EXCLUSIVE))
@@ -483,12 +488,12 @@ CcpPinData(
 
         if (!Result)
         {
+            InterlockedDecrement((PLONG)&NewBcb->PinCount);
             CcpReleasePinHold(SharedCacheMap, NewBcb->Vacb);
             CcpDereferenceBcb(SharedCacheMap, NewBcb);
             return FALSE;
         }
 
-        InterlockedIncrement((PLONG)&NewBcb->PinCount);
         NewBcb->ResourceThreadId = ExGetCurrentResourceThread();
     }
     else
@@ -853,8 +858,10 @@ CcUnpinDataForThread (
     /* This pinner is done modifying the data: make it eligible for write */
     CcpMarkBcbDataDirty(iBcb);
 
-    if (iBcb->PinCount != 0)
+    if (iBcb->Pinned)
     {
+        ASSERT(iBcb->PinCount != 0);
+
         /* An owner set by CcSetBcbOwnerPointer, or another thread, is the one
          * that has to be released */
         if (ResourceThreadId == ExGetCurrentResourceThread() &&

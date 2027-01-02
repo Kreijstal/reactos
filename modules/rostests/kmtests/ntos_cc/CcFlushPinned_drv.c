@@ -28,6 +28,9 @@
  * is not held up by the pin, and leaves page 0 alone: ext2 keeps BCBs pinned
  * for long and flushes what is between them. It also gives these BCBs to an
  * owner of its own, and another thread unpins them for that owner.
+ *
+ * While a BCB changes hands between two exclusive pinners, a third pin has to
+ * wait as well, and undoing a mapping leaves the new pinner's lock alone.
  */
 
 #include <kmt_test.h>
@@ -423,6 +426,98 @@ TestOwnerPointer(
         CcUnpinData(Again);
 }
 
+typedef struct _NEXT_PINNER
+{
+    PFILE_OBJECT FileObject;
+    KEVENT Pinned;
+    KEVENT Unpin;
+} NEXT_PINNER, *PNEXT_PINNER;
+
+static
+VOID
+NTAPI
+NextPinnerRoutine(
+    _In_ PVOID Context)
+{
+    PNEXT_PINNER Next = Context;
+    LARGE_INTEGER Offset = RTL_CONSTANT_LARGE_INTEGER(0LL);
+    PVOID Bcb, Buffer;
+    BOOLEAN Ret;
+
+    KeSetSystemAffinityThread(1);
+    FsRtlEnterFileSystem();
+    Ret = CcPinRead(Next->FileObject, &Offset, PAGE_SIZE, PIN_WAIT | PIN_EXCLUSIVE, &Bcb, &Buffer);
+    ok_bool_true(Ret, "CcPinRead");
+    KeSetEvent(&Next->Pinned, IO_NO_INCREMENT, FALSE);
+    KeWaitForSingleObject(&Next->Unpin, Executive, KernelMode, FALSE, NULL);
+    if (Ret)
+        CcUnpinData(Bcb);
+    FsRtlExitFileSystem();
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static
+VOID
+TestNextPinner(
+    _In_ PFILE_OBJECT FileObject)
+{
+    LARGE_INTEGER Offset = RTL_CONSTANT_LARGE_INTEGER(0LL);
+    LARGE_INTEGER Timeout;
+    NEXT_PINNER Next;
+    PVOID Bcb, MapBcb, Again, Buffer;
+    PKTHREAD Thread;
+    KPRIORITY Priority;
+    BOOLEAN Ret, Mapped;
+
+    Next.FileObject = FileObject;
+    KeInitializeEvent(&Next.Pinned, NotificationEvent, FALSE);
+    KeInitializeEvent(&Next.Unpin, NotificationEvent, FALSE);
+
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_WAIT | PIN_EXCLUSIVE, &Bcb, &Buffer);
+    ok_bool_true(Ret, "CcPinRead");
+    if (!Ret)
+        return;
+
+    /* The other thread gets the BCB at the unpin, but can't run before this
+       one waits */
+    KeSetSystemAffinityThread(1);
+    Priority = KeSetPriorityThread(KeGetCurrentThread(), HIGH_PRIORITY - 1);
+    Thread = KmtStartThread(NextPinnerRoutine, &Next);
+    Timeout.QuadPart = -500 * 1000 * 10LL;
+    KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
+    ok_eq_long(KeReadStateEvent(&Next.Pinned), 0L);
+    CcUnpinData(Bcb);
+
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_EXCLUSIVE, &Again, &Buffer);
+    ok_bool_false(Ret, "CcPinRead during the change of the owner");
+    if (Ret)
+        CcUnpinData(Again);
+
+    Mapped = CcMapData(FileObject, &Offset, PAGE_SIZE, MAP_WAIT, &MapBcb, &Buffer);
+    ok_bool_true(Mapped, "CcMapData");
+    ok_eq_long(KeReadStateEvent(&Next.Pinned), 0L);
+
+    Timeout.QuadPart = -10 * 1000 * 1000 * 10LL;
+    ok_eq_hex(KeWaitForSingleObject(&Next.Pinned, Executive, KernelMode, FALSE, &Timeout), STATUS_SUCCESS);
+    if (Mapped)
+        CcUnpinData(MapBcb);
+
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_EXCLUSIVE, &Again, &Buffer);
+    ok_bool_false(Ret, "CcPinRead while the other thread is the owner");
+    if (Ret)
+        CcUnpinData(Again);
+
+    KeSetPriorityThread(KeGetCurrentThread(), Priority);
+    KeRevertToUserAffinityThread();
+    KeSetEvent(&Next.Unpin, IO_NO_INCREMENT, FALSE);
+    KmtFinishThread(Thread, NULL);
+
+    Ret = CcPinRead(FileObject, &Offset, PAGE_SIZE, PIN_EXCLUSIVE, &Again, &Buffer);
+    ok_bool_true(Ret, "CcPinRead");
+    if (Ret)
+        CcUnpinData(Again);
+}
+
 static
 PVOID
 MapAndLockUserBuffer(
@@ -533,6 +628,7 @@ TestIrpHandler(
             TestFlushWhilePinned(IoStack->FileObject, APC_LEVEL, NEW_BYTE, NEW_BYTE + 1);
             TestFlushBesidePin(IoStack->FileObject);
             TestOwnerPointer(IoStack->FileObject);
+            TestNextPinner(IoStack->FileObject);
             FsRtlExitFileSystem();
             Irp->IoStatus.Information = Length;
             Status = STATUS_SUCCESS;
