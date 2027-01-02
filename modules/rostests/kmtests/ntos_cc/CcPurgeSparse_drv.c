@@ -2,7 +2,8 @@
  * PROJECT:     ReactOS kernel-mode tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test driver: dropping the last cached page of a large file that
- *              has few pages in the cache takes no time
+ *              has few pages in the cache takes no time, and a page that is
+ *              dropped during a cached read comes back
  * COPYRIGHT:   Copyright 2026 Kreijstal <rainb@tfwno.gf>
  */
 
@@ -22,6 +23,8 @@ typedef struct _TEST_FCB
     FSRTL_ADVANCED_FCB_HEADER Header;
     SECTION_OBJECT_POINTERS SectionObjectPointers;
     FAST_MUTEX HeaderMutex;
+    ERESOURCE Resource;
+    BOOLEAN NotAcquired;
 } TEST_FCB, *PTEST_FCB;
 
 static KMT_IRP_HANDLER TestIrpHandler;
@@ -61,6 +64,35 @@ FastIoWrite(
     return FALSE;
 }
 
+static
+VOID
+NTAPI
+AcquireFile(
+    _In_ PFILE_OBJECT FileObject)
+{
+    PTEST_FCB Fcb = FileObject->FsContext;
+
+    /* A file system just waits here, for itself */
+    Fcb->NotAcquired = (ExIsResourceAcquiredSharedLite(&Fcb->Resource) &&
+                        !ExIsResourceAcquiredExclusiveLite(&Fcb->Resource));
+    ok(!Fcb->NotAcquired, "Deadlock: this thread has the file locked already\n");
+    if (!Fcb->NotAcquired)
+        ExAcquireResourceExclusiveLite(&Fcb->Resource, TRUE);
+}
+
+static
+VOID
+NTAPI
+ReleaseFile(
+    _In_ PFILE_OBJECT FileObject)
+{
+    PTEST_FCB Fcb = FileObject->FsContext;
+
+    if (!Fcb->NotAcquired)
+        ExReleaseResourceLite(&Fcb->Resource);
+    Fcb->NotAcquired = FALSE;
+}
+
 NTSTATUS
 TestEntry(
     _In_ PDRIVER_OBJECT DriverObject,
@@ -84,6 +116,8 @@ TestEntry(
 
     TestFastIoDispatch.FastIoRead = FastIoRead;
     TestFastIoDispatch.FastIoWrite = FastIoWrite;
+    TestFastIoDispatch.AcquireFileForNtCreateSection = AcquireFile;
+    TestFastIoDispatch.ReleaseFileForNtCreateSection = ReleaseFile;
     DriverObject->FastIoDispatch = &TestFastIoDispatch;
 
     return STATUS_SUCCESS;
@@ -194,6 +228,51 @@ TestPurge(
     ReadPage(FileObject, 0);
 }
 
+/* A page is dropped (here by a purge, but it can be for lack of memory) between
+   the cache manager's look at it and its use. The file system has the file
+   locked during the whole read. */
+static
+VOID
+TestFaultWithLock(
+    _In_ PFILE_OBJECT FileObject)
+{
+    PTEST_FCB Fcb = FileObject->FsContext;
+    LARGE_INTEGER Offset;
+    PVOID Bcb;
+    PUCHAR Buffer;
+    UCHAR Byte;
+    BOOLEAN Ret;
+
+    ExAcquireResourceSharedLite(&Fcb->Resource, TRUE);
+
+    Offset.QuadPart = 4 * VACB_MAPPING_GRANULARITY;
+    Ret = CcMapData(FileObject, &Offset, 4 * PAGE_SIZE, MAP_WAIT, &Bcb, (PVOID *)&Buffer);
+    ok_bool_true(Ret, "CcMapData");
+    if (Ret)
+    {
+        /* Windows does not drop pages in use */
+        Offset.QuadPart += PAGE_SIZE;
+        Ret = CcPurgeCacheSection(FileObject->SectionObjectPointer, &Offset, 2 * PAGE_SIZE, FALSE);
+        trace("CcPurgeCacheSection: %u\n", Ret);
+
+        Byte = ((volatile UCHAR *)Buffer)[PAGE_SIZE];
+        ok_eq_hex(Byte, FILE_BYTE);
+
+        /* Past the valid data there are zeros, if it was dropped */
+        Offset.QuadPart += PAGE_SIZE;
+        Ret = CcPurgeCacheSection(FileObject->SectionObjectPointer, &Offset, PAGE_SIZE, FALSE);
+        trace("CcPurgeCacheSection: %u\n", Ret);
+        Fcb->Header.ValidDataLength = Offset;
+        Byte = ((volatile UCHAR *)Buffer)[2 * PAGE_SIZE];
+        ok(Byte == FILE_BYTE || Byte == 0, "Read 0x%x\n", Byte);
+        Fcb->Header.ValidDataLength.QuadPart = TEST_FILE_SIZE;
+
+        CcUnpinData(Bcb);
+    }
+
+    ExReleaseResourceLite(&Fcb->Resource);
+}
+
 static
 PVOID
 MapAndLockUserBuffer(
@@ -253,6 +332,8 @@ TestIrpHandler(
         RtlZeroMemory(Fcb, sizeof(*Fcb));
         ExInitializeFastMutex(&Fcb->HeaderMutex);
         FsRtlSetupAdvancedHeader(&Fcb->Header, &Fcb->HeaderMutex);
+        ExInitializeResourceLite(&Fcb->Resource);
+        Fcb->Header.Resource = &Fcb->Resource;
 
         Fcb->Header.AllocationSize.QuadPart = TEST_FILE_SIZE;
         Fcb->Header.FileSize.QuadPart = TEST_FILE_SIZE;
@@ -292,6 +373,7 @@ TestIrpHandler(
         /* The write of the user-mode part is the trigger for the test */
         FsRtlEnterFileSystem();
         TestPurge(IoStack->FileObject);
+        TestFaultWithLock(IoStack->FileObject);
         FsRtlExitFileSystem();
         Irp->IoStatus.Information = IoStack->Parameters.Write.Length;
         Status = STATUS_SUCCESS;
@@ -303,6 +385,7 @@ TestIrpHandler(
         CcUninitializeCacheMap(IoStack->FileObject, &Zero, &CacheUninitEvent);
         KeWaitForSingleObject(&CacheUninitEvent.Event, Executive, KernelMode, FALSE, NULL);
         Fcb = IoStack->FileObject->FsContext;
+        ExDeleteResourceLite(&Fcb->Resource);
         ExFreePoolWithTag(Fcb, 'SpcC');
         IoStack->FileObject->FsContext = NULL;
         Status = STATUS_SUCCESS;

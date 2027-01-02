@@ -2177,15 +2177,25 @@ MmNotPresentFaultSectionView(PMMSUPPORT AddressSpace,
         PLARGE_INTEGER ValidDataLength = NULL;
 
         /*
-         * The data must be paged in. Snapshot the VDL while holding the file
-         * resource, but do not hold that resource across IoPageRead: filesystem
-         * paging reads may need the same resource and would otherwise deadlock.
+         * The data must be paged in. A page below the VDL is read: it does not
+         * matter whether the file is being extended. Only to be sure that a
+         * page is past it, the thread that may be extending the file has to
+         * be waited for. This thread can have the file locked already: a page
+         * of a cached read can be gone again before it is copied. Nobody else
+         * extends the file then, and waiting for the exclusive lock would never
+         * end. Do not hold the lock across IoPageRead: filesystem paging reads
+         * may need the same resource and would otherwise deadlock.
          */
         if (MemoryArea->VadNode.u.VadFlags.VadType != VadImageMap)
         {
-            FsRtlAcquireFileExclusive(Segment->FileObject);
             ValidDataLengthSnapshot = FcbHeader->ValidDataLength;
-            FsRtlReleaseFile(Segment->FileObject);
+            if (Offset.QuadPart >= ValidDataLengthSnapshot.QuadPart &&
+                (FcbHeader->Resource == NULL || !ExIsResourceAcquiredSharedLite(FcbHeader->Resource)))
+            {
+                FsRtlAcquireFileExclusive(Segment->FileObject);
+                ValidDataLengthSnapshot = FcbHeader->ValidDataLength;
+                FsRtlReleaseFile(Segment->FileObject);
+            }
             ValidDataLength = &ValidDataLengthSnapshot;
         }
 
