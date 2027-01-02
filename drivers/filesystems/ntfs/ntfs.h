@@ -25,6 +25,15 @@ typedef struct _FILE_DISPOSITION_INFORMATION_EX {
 #define FILE_DISPOSITION_IGNORE_READONLY_ATTRIBUTE  0x00000010
 #endif
 
+/* Flags of FileRenameInformationEx and FileLinkInformationEx that our headers lack */
+#ifndef FILE_RENAME_IGNORE_READONLY_ATTRIBUTE
+#define FILE_RENAME_IGNORE_READONLY_ATTRIBUTE       0x00000040
+#endif
+
+/* Hints about pin states and storage reserves, which our volumes don't have */
+#define NTFS_RENAME_HINT_FLAGS                      0x0000003C
+#define NTFS_LINK_HINT_FLAGS                        0x00000038
+
 #if (NTDDI_VERSION < NTDDI_VISTA)
 /* Vista+ names this driver implements whatever the build's target version is. */
 #define FileHardLinkInformation ((FILE_INFORMATION_CLASS)46)

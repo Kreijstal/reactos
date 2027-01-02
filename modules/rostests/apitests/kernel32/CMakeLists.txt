@@ -95,6 +95,7 @@ list(APPEND SOURCE
     QueueUserAPC.c
     RamDisk.c
     ReplaceFile.c
+    ReplaceLink.c
     RetrievalPointers.c
     ReadFile.c
     RenameShortName.c

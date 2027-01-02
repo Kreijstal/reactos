@@ -2229,6 +2229,9 @@ NtfsBuildRenamePath(
 * Makes sure NewName is free in the target directory, deleting the file
 * already there when that's allowed.
 *
+* @param IgnoreReadonly
+* Whether a read-only file may be replaced too, by a caller who could clear the attribute.
+*
 * @param Scratch
 * File record sized buffer the function may overwrite.
 */
@@ -2243,6 +2246,7 @@ NtfsClearRenameTarget(
     _In_z_ PCWSTR NewPath,
     _In_ BOOLEAN ReplaceIfExists,
     _In_ BOOLEAN PosixSemantics,
+    _In_ BOOLEAN IgnoreReadonly,
     _In_ BOOLEAN CaseSensitive,
     _Out_opt_ PULONGLONG ReplacementMft,
     _Out_ PFILE_RECORD_HEADER Scratch)
@@ -2293,7 +2297,14 @@ NtfsClearRenameTarget(
     Info = GetStandardInformationFromRecord(DeviceExt, Scratch);
     ASSERT(Info != NULL);
     if (Info->FileAttribute & FILE_ATTRIBUTE_READONLY)
-        return STATUS_ACCESS_DENIED;
+    {
+        if (!IgnoreReadonly)
+            return STATUS_ACCESS_DENIED;
+
+        Status = NtfsCheckNamespaceAccess(DeviceExt, ExistingMft, 0, FILE_WRITE_ATTRIBUTES, Irp);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
 
     Status = NtfsCheckNamespaceAccess(DeviceExt, ExistingMft, TargetDirMft, DELETE, Irp);
     if (!NT_SUCCESS(Status))
@@ -2904,6 +2915,7 @@ NtfsCommitReplacingRename(PDEVICE_EXTENSION Vcb,
                            PWSTR *PreviousTargetPath,
                            PBOOLEAN ExactCaseMatch,
                            BOOLEAN Expanded,
+                           BOOLEAN IgnoreReadonly,
                            BOOLEAN CaseSensitive)
 {
     PFILENAME_ATTRIBUTE *Names = NULL, TargetValue = NULL, TargetDos = NULL;
@@ -2929,7 +2941,8 @@ NtfsCommitReplacingRename(PDEVICE_EXTENSION Vcb,
     Status = ReadFileRecord(Vcb, Target->MFTRecordNumber, Target);
     if (!NT_SUCCESS(Status))
         goto Restore;
-    if (GetStandardInformationFromRecord(Vcb, Target)->FileAttribute & FILE_ATTRIBUTE_READONLY)
+    if (!IgnoreReadonly &&
+        (GetStandardInformationFromRecord(Vcb, Target)->FileAttribute & FILE_ATTRIBUTE_READONLY))
     {
         Status = STATUS_ACCESS_DENIED;
         goto Restore;
@@ -3198,6 +3211,9 @@ NtfsCompleteRename(PDEVICE_EXTENSION Vcb, PNTFS_FCB Fcb, PNTFS_CCB Ccb, PLARGE_I
 * @param ReplaceIfExists
 * Whether an existing file with the new name may be deleted.
 *
+* @param IgnoreReadonly
+* Whether that file may be read-only.
+*
 * @param CaseSensitive
 * TRUE for POSIX semantics.
 *
@@ -3223,6 +3239,7 @@ NtfsSetRenameInformation(
     _In_opt_ PFILE_OBJECT TargetFileObject,
     _In_ BOOLEAN ReplaceIfExists,
     _In_ BOOLEAN PosixSemantics,
+    _In_ BOOLEAN IgnoreReadonly,
     _In_ BOOLEAN CaseSensitive,
     _In_ PFILE_RENAME_INFORMATION RenameInfo,
     _In_ ULONG BufferLength)
@@ -3409,7 +3426,8 @@ NtfsSetRenameInformation(
 
     /* Allocate the new record image before removing a replacement target. */
     Status = NtfsClearRenameTarget(DeviceExt, Irp, Fcb, TargetDirMft, &NewName, NewPath,
-                                   ReplaceIfExists, PosixSemantics, CaseSensitive, &ReplacementMft, Scratch);
+                                   ReplaceIfExists, PosixSemantics, IgnoreReadonly, CaseSensitive,
+                                   &ReplacementMft, Scratch);
     if (!NT_SUCCESS(Status))
     {
         if (Expanded && !NT_SUCCESS(NtfsRestoreExpandedRename(DeviceExt, Fcb, OldValue, DosValue, NewValue)))
@@ -3421,7 +3439,8 @@ NtfsSetRenameInformation(
     if (ReplacementMft != 0)
         Status = NtfsCommitReplacingRename(DeviceExt, Fcb, NameRecord, Original, Scratch,
                                             OldValue, DosValue, NewValue, &NewName, NewPath,
-                                            &PreviousTargetPath, &ExactCaseMatch, Expanded, CaseSensitive);
+                                            &PreviousTargetPath, &ExactCaseMatch, Expanded,
+                                            IgnoreReadonly, CaseSensitive);
     else if (Expanded)
         Status = NtfsCommitExpandedRename(DeviceExt, Fcb, OldValue, DosValue, NewValue, CaseSensitive);
     else
@@ -3491,6 +3510,77 @@ Quit:
 }
 
 /**
+* @name NtfsFindOwnLinkName
+*
+* Looks for the name of a file that a link request would give it again.
+*
+* @param OnDisk
+* Receives the name as the file has it, which may differ in case. Free its buffer with
+* ExFreePoolWithTag.
+*
+* @return
+* STATUS_SUCCESS; STATUS_OBJECT_NAME_NOT_FOUND if Name is only the 8.3 alias of a name; or
+* the error that stopped the search.
+*/
+static
+NTSTATUS
+NtfsFindOwnLinkName(
+    _In_ PDEVICE_EXTENSION DeviceExt,
+    _In_ PNTFS_FCB Fcb,
+    _In_ ULONGLONG DirMft,
+    _In_ PCUNICODE_STRING Name,
+    _Out_ PUNICODE_STRING OnDisk)
+{
+    PFILE_RECORD_HEADER FileRecord;
+    PFILENAME_ATTRIBUTE *Names = NULL, Found = NULL;
+    ULONG Count = 0, i;
+    NTSTATUS Status;
+
+    FileRecord = ExAllocateFromNPagedLookasideList(&DeviceExt->FileRecLookasideList);
+    if (FileRecord == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
+    if (NT_SUCCESS(Status))
+        Status = NtfsGetFileNames(DeviceExt, FileRecord, &Names, &Count);
+
+    for (i = 0; NT_SUCCESS(Status) && i < Count; i++)
+    {
+        if (Names[i]->NameType == NTFS_FILE_NAME_DOS ||
+            (Names[i]->DirectoryFileReferenceNumber & NTFS_MFT_MASK) != DirMft ||
+            Names[i]->NameLength * sizeof(WCHAR) != Name->Length ||
+            !NtfsAttributeNamesEqual(DeviceExt, Names[i]->Name, Name->Buffer, Names[i]->NameLength))
+        {
+            continue;
+        }
+
+        /* POSIX names may differ in nothing but their case */
+        Found = Names[i];
+        if (RtlEqualMemory(Found->Name, Name->Buffer, Name->Length))
+            break;
+    }
+
+    if (NT_SUCCESS(Status) && Found == NULL)
+        Status = STATUS_OBJECT_NAME_NOT_FOUND;
+
+    if (NT_SUCCESS(Status))
+    {
+        OnDisk->Length = OnDisk->MaximumLength = Name->Length;
+        OnDisk->Buffer = ExAllocatePoolWithTag(NonPagedPool, Name->Length, TAG_NTFS);
+        if (OnDisk->Buffer != NULL)
+            RtlCopyMemory(OnDisk->Buffer, Found->Name, Name->Length);
+        else
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    if (Names != NULL)
+        NtfsFreeFileNames(Names, Count);
+    ExFreeToNPagedLookasideList(&DeviceExt->FileRecLookasideList, FileRecord);
+
+    return Status;
+}
+
+/**
 * @name NtfsSetLinkInformation
 * @implemented
 *
@@ -3499,12 +3589,13 @@ Quit:
 *
 * @return
 * STATUS_SUCCESS; STATUS_FILE_IS_A_DIRECTORY for a directory, which can't have links;
-* STATUS_OBJECT_NAME_COLLISION when the name is taken and ReplaceIfExists isn't set, or
-* when it already names this file; STATUS_ACCESS_DENIED when the file it names is a
+* STATUS_OBJECT_NAME_COLLISION when the name is taken and ReplaceIfExists isn't set;
+* STATUS_ACCESS_DENIED when the file it names is a
 * directory or open; or the status of the change that failed.
 *
 * @remarks
 * The caller holds DirResource and the FCB's MainResource exclusively.
+* Replacing a name of the file itself only changes the case of that name.
 */
 static
 NTSTATUS
@@ -3512,8 +3603,10 @@ NtfsSetLinkInformation(
     _In_ PDEVICE_EXTENSION DeviceExt,
     _In_ PIRP Irp,
     _In_ PNTFS_FCB Fcb,
+    _In_ PNTFS_CCB Ccb,
     _In_opt_ PFILE_OBJECT TargetFileObject,
     _In_ BOOLEAN ReplaceIfExists,
+    _In_ BOOLEAN IgnoreReadonly,
     _In_ BOOLEAN CaseSensitive,
     _In_ PFILE_LINK_INFORMATION LinkInfo,
     _In_ ULONG BufferLength)
@@ -3554,10 +3647,50 @@ NtfsSetLinkInformation(
     if (TargetFileObject == NULL)
         TargetDirMft = Fcb->ParentMFTIndex;
 
-    /* A link can't take the name of the file itself, whatever ReplaceIfExists says */
     Status = NtfsFindMftRecord(DeviceExt, TargetDirMft, &NewName, &FirstEntry, FALSE, CaseSensitive, &ExistingMft, NULL);
     if (NT_SUCCESS(Status) && ExistingMft == Fcb->MFTIndex)
-        Status = STATUS_OBJECT_NAME_COLLISION;
+    {
+        UNICODE_STRING OnDisk, OpenedName;
+        USHORT LinksLeft;
+
+        Status = ReplaceIfExists ? NtfsFindOwnLinkName(DeviceExt, Fcb, TargetDirMft, &NewName, &OnDisk) :
+                                   STATUS_OBJECT_NAME_COLLISION;
+        if (!NT_SUCCESS(Status))
+        {
+            ExFreePoolWithTag(NewPath, TAG_NTFS);
+            return Status == STATUS_OBJECT_NAME_NOT_FOUND ? STATUS_OBJECT_NAME_COLLISION : Status;
+        }
+
+        if (RtlEqualMemory(OnDisk.Buffer, NewName.Buffer, NewName.Length))
+        {
+            ExFreePoolWithTag(OnDisk.Buffer, TAG_NTFS);
+            ExFreePoolWithTag(NewPath, TAG_NTFS);
+            return STATUS_SUCCESS;
+        }
+
+        Status = NtfsCheckNamespaceAccess(DeviceExt, ExistingMft, TargetDirMft, DELETE, Irp);
+
+        /* The name the file is open by can be its only one: change it in place */
+        RtlInitUnicodeString(&OpenedName, Fcb->ObjectName + 1);
+        if (NT_SUCCESS(Status) && TargetDirMft == Fcb->ParentMFTIndex && OpenedName.Length == NewName.Length &&
+            NtfsAttributeNamesEqual(DeviceExt, OpenedName.Buffer, NewName.Buffer, NewName.Length / sizeof(WCHAR)))
+        {
+            ExFreePoolWithTag(OnDisk.Buffer, TAG_NTFS);
+            ExFreePoolWithTag(NewPath, TAG_NTFS);
+            return NtfsSetRenameInformation(DeviceExt, Irp, Fcb, Ccb, TargetFileObject, TRUE, FALSE, FALSE,
+                                            CaseSensitive, (PFILE_RENAME_INFORMATION)LinkInfo, BufferLength);
+        }
+
+        /* Another name goes, and comes back below */
+        if (NT_SUCCESS(Status))
+            Status = NtfsUnlinkFileName(DeviceExt, Fcb->MFTIndex, TargetDirMft, &OnDisk, CaseSensitive, &LinksLeft);
+        if (NT_SUCCESS(Status))
+        {
+            NtfsSetLinkCount(DeviceExt, Fcb->MFTIndex, LinksLeft);
+            NtfsReportPathChange(DeviceExt, NewPath, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_ACTION_REMOVED);
+        }
+        ExFreePoolWithTag(OnDisk.Buffer, TAG_NTFS);
+    }
     else if (NT_SUCCESS(Status) || Status == STATUS_OBJECT_PATH_NOT_FOUND || Status == STATUS_OBJECT_NAME_NOT_FOUND)
         Status = STATUS_SUCCESS;
 
@@ -3567,7 +3700,8 @@ NtfsSetLinkInformation(
         Status = STATUS_INSUFFICIENT_RESOURCES;
 
     if (NT_SUCCESS(Status))
-        Status = NtfsClearRenameTarget(DeviceExt, Irp, Fcb, TargetDirMft, &NewName, NewPath, ReplaceIfExists, FALSE, CaseSensitive, NULL, Scratch);
+        Status = NtfsClearRenameTarget(DeviceExt, Irp, Fcb, TargetDirMft, &NewName, NewPath, ReplaceIfExists, FALSE,
+                                       IgnoreReadonly, CaseSensitive, NULL, Scratch);
 
     if (NT_SUCCESS(Status))
         Status = ReadFileRecord(DeviceExt, Fcb->MFTIndex, FileRecord);
@@ -3665,6 +3799,7 @@ NtfsJournalSetInformation(PDEVICE_EXTENSION DeviceExt,
             break;
 
         case FileLinkInformation:
+        case FileLinkInformationEx:
             NtfsPostUsnChange(DeviceExt, Fcb, USN_REASON_HARD_LINK_CHANGE);
             break;
 
@@ -3855,7 +3990,8 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
 
             /* The flags are those of a rename; replacing an open file is not supported */
             if ((ULONG)FileInformationClass == FileLinkInformationEx &&
-                (((PFILE_RENAME_INFORMATION)SystemBuffer)->Flags & ~FILE_RENAME_REPLACE_IF_EXISTS))
+                (((PFILE_RENAME_INFORMATION)SystemBuffer)->Flags &
+                 ~(FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_IGNORE_READONLY_ATTRIBUTE | NTFS_LINK_HINT_FLAGS)))
             {
                 Status = STATUS_INVALID_PARAMETER;
                 break;
@@ -3864,8 +4000,12 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
             Status = NtfsSetLinkInformation(DeviceExt,
                                             Irp,
                                             Fcb,
+                                            FileObject->FsContext2,
                                             Stack->Parameters.SetFile.FileObject,
                                             Stack->Parameters.SetFile.ReplaceIfExists,
+                                            (ULONG)FileInformationClass == FileLinkInformationEx &&
+                                                BooleanFlagOn(((PFILE_RENAME_INFORMATION)SystemBuffer)->Flags,
+                                                              FILE_RENAME_IGNORE_READONLY_ATTRIBUTE),
                                             BooleanFlagOn(Stack->Flags, SL_CASE_SENSITIVE),
                                             (PFILE_LINK_INFORMATION)SystemBuffer,
                                             BufferLength);
@@ -3881,7 +4021,8 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
 
             if (FileInformationClass == FileRenameInformationEx &&
                 (((PFILE_RENAME_INFORMATION)SystemBuffer)->Flags &
-                 ~(FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS)))
+                 ~(FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS |
+                   FILE_RENAME_IGNORE_READONLY_ATTRIBUTE | NTFS_RENAME_HINT_FLAGS)))
             {
                 Status = STATUS_INVALID_PARAMETER;
                 break;
@@ -3896,6 +4037,9 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
                                               FileInformationClass == FileRenameInformationEx &&
                                                   BooleanFlagOn(((PFILE_RENAME_INFORMATION)SystemBuffer)->Flags,
                                                                 FILE_RENAME_POSIX_SEMANTICS),
+                                              FileInformationClass == FileRenameInformationEx &&
+                                                  BooleanFlagOn(((PFILE_RENAME_INFORMATION)SystemBuffer)->Flags,
+                                                                FILE_RENAME_IGNORE_READONLY_ATTRIBUTE),
                                               BooleanFlagOn(Stack->Flags, SL_CASE_SENSITIVE),
                                               (PFILE_RENAME_INFORMATION)SystemBuffer,
                                               BufferLength);

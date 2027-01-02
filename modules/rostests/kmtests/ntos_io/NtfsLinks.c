@@ -144,6 +144,10 @@ TestBasicLinks(
     Status = LinkPath(A, A, FALSE);
     ok_eq_hex(Status, STATUS_OBJECT_NAME_COLLISION);
 
+    Status = LinkPath(A, A, TRUE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_ulong(QueryLinkCount(A), 2UL);
+
     /* oldpath is a file, newpath is a directory, ReplaceIfExists = FALSE */
     Status = LinkPath(A, SubDir, FALSE);
     ok_eq_hex(Status, STATUS_OBJECT_NAME_COLLISION);
