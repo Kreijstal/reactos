@@ -306,8 +306,7 @@ CcRosDeleteFileCache (
          * list. After the lock is released, CcRosLookupVacb can no longer find
          * it, so no new lookup references can be created.
          */
-        RemoveEntryList(&Vacb->CacheMapVacbListEntry);
-        CcRosVacbHashRemove(SharedCacheMap, Vacb);
+        CcRosVacbTreeRemove(SharedCacheMap, Vacb);
         InsertTailList(&LocalVacbList, &Vacb->CacheMapVacbListEntry);
     }
 
@@ -799,8 +798,7 @@ retry:
             ASSERT(!current->MappedCount);
             ASSERT(Refs == 1);
 
-            RemoveEntryList(&current->CacheMapVacbListEntry);
-            CcRosVacbHashRemove(current->SharedCacheMap, current);
+            CcRosVacbTreeRemove(current->SharedCacheMap, current);
             RemoveEntryList(&current->VacbLruListEntry);
             InitializeListHead(&current->VacbLruListEntry);
             InsertHeadList(&FreeList, &current->CacheMapVacbListEntry);
@@ -918,7 +916,7 @@ CcRosLookupVacb (
     oldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     KeAcquireSpinLockAtDpcLevel(&SharedCacheMap->CacheMapLock);
 
-    current = CcRosVacbHashLookup(SharedCacheMap, FileOffset);
+    current = CcRosVacbTreeLookup(SharedCacheMap, FileOffset);
     if (current != NULL)
     {
         CcRosVacbIncRefCount(current);
@@ -952,7 +950,8 @@ CcRosLookupNextVacb (
     oldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     KeAcquireSpinLockAtDpcLevel(&SharedCacheMap->CacheMapLock);
 
-    for (current_entry = SharedCacheMap->CacheMapVacbListHead.Flink;
+    current = CcRosVacbTreeFindLast(SharedCacheMap, FileOffset);
+    for (current_entry = current != NULL ? &current->CacheMapVacbListEntry : SharedCacheMap->CacheMapVacbListHead.Flink;
          current_entry != &SharedCacheMap->CacheMapVacbListHead;
          current_entry = current_entry->Flink)
     {
@@ -1103,8 +1102,7 @@ CcRosFreeOneUnusedVacb(
             ASSERT(Refs == 1);
 
             /* Reset it, this is the one we want to free */
-            RemoveEntryList(&current->CacheMapVacbListEntry);
-            CcRosVacbHashRemove(current->SharedCacheMap, current);
+            CcRosVacbTreeRemove(current->SharedCacheMap, current);
             InitializeListHead(&current->CacheMapVacbListEntry);
             RemoveEntryList(&current->VacbLruListEntry);
             InitializeListHead(&current->VacbLruListEntry);
@@ -1139,8 +1137,6 @@ CcRosCreateVacb (
     PROS_VACB *Vacb)
 {
     PROS_VACB current;
-    PROS_VACB previous;
-    PLIST_ENTRY current_entry;
     NTSTATUS Status;
     KIRQL oldIrql;
     ULONG Refs;
@@ -1165,7 +1161,7 @@ CcRosCreateVacb (
     current->MappedCount = 0;
     current->ReferenceCount = 0;
     InitializeListHead(&current->CacheMapVacbListEntry);
-    current->VacbHashNext = NULL;
+    RtlInitializeSplayLinks(&current->VacbTreeLinks);
     InitializeListHead(&current->DirtyVacbListEntry);
     InitializeListHead(&current->VacbLruListEntry);
 
@@ -1208,7 +1204,7 @@ CcRosCreateVacb (
      * our newly created VACB and return the existing one.
      */
     KeAcquireSpinLockAtDpcLevel(&SharedCacheMap->CacheMapLock);
-    current = CcRosVacbHashLookup(SharedCacheMap, FileOffset);
+    current = CcRosVacbTreeLookup(SharedCacheMap, FileOffset);
     if (current != NULL)
     {
         CcRosVacbIncRefCount(current);
@@ -1231,43 +1227,9 @@ CcRosCreateVacb (
         return STATUS_SUCCESS;
     }
 
-    /* There was no existing VACB. Keep CacheMapVacbListHead sorted by FileOffset
-     * with an O(1) fast path for sequential appends at the tail. */
+    /* There was no existing VACB */
     current = *Vacb;
-    if (IsListEmpty(&SharedCacheMap->CacheMapVacbListHead))
-    {
-        InsertHeadList(&SharedCacheMap->CacheMapVacbListHead, &current->CacheMapVacbListEntry);
-    }
-    else
-    {
-        PROS_VACB Tail = CONTAINING_RECORD(SharedCacheMap->CacheMapVacbListHead.Blink,
-                                           ROS_VACB,
-                                           CacheMapVacbListEntry);
-        if (Tail->FileOffset.QuadPart < current->FileOffset.QuadPart)
-        {
-            InsertTailList(&SharedCacheMap->CacheMapVacbListHead, &current->CacheMapVacbListEntry);
-        }
-        else
-        {
-            previous = NULL;
-            current_entry = SharedCacheMap->CacheMapVacbListHead.Flink;
-            while (current_entry != &SharedCacheMap->CacheMapVacbListHead)
-            {
-                PROS_VACB Iter = CONTAINING_RECORD(current_entry,
-                                                   ROS_VACB,
-                                                   CacheMapVacbListEntry);
-                if (Iter->FileOffset.QuadPart > current->FileOffset.QuadPart)
-                    break;
-                previous = Iter;
-                current_entry = current_entry->Flink;
-            }
-            if (previous)
-                InsertHeadList(&previous->CacheMapVacbListEntry, &current->CacheMapVacbListEntry);
-            else
-                InsertHeadList(&SharedCacheMap->CacheMapVacbListHead, &current->CacheMapVacbListEntry);
-        }
-    }
-    CcRosVacbHashInsert(SharedCacheMap, current);
+    CcRosVacbTreeInsert(SharedCacheMap, current);
     KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);
     InsertTailList(&VacbLruListHead, &current->VacbLruListEntry);
 

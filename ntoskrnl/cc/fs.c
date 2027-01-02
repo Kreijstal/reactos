@@ -257,7 +257,8 @@ CcPurgeCacheSection (
 
     OldIrql = KeAcquireQueuedSpinLock(LockQueueMasterLock);
     KeAcquireSpinLockAtDpcLevel(&SharedCacheMap->CacheMapLock);
-    ListEntry = SharedCacheMap->CacheMapVacbListHead.Flink;
+    Vacb = CcRosVacbTreeFindLast(SharedCacheMap, StartOffset);
+    ListEntry = Vacb != NULL ? &Vacb->CacheMapVacbListEntry : SharedCacheMap->CacheMapVacbListHead.Flink;
     while (ListEntry != &SharedCacheMap->CacheMapVacbListHead)
     {
         ULONG Refs;
@@ -296,8 +297,7 @@ CcPurgeCacheSection (
         {
             CcRosUnmarkDirtyVacb(Vacb, FALSE);
         }
-        RemoveEntryList(&Vacb->CacheMapVacbListEntry);
-        CcRosVacbHashRemove(SharedCacheMap, Vacb);
+        CcRosVacbTreeRemove(SharedCacheMap, Vacb);
         InsertHeadList(&FreeList, &Vacb->CacheMapVacbListEntry);
     }
     KeReleaseSpinLockFromDpcLevel(&SharedCacheMap->CacheMapLock);

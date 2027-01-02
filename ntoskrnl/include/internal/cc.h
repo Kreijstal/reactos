@@ -192,8 +192,8 @@ typedef struct _ROS_SHARED_CACHE_MAP
     /* ROS specific */
     LIST_ENTRY CacheMapVacbListHead;
     struct _ROS_VACB *LastVacb;
-#define CC_VACB_HASH_BUCKETS 128
-    struct _ROS_VACB *VacbHash[CC_VACB_HASH_BUCKETS];
+    /* The VACBs of CacheMapVacbListHead by file offset (protected by CacheMapLock) */
+    PRTL_SPLAY_LINKS VacbTree;
     BOOLEAN PinAccess;
     KSPIN_LOCK CacheMapLock;
     KGUARDED_MUTEX FlushCacheLock;
@@ -227,8 +227,8 @@ typedef struct _ROS_VACB
     ULONGLONG FlushPass;
     /* Entry in the list of VACBs for this shared cache map. */
     LIST_ENTRY CacheMapVacbListEntry;
-    /* Hash bucket chain in SharedCacheMap->VacbHash (protected by CacheMapLock). */
-    struct _ROS_VACB *VacbHashNext;
+    /* Node in SharedCacheMap->VacbTree (protected by CacheMapLock). */
+    RTL_SPLAY_LINKS VacbTreeLinks;
     /* Entry in the list of VACBs which are dirty. */
     LIST_ENTRY DirtyVacbListEntry;
     /* Entry in the list of VACBs. */
@@ -245,79 +245,116 @@ typedef struct _ROS_VACB
     /* Pointer to the next VACB in a chain. */
 } ROS_VACB, *PROS_VACB;
 
+/*
+ * Returns the last VACB that starts at or before FileOffset, or NULL. The
+ * VACB list is sorted by file offset, so a walk of a range starts here: a
+ * volume stream can have tens of thousands of views, and walking the list up
+ * to the range would cost that for each view that is flushed or added.
+ */
 FORCEINLINE
-ULONG
-CcRosVacbHashBucket(
+PROS_VACB
+CcRosVacbTreeFindLast(
+    _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
     _In_ LONGLONG FileOffset)
 {
-    ULONGLONG Idx = (ULONGLONG)FileOffset / VACB_MAPPING_GRANULARITY;
-    return (ULONG)((Idx ^ (Idx >> 7) ^ (Idx >> 14)) & (CC_VACB_HASH_BUCKETS - 1));
+    PRTL_SPLAY_LINKS Node = SharedCacheMap->VacbTree, Visited = NULL;
+    PROS_VACB Vacb, Found = NULL;
+
+    while (Node != NULL)
+    {
+        Visited = Node;
+        Vacb = CONTAINING_RECORD(Node, ROS_VACB, VacbTreeLinks);
+        if (Vacb->FileOffset.QuadPart <= FileOffset)
+        {
+            Found = Vacb;
+            Node = RtlRightChild(Node);
+        }
+        else
+        {
+            Node = RtlLeftChild(Node);
+        }
+    }
+
+    /* Splay the deepest node looked at, this is what keeps the tree shallow */
+    if (Visited != NULL)
+        SharedCacheMap->VacbTree = RtlSplay(Visited);
+    return Found;
 }
 
 FORCEINLINE
 PROS_VACB
-CcRosVacbHashLookup(
+CcRosVacbTreeLookup(
     _In_ PROS_SHARED_CACHE_MAP SharedCacheMap,
     _In_ LONGLONG FileOffset)
 {
-    PROS_VACB Last = SharedCacheMap->LastVacb;
-    PROS_VACB Cur;
+    PROS_VACB Vacb = SharedCacheMap->LastVacb;
 
-    if (Last != NULL &&
-        FileOffset >= Last->FileOffset.QuadPart &&
-        FileOffset < Last->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY)
+    if (Vacb != NULL &&
+        FileOffset >= Vacb->FileOffset.QuadPart &&
+        FileOffset < Vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY)
     {
-        return Last;
+        return Vacb;
     }
 
-    Cur = SharedCacheMap->VacbHash[CcRosVacbHashBucket(FileOffset)];
-    while (Cur != NULL)
-    {
-        if (FileOffset >= Cur->FileOffset.QuadPart &&
-            FileOffset < Cur->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY)
-        {
-            SharedCacheMap->LastVacb = Cur;
-            return Cur;
-        }
-        Cur = Cur->VacbHashNext;
-    }
-    return NULL;
+    Vacb = CcRosVacbTreeFindLast(SharedCacheMap, FileOffset);
+    if (Vacb == NULL || FileOffset >= Vacb->FileOffset.QuadPart + VACB_MAPPING_GRANULARITY)
+        return NULL;
+
+    SharedCacheMap->LastVacb = Vacb;
+    return Vacb;
 }
 
+/* Adds a VACB, whose offset has none yet, to the tree and to the sorted list */
 FORCEINLINE
 VOID
-CcRosVacbHashInsert(
+CcRosVacbTreeInsert(
     _Inout_ PROS_SHARED_CACHE_MAP SharedCacheMap,
     _Inout_ PROS_VACB Vacb)
 {
-    ULONG Bucket = CcRosVacbHashBucket(Vacb->FileOffset.QuadPart);
-    Vacb->VacbHashNext = SharedCacheMap->VacbHash[Bucket];
-    SharedCacheMap->VacbHash[Bucket] = Vacb;
+    PROS_VACB Previous = CcRosVacbTreeFindLast(SharedCacheMap, Vacb->FileOffset.QuadPart);
+    PRTL_SPLAY_LINKS Node = SharedCacheMap->VacbTree, Parent = NULL;
+    BOOLEAN Right = FALSE;
+
+    ASSERT(Previous == NULL || Previous->FileOffset.QuadPart < Vacb->FileOffset.QuadPart);
+    InsertHeadList(Previous != NULL ? &Previous->CacheMapVacbListEntry : &SharedCacheMap->CacheMapVacbListHead,
+                   &Vacb->CacheMapVacbListEntry);
+
+    while (Node != NULL)
+    {
+        Parent = Node;
+        Right = CONTAINING_RECORD(Node, ROS_VACB, VacbTreeLinks)->FileOffset.QuadPart < Vacb->FileOffset.QuadPart;
+        Node = Right ? RtlRightChild(Node) : RtlLeftChild(Node);
+    }
+
+    RtlInitializeSplayLinks(&Vacb->VacbTreeLinks);
+    if (Parent != NULL)
+    {
+        if (Right)
+        {
+            RtlInsertAsRightChild(Parent, &Vacb->VacbTreeLinks);
+        }
+        else
+        {
+            RtlInsertAsLeftChild(Parent, &Vacb->VacbTreeLinks);
+        }
+    }
+    SharedCacheMap->VacbTree = RtlSplay(&Vacb->VacbTreeLinks);
     SharedCacheMap->LastVacb = Vacb;
 }
 
+/* Takes a VACB out of the tree and of the sorted list */
 FORCEINLINE
 VOID
-CcRosVacbHashRemove(
+CcRosVacbTreeRemove(
     _Inout_ PROS_SHARED_CACHE_MAP SharedCacheMap,
     _Inout_ PROS_VACB Vacb)
 {
-    ULONG Bucket = CcRosVacbHashBucket(Vacb->FileOffset.QuadPart);
-    PROS_VACB *Link = &SharedCacheMap->VacbHash[Bucket];
-
     if (SharedCacheMap->LastVacb == Vacb)
         SharedCacheMap->LastVacb = NULL;
 
-    while (*Link != NULL)
-    {
-        if (*Link == Vacb)
-        {
-            *Link = Vacb->VacbHashNext;
-            Vacb->VacbHashNext = NULL;
-            return;
-        }
-        Link = &(*Link)->VacbHashNext;
-    }
+    RemoveEntryList(&Vacb->CacheMapVacbListEntry);
+    SharedCacheMap->VacbTree = RtlDelete(&Vacb->VacbTreeLinks);
+    RtlInitializeSplayLinks(&Vacb->VacbTreeLinks);
 }
 
 /*
