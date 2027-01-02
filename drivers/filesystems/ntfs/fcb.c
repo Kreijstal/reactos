@@ -256,6 +256,7 @@ NtfsInitializeFcbLock(PNTFS_FCB Fcb)
     NewLock->FileReference = FileReference;
     wcscpy(NewLock->Stream, Fcb->Stream);
     ExInitializeResourceLite(&NewLock->Resource);
+    ExInitializeResourceLite(&NewLock->SizeResource);
     FsRtlInitializeFileLock(&NewLock->Lock, NtfsCompleteLockIrp, NULL);
 
     KeAcquireSpinLock(&Vcb->FcbListLock, &OldIrql);
@@ -271,6 +272,7 @@ NtfsInitializeFcbLock(PNTFS_FCB Fcb)
             InsertTailList(&FileLock->FcbList, &Fcb->FileLockListEntry);
             KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
             FsRtlUninitializeFileLock(&NewLock->Lock);
+            ExDeleteResourceLite(&NewLock->SizeResource);
             ExDeleteResourceLite(&NewLock->Resource);
             ExFreeToNPagedLookasideList(&NtfsGlobalData->FileLockLookasideList, NewLock);
             return STATUS_SUCCESS;
@@ -376,6 +378,7 @@ NtfsReleaseFileLock(PNTFS_FILE_LOCK FileLock)
             }
             ExReleaseResourceLite(&Vcb->DirResource);
         }
+        ExDeleteResourceLite(&FileLock->SizeResource);
         ExDeleteResourceLite(&FileLock->Resource);
         ExFreeToNPagedLookasideList(&NtfsGlobalData->FileLockLookasideList, FileLock);
     }
@@ -1295,6 +1298,39 @@ NtfsSetLinkCount(
     }
 
     KeReleaseSpinLock(&Vcb->FcbListLock, OldIrql);
+}
+
+/**
+* @name NtfsShareFileSizes
+*
+* Gives the FCBs of the other links a stream is open through the sizes that Fcb has now.
+*/
+VOID
+NtfsShareFileSizes(
+    _In_ PNTFS_FCB Fcb)
+{
+    PNTFS_FILE_LOCK FileLock = Fcb->FileLock;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+
+    if (FileLock == NULL || !FileLock->MultipleFcbs)
+        return;
+
+    KeAcquireSpinLock(&Fcb->Vcb->FcbListLock, &OldIrql);
+
+    for (Entry = FileLock->FcbList.Flink; Entry != &FileLock->FcbList; Entry = Entry->Flink)
+    {
+        PNTFS_FCB Other = CONTAINING_RECORD(Entry, NTFS_FCB, FileLockListEntry);
+
+        if (Other != Fcb)
+        {
+            Other->RFCB.AllocationSize = Fcb->RFCB.AllocationSize;
+            Other->RFCB.FileSize = Fcb->RFCB.FileSize;
+            Other->RFCB.ValidDataLength = Fcb->RFCB.ValidDataLength;
+        }
+    }
+
+    KeReleaseSpinLock(&Fcb->Vcb->FcbListLock, OldIrql);
 }
 
 /**

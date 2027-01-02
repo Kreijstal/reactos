@@ -1537,6 +1537,8 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
     PIRP Irp = NULL;
     ULONG BytesPerSector;
     BOOLEAN PagingResourceAcquired = FALSE;
+    BOOLEAN StreamAcquired = FALSE;
+    BOOLEAN Append = FALSE;
     BOOLEAN UseDataCache;
 
     DPRINT("NtfsWrite(IrpContext %p)\n", IrpContext);
@@ -1574,6 +1576,7 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
         ByteOffset.u.HighPart == -1)
     {
         ByteOffset.QuadPart = Fcb->RFCB.FileSize.QuadPart;
+        Append = TRUE;
     }
 
     DPRINT("ByteOffset: %I64u\tLength: %lu\tBytes per sector: %lu\n", ByteOffset.QuadPart,
@@ -1668,6 +1671,25 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
         return STATUS_CANT_WAIT;
     }
 
+    if (Resource == &Fcb->MainResource)
+    {
+        NtfsAcquireStream(Fcb);
+        StreamAcquired = TRUE;
+
+        /* The end of the file may have moved while this write waited for its turn */
+        if (Append && ByteOffset.QuadPart != Fcb->RFCB.FileSize.QuadPart)
+        {
+            ByteOffset.QuadPart = Fcb->RFCB.FileSize.QuadPart;
+            if (((Irp->Flags & IRP_NOCACHE) || (FileObject->Flags & FILE_NO_INTERMEDIATE_BUFFERING)) &&
+                ByteOffset.QuadPart % BytesPerSector != 0)
+            {
+                NtfsReleaseStream(Fcb);
+                ExReleaseResourceLite(Resource);
+                return STATUS_INVALID_PARAMETER;
+            }
+        }
+    }
+
     /* Like Windows, a paging write from the end of the file on writes
      * nothing: Mm flushes whole pages, and the pages of a file deleted under
      * its view (cleanup leaves it no size) have nowhere to go */
@@ -1675,6 +1697,8 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
         !(Fcb->Flags & (FCB_IS_VOLUME | FCB_IS_VOLUME_STREAM)) &&
         ByteOffset.QuadPart >= Fcb->RFCB.FileSize.QuadPart)
     {
+        if (StreamAcquired)
+            NtfsReleaseStream(Fcb);
         ExReleaseResourceLite(Resource);
         Irp->IoStatus.Information = Length;
         return STATUS_SUCCESS;
@@ -1702,6 +1726,8 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
     {
         if (PagingResourceAcquired)
             ExReleaseResourceLite(&Fcb->PagingIoResource);
+        if (StreamAcquired)
+            NtfsReleaseStream(Fcb);
         ExReleaseResourceLite(Resource);
         Irp->IoStatus.Information = 0;
         return STATUS_FILE_LOCK_CONFLICT;
@@ -1721,6 +1747,8 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
 
         if (PagingResourceAcquired)
             ExReleaseResourceLite(&Fcb->PagingIoResource);
+        if (StreamAcquired)
+            NtfsReleaseStream(Fcb);
         ExReleaseResourceLite(Resource);
         return Status;
     }
@@ -1734,6 +1762,8 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
     {
         if (PagingResourceAcquired)
             ExReleaseResourceLite(&Fcb->PagingIoResource);
+        if (StreamAcquired)
+            NtfsReleaseStream(Fcb);
         ExReleaseResourceLite(Resource);
         Irp->IoStatus.Information = 0;
         return STATUS_VOLUME_DISMOUNTED;
@@ -1756,6 +1786,8 @@ NtfsWrite(PNTFS_IRP_CONTEXT IrpContext)
         /* A directory has no data stream to write */
         if (PagingResourceAcquired)
             ExReleaseResourceLite(&Fcb->PagingIoResource);
+        if (StreamAcquired)
+            NtfsReleaseStream(Fcb);
         ExReleaseResourceLite(Resource);
         Irp->IoStatus.Information = 0;
         return STATUS_INVALID_DEVICE_REQUEST;
@@ -1837,6 +1869,8 @@ WriteDone:
 
     if (PagingResourceAcquired)
         ExReleaseResourceLite(&Fcb->PagingIoResource);
+    if (StreamAcquired)
+        NtfsReleaseStream(Fcb);
     ExReleaseResourceLite(Resource);
 
     if (NotifyFilter != 0)

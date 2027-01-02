@@ -912,6 +912,7 @@ SetAttributeDataLength(PFILE_OBJECT FileObject,
         Fcb->RFCB.FileSize = *DataSize;
         if (Fcb->RFCB.ValidDataLength.QuadPart > DataSize->QuadPart)
             Fcb->RFCB.ValidDataLength = *DataSize;
+        NtfsShareFileSizes(Fcb);
         CcSetFileSizes(FileObject, (PCC_FILE_SIZES)&Fcb->RFCB.AllocationSize);
     }
 
@@ -1094,6 +1095,7 @@ NtfsSetAllocationSize(PFILE_OBJECT FileObject,
     if (NT_SUCCESS(Status))
     {
         Fcb->RFCB.AllocationSize.QuadPart = AttrContext->pRecord->NonResident.AllocatedSize;
+        NtfsShareFileSizes(Fcb);
         CcSetFileSizes(FileObject, (PCC_FILE_SIZES)&Fcb->RFCB.AllocationSize);
     }
 
@@ -1326,6 +1328,7 @@ NtfsTrimAllocation(
         {
             ASSERT(DataContext->pRecord->NonResident.AllocatedSize == NeededSize);
             Fcb->RFCB.AllocationSize.QuadPart = NeededSize;
+            NtfsShareFileSizes(Fcb);
         }
     }
 

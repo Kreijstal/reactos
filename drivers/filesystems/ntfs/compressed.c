@@ -533,6 +533,7 @@ NtfsRelayoutStream(PDEVICE_EXTENSION Vcb,
         Fcb->RFCB.AllocationSize.QuadPart = Edit.Context->pRecord->NonResident.AllocatedSize;
         Fcb->RFCB.FileSize.QuadPart = Size;
         Fcb->RFCB.ValidDataLength.QuadPart = Size;
+        NtfsShareFileSizes(Fcb);
     }
 
     if (Data != NULL)

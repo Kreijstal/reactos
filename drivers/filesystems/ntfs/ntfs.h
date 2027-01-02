@@ -863,6 +863,7 @@ typedef struct _NTFS_FILE_LOCK
     WCHAR Stream[MAX_PATH];
     PNTFS_VCB Vcb;
     ERESOURCE Resource;
+    ERESOURCE SizeResource; /* held by who changes the stream, through any link; after the FCB's MainResource */
     FILE_LOCK Lock;
     SHARE_ACCESS ShareAccess; /* guarded by Resource; NtfsShareAccess() */
 } NTFS_FILE_LOCK, *PNTFS_FILE_LOCK;
@@ -931,6 +932,26 @@ typedef struct _FCB
 } NTFS_FCB, *PNTFS_FCB;
 
 C_ASSERT(FIELD_OFFSET(NTFS_FCB, RFCB) == 0);
+
+/* Keeps writes and size changes through the other links of a file out. The caller holds
+ * the MainResource of its FCB, which only keeps out those through the same link. */
+FORCEINLINE
+VOID
+NtfsAcquireStream(
+    _In_ PNTFS_FCB Fcb)
+{
+    if (Fcb->FileLock != NULL)
+        ExAcquireResourceExclusiveLite(&Fcb->FileLock->SizeResource, TRUE);
+}
+
+FORCEINLINE
+VOID
+NtfsReleaseStream(
+    _In_ PNTFS_FCB Fcb)
+{
+    if (Fcb->FileLock != NULL)
+        ExReleaseResourceLite(&Fcb->FileLock->SizeResource);
+}
 
 /* The share access of the file: all its links have the same one */
 FORCEINLINE
@@ -1800,6 +1821,10 @@ NtfsSetValidDataLength(PDEVICE_EXTENSION DeviceExt,
                        PFILE_OBJECT FileObject,
                        LONGLONG Length,
                        PFILE_RECORD_HEADER Record);
+
+VOID
+NtfsShareFileSizes(
+    _In_ PNTFS_FCB Fcb);
 
 NTSTATUS
 NtfsMakeStreamFCB(

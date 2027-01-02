@@ -2060,6 +2060,7 @@ NtfsSparseRequest(PDEVICE_EXTENSION DeviceExt,
 
     /* Paging I/O maps the runs too; keep it out while they change */
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+    NtfsAcquireStream(Fcb);
     ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
     OldAttributes = Fcb->Entry.FileAttributes;
 
@@ -2086,6 +2087,7 @@ NtfsSparseRequest(PDEVICE_EXTENSION DeviceExt,
     }
 
     AttributesChanged = NT_SUCCESS(Status) && OldAttributes != Fcb->Entry.FileAttributes;
+    NtfsReleaseStream(Fcb);
     ExReleaseResourceLite(&Fcb->MainResource);
     if (AttributesChanged)
         NtfsReportChange(Fcb, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_ACTION_MODIFIED);
@@ -2138,6 +2140,7 @@ NtfsCompressionRequest(PDEVICE_EXTENSION DeviceExt,
         return STATUS_MEDIA_WRITE_PROTECTED;
 
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+    NtfsAcquireStream(Fcb);
     ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
     OldAttributes = Fcb->Entry.FileAttributes;
     Status = NtfsFlushFileCache(Stack->FileObject, TRUE);
@@ -2149,6 +2152,7 @@ NtfsCompressionRequest(PDEVICE_EXTENSION DeviceExt,
         NtfsPostUsnChange(DeviceExt, Fcb, USN_REASON_COMPRESSION_CHANGE);
 
     AttributesChanged = NT_SUCCESS(Status) && OldAttributes != Fcb->Entry.FileAttributes;
+    NtfsReleaseStream(Fcb);
     ExReleaseResourceLite(&Fcb->MainResource);
     if (AttributesChanged)
         NtfsReportChange(Fcb, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_ACTION_MODIFIED);
@@ -2339,11 +2343,13 @@ NtfsMoveFileRequest(PDEVICE_EXTENSION DeviceExt,
     {
         /* Nothing may map the runs while they change */
         ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+        NtfsAcquireStream(Fcb);
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
         Status = NtfsFlushFileCache(FileObject, FALSE);
         if (NT_SUCCESS(Status))
             Status = NtfsMoveFile(DeviceExt, Fcb, &Move);
         ExReleaseResourceLite(&Fcb->PagingIoResource);
+        NtfsReleaseStream(Fcb);
         ExReleaseResourceLite(&Fcb->MainResource);
     }
 

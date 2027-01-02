@@ -257,6 +257,7 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             return STATUS_PENDING;
         }
 
+        NtfsAcquireStream(Fcb);
         ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
 
         if (!ExIsResourceAcquiredExclusiveLite(&DeviceExt->DirResource))
@@ -273,6 +274,7 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
             if (NeedsExclusive)
             {
                 ExReleaseResourceLite(&Fcb->PagingIoResource);
+                NtfsReleaseStream(Fcb);
                 ExReleaseResourceLite(&Fcb->MainResource);
                 return STATUS_RETRY;
             }
@@ -488,6 +490,7 @@ NtfsCleanupFile(PDEVICE_EXTENSION DeviceExt,
         FileObject->Flags |= FO_CLEANUP_COMPLETE;
 
         ExReleaseResourceLite(&Fcb->PagingIoResource);
+        NtfsReleaseStream(Fcb);
         ExReleaseResourceLite(&Fcb->MainResource);
     }
 

@@ -982,6 +982,7 @@ NtfsOverwriteFile(
     Zero.QuadPart = 0;
 
     ExAcquireResourceExclusiveLite(&Fcb->MainResource, TRUE);
+    NtfsAcquireStream(Fcb);
 
     Status = ReadFileRecord(Fcb->Vcb, Fcb->MFTIndex, FileRecord);
     if (NT_SUCCESS(Status))
@@ -1006,6 +1007,7 @@ NtfsOverwriteFile(
     if (NT_SUCCESS(Status) && Fcb->Stream[0] == UNICODE_NULL)
         Status = NtfsSetEas(Fcb->Vcb, Fcb, Eas, EaLength, TRUE, ErrorOffset);
 
+    NtfsReleaseStream(Fcb);
     ExReleaseResourceLite(&Fcb->MainResource);
 
     ExFreeToNPagedLookasideList(&Fcb->Vcb->FileRecLookasideList, FileRecord);

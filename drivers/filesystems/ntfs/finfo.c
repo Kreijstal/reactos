@@ -1963,6 +1963,8 @@ NtfsFreeRenamedFcbs(
 * @remarks
 * The caller holds DirResource exclusively, which keeps FCBs from entering or leaving
 * the table.
+*
+* Fails with STATUS_ACCESS_DENIED if something is open beneath a directory, like Windows.
 */
 static
 NTSTATUS
@@ -1989,6 +1991,13 @@ NtfsPrepareRenamedFcbs(
              Other->PathName[OldLength] != L':'))
         {
             continue;
+        }
+
+        if (Other->PathName[OldLength] == L'\\' && Other->OpenHandleCount != 0)
+        {
+            NtfsFreeRenamedFcbs(*List);
+            *List = NULL;
+            return STATUS_ACCESS_DENIED;
         }
 
         TailLength = wcslen(Other->PathName + OldLength);
@@ -3862,6 +3871,7 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
         return NtfsMarkIrpContextForQueue(IrpContext);
     }
 
+    NtfsAcquireStream(Fcb);
     ExAcquireResourceExclusiveLite(&Fcb->PagingIoResource, TRUE);
     OldSize = Fcb->RFCB.FileSize.QuadPart;
 
@@ -4067,6 +4077,7 @@ NtfsSetInformation(PNTFS_IRP_CONTEXT IrpContext)
     }
 
     ExReleaseResourceLite(&Fcb->PagingIoResource);
+    NtfsReleaseStream(Fcb);
     ExReleaseResourceLite(&Fcb->MainResource);
 
     if (NeedDirResource)
